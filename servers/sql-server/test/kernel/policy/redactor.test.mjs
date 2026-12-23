@@ -11,6 +11,46 @@ const redactorWith = (...values) => {
   return redactor;
 };
 
+const TOTAL_LENGTHS = [1_600, 96_000];
+const PIECES = 16;
+const MIN_ROUNDS = 5;
+const MAX_ROUNDS = 25;
+const MAX_SLOWDOWN = 3;
+
+const repeatTo = (length, unit) => ''.padEnd(length, unit);
+
+function millisecondsToRedact(redactor, texts) {
+  const started = performance.now();
+  for (const text of texts) redactor.redact(text);
+  return performance.now() - started;
+}
+
+function slowdownOfOneText(build, length) {
+  const redactor = createRedactor();
+  const whole = [build(length)];
+  const pieces = Array.from({ length: PIECES }, () => build(length / PIECES));
+  let fastestWhole = Infinity;
+  let fastestPieces = Infinity;
+  for (let round = 1; round <= MAX_ROUNDS; round += 1) {
+    fastestPieces = Math.min(fastestPieces, millisecondsToRedact(redactor, pieces));
+    fastestWhole = Math.min(fastestWhole, millisecondsToRedact(redactor, whole));
+    if (round >= MIN_ROUNDS && fastestWhole / fastestPieces < MAX_SLOWDOWN) break;
+  }
+  return fastestWhole / fastestPieces;
+}
+
+function assertLinearTime(build) {
+  for (const length of TOTAL_LENGTHS) {
+    const slowdown = slowdownOfOneText(build, length);
+    assert.ok(
+      slowdown < MAX_SLOWDOWN,
+      `redacting one text of ${length} characters took ${slowdown.toFixed(1)} times as long as ${PIECES} texts of ${length / PIECES}; the limit is ${MAX_SLOWDOWN}. ` +
+        'Fix: in src/kernel/policy/redactor.mjs, change the pattern that reads the same characters again from each start position. ' +
+        'Not a fix: raising MAX_SLOWDOWN, or removing or shortening this input.',
+    );
+  }
+}
+
 describe('the output redactor', () => {
   const placements = {
     raw: (value) => `login failed: ${value} rejected`,
@@ -266,20 +306,6 @@ describe('the output redactor: password pairs', () => {
     assert.equal(createRedactor().redact(text), text);
   });
 
-  for (const unit of [
-    'pwd={;', 'pwd=";', '"password":"', 'a_', 'aP', 'ab', ' password: x', ' pwd: ab c',
-    '"aP', '"a_', '"dbPassword"', '-pwd', 'password: ', 'aPwd', 'PwdPwd:', '"a\\"', '\n aP',
-  ]) {
-    it(`REDACT-PAIR scans ${JSON.stringify(unit)} repeated to 192,000 bytes in under 200 ms`, () => {
-      const text = unit.repeat(Math.ceil(192000 / unit.length)).slice(0, 192000);
-      const redactor = createRedactor();
-      const started = performance.now();
-      redactor.redact(text);
-      const elapsed = performance.now() - started;
-      assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)} ms`);
-    });
-  }
-
   for (const [text, expected] of [
     ['PGPASSWORD=hunter-x psql', 'PGPASSWORD=[redacted]'],
     ['set DBPASSWORD=hunter-x;next', 'set DBPASSWORD=[redacted];next'],
@@ -388,50 +414,32 @@ describe('the output redactor: password pairs', () => {
   }
 
   for (const unit of [
+    'pwd={;', 'pwd=";', '"password":"', 'a_', 'aP', 'ab', ' password: x', ' pwd: ab c',
+    '"aP', '"a_', '"dbPassword"', '-pwd', 'password: ', 'aPwd', 'PwdPwd:', '"a\\"', '\n aP',
     'PWDA', 'APWD', 'password: "', "password: '", 'password: \\"', '"password"', '\\"password\\":', "'pwd':",
     'a://b:', '--a-password ', '-pwd ', '-', 'password: "a', 'password: \\"a',
   ]) {
-    it(`REDACT-PAIR scans new-pattern unit ${JSON.stringify(unit)} repeated to 192,000 bytes in under 200 ms`, () => {
-      const text = unit.repeat(Math.ceil(192000 / unit.length)).slice(0, 192000);
-      const redactor = createRedactor();
-      const started = performance.now();
-      redactor.redact(text);
-      const elapsed = performance.now() - started;
-      assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)} ms`);
+    it(`REDACT-PAIR scans ${JSON.stringify(unit)} repeated in time proportional to the length`, () => {
+      assertLinearTime((length) => repeatTo(length, unit));
     });
   }
 
-  for (const [name, text] of [
-    ['one URL userinfo followed by @ signs', `x://u:${'@'.repeat(191994)}`],
-    ['one URL userinfo with no @', `x://u:${'a'.repeat(191994)}`],
-    ['one client line of short flags', `sqlcmd${' -P x'.repeat(47998)}`],
-    ['one client line of bare short flags', `sqlcmd${' -P'.repeat(63998)}`],
-    ['short flags with no client', ' -P x'.repeat(38400)],
-    ['one MySQL line of attached flags', `mysql${' -px'.repeat(47998)}`],
-    ['one dash flag followed by blanks', `--password${' '.repeat(191990)}`],
-    ['one quoted value never closed', `password: "${'a'.repeat(191989)}`],
-    ['one quoted key with blanks and no value', `"password":${' '.repeat(191989)}`],
+  for (const [name, build] of [
+    ['one URL userinfo followed by @ signs', (length) => 'x://u:'.padEnd(length, '@')],
+    ['one URL userinfo with no @', (length) => 'x://u:'.padEnd(length, 'a')],
+    ['one client line of short flags', (length) => 'sqlcmd'.padEnd(length, ' -P x')],
+    ['one client line of bare short flags', (length) => 'sqlcmd'.padEnd(length, ' -P')],
+    ['short flags with no client', (length) => repeatTo(length, ' -P x')],
+    ['one MySQL line of attached flags', (length) => 'mysql'.padEnd(length, ' -px')],
+    ['one dash flag followed by blanks', (length) => '--password'.padEnd(length)],
+    ['one quoted value never closed', (length) => 'password: "'.padEnd(length, 'a')],
+    ['one quoted key with blanks and no value', (length) => '"password":'.padEnd(length)],
+    ['one open JSON string', (length) => '"'.padEnd(length, 'a')],
+    ['one line-opening token with no colon', (length) => 'pwd'.padStart(length, 'aP')],
+    ['one key followed by blanks and no separator', (length) => 'password'.padEnd(length)],
   ]) {
-    it(`REDACT-PAIR scans ${name} of 192,000 bytes in under 200 ms`, () => {
-      const redactor = createRedactor();
-      const started = performance.now();
-      redactor.redact(text);
-      const elapsed = performance.now() - started;
-      assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)} ms`);
-    });
-  }
-
-  for (const [name, text] of [
-    ['one open JSON string', `"${'a'.repeat(191999)}`],
-    ['one line-opening token with no colon', `${'aP'.repeat(95999)}pwd`],
-    ['one key followed by blanks and no separator', `password${' '.repeat(191992)}`],
-  ]) {
-    it(`REDACT-PAIR scans ${name} of 192,000 bytes in under 200 ms`, () => {
-      const redactor = createRedactor();
-      const started = performance.now();
-      redactor.redact(text);
-      const elapsed = performance.now() - started;
-      assert.ok(elapsed < 200, `took ${elapsed.toFixed(1)} ms`);
+    it(`REDACT-PAIR scans ${name} in time proportional to the length`, () => {
+      assertLinearTime(build);
     });
   }
 });
