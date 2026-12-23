@@ -104,8 +104,8 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
 
 ## Architecture Decision Records
 
-- [ADR 0001: Vendor-agnostic MCP workspace and harness seams](docs/adr/0001-vendor-agnostic-mcp-workspace-and-harness-seams.md)
-- [ADR 0002: SQL Server read tier and cross-harness write safety](docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md)
+- [ADR 0001: Keep servers independent of any AI coding tool, and register them through one adapter per tool](docs/adr/0001-vendor-agnostic-mcp-workspace-and-harness-seams.md)
+- [ADR 0002: Bound reads by database grants, and refuse remote writes on tools not proven to ask a person each time](docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md)
 
 ## License
 
