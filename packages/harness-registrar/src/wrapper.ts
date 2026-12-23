@@ -11,19 +11,18 @@ export function composeWrapper(
   if (wrapper === undefined || wrapper.length === 0) {
     return transport;
   }
-  const tokens = wrapper.map((token) => token.trim()).filter((token) => token.length > 0);
-  if (tokens.length === 0) {
-    return transport;
+  const [wrapperCommand, ...wrapperArgs] = wrapper;
+  if (wrapperCommand === undefined || wrapperCommand.trim() === "") {
+    throw new RegistrarError(
+      "INVALID_OPTIONS",
+      "Command wrapper must begin with a non-empty executable name.",
+    );
   }
   if (transport.kind !== "stdio") {
     throw new RegistrarError(
       "WRAPPER_UNSUPPORTED_FOR_HTTP",
       `Cannot apply --wrapper to HTTP transport (${transport.url}); command wrappers only apply to stdio servers.`,
     );
-  }
-  const [wrapperCommand, ...wrapperArgs] = tokens;
-  if (wrapperCommand === undefined) {
-    return transport;
   }
   return {
     kind: "stdio",

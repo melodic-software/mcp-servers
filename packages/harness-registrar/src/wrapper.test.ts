@@ -31,6 +31,37 @@ describe("composeWrapper", () => {
     });
   });
 
+  it("preserves empty and whitespace-containing wrapper arguments verbatim", () => {
+    const descriptor = createStdioDescriptor({
+      name: "demo",
+      command: "node",
+      args: ["server.js"],
+    });
+    const wrapped = composeWrapper(descriptor.transport, [
+      "env-inject",
+      "--profile",
+      "",
+      " spaced value ",
+    ]);
+    assert.deepEqual(wrapped, {
+      kind: "stdio",
+      command: "env-inject",
+      args: ["--profile", "", " spaced value ", "node", "server.js"],
+    });
+  });
+
+  it("refuses an empty wrapper executable name", () => {
+    const descriptor = createStdioDescriptor({
+      name: "demo",
+      command: "node",
+      args: ["server.js"],
+    });
+    assert.throws(
+      () => composeWrapper(descriptor.transport, ["   ", "--flag"]),
+      (error: unknown) => error instanceof RegistrarError && error.code === "INVALID_OPTIONS",
+    );
+  });
+
   it("refuses applying a command wrapper to an HTTP transport", () => {
     const descriptor = createHttpDescriptor({
       name: "remote",
