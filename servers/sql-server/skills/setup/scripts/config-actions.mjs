@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import { parseConfigBytes } from "#src/adapters/config/file.mjs";
+import { parseConfigBytes, replaceFile } from "#src/adapters/config/file.mjs";
 import { ConfigError } from "#src/kernel/config/model.mjs";
 import { classifyConfigDiff } from "#src/kernel/policy/config-diff.mjs";
 import { fileFingerprint } from "#src/kernel/session/config-fingerprint.mjs";
+import { isInside } from "#src/kernel/session/path-guard.mjs";
 
 import { descriptorFromConfig } from "./register.mjs";
 
@@ -73,11 +74,6 @@ export const applyRequest = (configPath, text) => ({
   expectedFingerprint: fileFingerprint(readFileSync(configPath)),
 });
 
-const isInside = (child, dir) => {
-  const rel = relative(dir, child);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-};
-
 /**
  * Writes the config directly, only after the parser accepts the text: the replaced text is
  * kept as `<config>.previous`, each file goes in by temporary file and rename in its own directory
@@ -112,13 +108,7 @@ export function writeConfig({ configPath, text, projectDir }) {
   const target = join(directory, basename(file));
   const place = (path, bytes) => {
     const temp = join(directory, `.${basename(path)}.${randomBytes(6).toString("hex")}.tmp`);
-    writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
-    try {
-      renameSync(temp, path);
-    } catch (error) {
-      rmSync(temp, { force: true });
-      throw error;
-    }
+    replaceFile(path, temp, bytes, 0o600);
   };
   const kept = existsSync(target) ? previousConfigPath(target) : undefined;
   if (kept !== undefined) place(kept, readFileSync(target));

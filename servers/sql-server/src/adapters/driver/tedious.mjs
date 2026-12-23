@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { DriverError } from "../../kernel/session/driver-error.mjs";
+import { LOGIN_FAILED } from "../../kernel/session/pool-registry.mjs";
 
 /** How long close() and reset() wait for the driver before giving up on the connection. */
 const ADAPTER_DEADLINE_MS = 5_000;
@@ -18,7 +19,6 @@ const UNREACHABLE_CODE = new Set([
   "ECONNRESET",
   "EPIPE",
 ]);
-const LOGIN_FAILED = 18456;
 
 /**
  * Picks the server error number for a failed sign-in, preferring a specific error (such as 4060
