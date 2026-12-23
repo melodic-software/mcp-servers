@@ -3,6 +3,12 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/maintenance-scan-codeql.yml': []
+    '.github/workflows/on-pull-request-review.yml':
+        - 'melodic-software/ci-workflows@main'
+    '.github/workflows/on-pull-request-unblock.yml': []
+    '.github/workflows/on-red-main-recovery.yml': []
+    '.github/workflows/on-telemetry-schedule.yml': []
     '.github/workflows/pr-check-contract.yml':
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/pr-require-checks.yml':
@@ -15,11 +21,6 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce':
-        ref: 'v7.2.0'
-        commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
-        owner_id: 44036562
-        repo_id: 189476904
     'actions/setup-node@v7.2.0':
         ref: 'v7.2.0'
         commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
@@ -27,8 +28,6 @@ dependencies:
         repo_id: 189476904
     'melodic-software/ci-workflows@main':
         ref: 'main'
-        commit: 'sha1-731c61b01ae2078baa76bf170931d32ebcc4b352'
+        commit: 'sha1-df3ee8a9e17b6d8a2c73c76ca412753d8d65b049'
         owner_id: 58273638
         repo_id: 1277198087
-        uses:
-            - 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
