@@ -3,7 +3,7 @@ import { OutcomeError } from "../policy/outcomes.mjs";
 import { ToolInputError } from "../policy/refusals.mjs";
 import { ALL_TRANSIENT_ERRORS } from "./target-profile.mjs";
 
-const LOGIN_FAILED = 18456;
+export const LOGIN_FAILED = 18456;
 const LOGIN_FAILURE_WINDOW_MS = 60_000;
 const THROTTLED = 40501;
 const THROTTLED_FLOOR_MS = 10_000;
@@ -34,15 +34,16 @@ const retiredError = (environment) =>
 
 const hostKey = ({ server, port }) => `${server.toLowerCase()}:${port ?? ""}`;
 
+export const authOf = (binding, role) => (role === "write" ? binding.write?.auth : binding.auth);
+
 /** The driver target fields a pooled connection was opened with, for one environment and role. */
 function connectionIdentity(binding, role, settings) {
-  const auth = role === "write" ? binding.write?.auth : binding.auth;
   const { encrypt, trustServerCertificate, hostNameInCertificate, caFile } = settings.connection;
   return {
     server: binding.server.toLowerCase(),
     port: binding.port,
     database: JSON.stringify([binding.databases, binding.defaultDatabase ?? null]),
-    role: auth,
+    role: authOf(binding, role),
     tls: JSON.stringify([
       encrypt,
       trustServerCertificate,

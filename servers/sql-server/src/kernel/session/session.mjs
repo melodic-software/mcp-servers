@@ -8,7 +8,7 @@ import {
   writeSettings,
 } from "../config/defaults.mjs";
 import { OutcomeError } from "../policy/outcomes.mjs";
-import { CallCancelled, createPoolRegistry } from "./pool-registry.mjs";
+import { CallCancelled, createPoolRegistry, LOGIN_FAILED } from "./pool-registry.mjs";
 
 export const APP_NAME = "sql-server-plugin (agent session)";
 
@@ -20,8 +20,6 @@ const EXPECT_MISMATCH = 51001;
 const LOCK_TIMEOUT = 1222;
 
 const DEADLOCK_PRIORITIES = /^(LOW|NORMAL|HIGH|-?(10|[0-9]))$/;
-
-const LOGIN_FAILED = 18456;
 
 /** Whether the server refused a request as a failed sign-in. */
 const refusedSignIn = (error) =>

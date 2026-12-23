@@ -138,8 +138,6 @@ function appendQueryHints(sql, { maxDop, maxGrantPercent } = {}) {
   return `${sql.slice(0, codeEnd(sql))}\nOPTION (${hints.join(", ")})`;
 }
 
-const MAX_ROW_COUNT_DIGITS = "9".repeat(16);
-
 /** @param {import('../../kernel/session/session.mjs').Session} session */
 export const readOperations = (session) => ({
   async query({ database, sql }, { signal, startedAt, maxChars } = {}) {
@@ -152,7 +150,7 @@ export const readOperations = (session) => ({
               JSON.stringify({
                 columns,
                 rows: [],
-                rowCount: Number(MAX_ROW_COUNT_DIGITS),
+                rowCount: Number.MAX_SAFE_INTEGER,
                 truncated: true,
                 truncatedBy: "chars",
               }).length,

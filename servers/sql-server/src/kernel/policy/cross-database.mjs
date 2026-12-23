@@ -14,7 +14,7 @@ import {
  * T-SQL reserved keywords (https://learn.microsoft.com/sql/t-sql/language-elements/reserved-keywords-transact-sql):
  * one names an object only when delimited, so an undelimited one is never an alias or a target.
  */
-const RESERVED = new Set(
+export const RESERVED_KEYWORDS = new Set(
   `ADD EXTERNAL PROCEDURE ALL FETCH PUBLIC ALTER FILE RAISERROR AND FILLFACTOR READ ANY FOR READTEXT AS FOREIGN RECONFIGURE
   ASC FREETEXT REFERENCES AUTHORIZATION FREETEXTTABLE REPLICATION BACKUP FROM RESTORE BEGIN FULL RESTRICT BETWEEN FUNCTION
   RETURN BREAK GOTO REVERT BROWSE GRANT REVOKE BULK GROUP RIGHT BY HAVING ROLLBACK CASCADE HOLDLOCK ROWCOUNT CASE IDENTITY
@@ -181,7 +181,7 @@ function writeTargets(tokens) {
     if (parts.length > 0) targets.push({ parts, at, binds });
   };
   const add = (start, at, binds = false) => {
-    if (!(tokens[start]?.kind === "word" && RESERVED.has(tokens[start].value)))
+    if (!(tokens[start]?.kind === "word" && RESERVED_KEYWORDS.has(tokens[start].value)))
       push(readName(tokens, start), at, binds);
   };
   for (let i = 0; i < tokens.length; i += 1) {
@@ -354,7 +354,8 @@ function recordRemoteStandIn(tokens, j, parts, found) {
   }
   const as = isWord(tokens[cursor], "AS");
   const alias = tokens[as ? cursor + 1 : cursor];
-  const aliased = isName(alias) && (as || alias.kind === "ident" || !RESERVED.has(alias.value));
+  const aliased =
+    isName(alias) && (as || alias.kind === "ident" || !RESERVED_KEYWORDS.has(alias.value));
   if (aliased) found.aliases.add(namePart(alias.value));
   const doubtful = aliased && !as && isWord(alias, ...DOUBTFUL_ALIASES);
   if (parts.length >= 3 && (!aliased || doubtful))
