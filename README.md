@@ -59,28 +59,32 @@ npm run check
 
 (`npm run check` runs `npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic`.)
 
-Example dry-run registrations from a local checkout (or via the `mcp-register` bin once `@melodic-software/harness-registrar` is installed):
+Example dry-run registrations from a local checkout (or via the `mcp-register` bin once `@melodic-software/harness-registrar` is installed). Use `--wrapper` with a secret-injecting launcher rather than `--env` so real tokens never appear in shell history, `--dry-run` output, or plaintext harness configs:
 
 ```bash
-# Register miro-mcp for Antigravity as a toggleable local plugin (dry-run)
-node packages/harness-registrar/dist/bin.js register \
-  --harness antigravity \
-  --mode plugin \
-  --name miro \
-  --env MIRO_API_TOKEN=your-token \
-  --dry-run \
-  -- npx -y @melodic-software/miro-mcp
-
-# Register miro-mcp with a generic secret-injecting wrapper (dry-run)
+# Register miro-mcp for Claude Code with a secret-injecting wrapper (dry-run)
 node packages/harness-registrar/dist/bin.js register \
   --harness claude-code \
   --scope user \
   --name miro \
+  --requires-interactive-approval \
   --wrapper "<secret-launcher> --env MIRO_API_TOKEN=<secret-ref> --" \
   --dry-run \
   -- npx -y @melodic-software/miro-mcp
 
-# Register sql-server-mcp for Antigravity in plugin mode (dry-run)
+# Register miro-mcp for Antigravity as a toggleable local plugin (dry-run;
+# Miro exposes remote write/delete tools, so non-Claude harnesses require explicit ADR 0002 opt-in)
+node packages/harness-registrar/dist/bin.js register \
+  --harness antigravity \
+  --mode plugin \
+  --name miro \
+  --requires-interactive-approval \
+  --unsafe-allow-unverified-write \
+  --wrapper "<secret-launcher> --env MIRO_API_TOKEN=<secret-ref> --" \
+  --dry-run \
+  -- npx -y @melodic-software/miro-mcp
+
+# Register read-only sql-server-mcp for Antigravity in plugin mode (dry-run)
 node servers/sql-server/skills/setup/scripts/register.mjs register \
   --harness antigravity \
   --mode plugin \
@@ -88,7 +92,7 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
   --environment <name> \
   --dry-run
 
-# Register sql-server-mcp for Codex with a generic secret wrapper (dry-run)
+# Register read-only sql-server-mcp for Codex with a generic secret wrapper (dry-run)
 node servers/sql-server/skills/setup/scripts/register.mjs register \
   --harness codex \
   --config <path> \
