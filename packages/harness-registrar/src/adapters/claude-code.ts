@@ -50,9 +50,17 @@ function buildAddArgs(descriptor: ServerDescriptor, options: RegisterOptions): r
   const transport = composeWrapper(descriptor.transport, options.wrapper);
 
   if (transport.kind === "stdio") {
-    const args: string[] = ["mcp", "add", "--transport", "stdio", "--scope", scope];
+    const args: string[] = [
+      "mcp",
+      "add",
+      "--transport",
+      "stdio",
+      "--scope",
+      scope,
+      descriptor.name,
+    ];
     appendSortedPairs(args, transport.env, "-e", "=");
-    args.push(descriptor.name, "--", transport.command, ...transport.args);
+    args.push("--", transport.command, ...transport.args);
     return args;
   }
 

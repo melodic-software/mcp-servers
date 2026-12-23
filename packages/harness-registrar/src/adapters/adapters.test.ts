@@ -92,11 +92,11 @@ describe("claude-code adapter", () => {
           "stdio",
           "--scope",
           "project",
+          "demo-db",
           "-e",
           "DB_HOST=localhost",
           "-e",
           "DB_PORT=1433",
-          "demo-db",
           "--",
           "secret-wrap",
           "--",
@@ -375,6 +375,9 @@ describe("antigravity adapter", () => {
     assert.equal(removed.applied, true);
     assert.deepEqual(memFs.removed, ["/virtual/user/.gemini/config/plugins/miro"]);
     assert.equal(memFs.files.has(manifestPath), false);
+
+    const removedAgain = await registrar.remove("antigravity", "miro", { mode: "plugin" });
+    assert.equal(removedAgain.applied, false);
   });
 
   it("refuses requiresInteractiveApproval servers in both global and plugin modes unless overridden", async () => {

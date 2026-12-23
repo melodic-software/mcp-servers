@@ -1,5 +1,11 @@
 import type { McpServer, ResourceMetadata } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import {
+  ErrorCode,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
+  McpError,
+  ReadResourceRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
 import { SKILLS_EXTENSION_ID, type SkillCatalog } from "./catalog.ts";
@@ -31,12 +37,32 @@ const SkillsGetRequestSchema = z.object({
     .passthrough(),
 });
 
+function ensureEmptyResourceHandlers(server: McpServer): void {
+  try {
+    server.server.assertCanSetRequestHandler("resources/list");
+  } catch {
+    return;
+  }
+  server.server.registerCapabilities({ resources: {} });
+  server.server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+    resources: [],
+  }));
+  server.server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+    resourceTemplates: [],
+  }));
+  server.server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    throw new McpError(ErrorCode.InvalidParams, `Resource not found: ${request.params.uri}`);
+  });
+}
+
 /**
  * Registers a loaded {@link SkillCatalog} onto an `@modelcontextprotocol/sdk` {@link McpServer}.
  *
  * - Every file in `catalog.resources` is registered as a `skill://` resource via
  *   `server.registerResource(...)`, so clients supporting standard MCP `resources/list` and
- *   `resources/read` can discover and read all skill files.
+ *   `resources/read` can discover and read all skill files. When the catalog is empty, ensures
+ *   `resources` capability and empty `resources/list` + `resources/templates/list` +
+ *   `resources/read` handlers are still registered so SEP-2640 servers remain spec-compliant.
  * - Unless `options.enableSkillsExtension` is `false`, advertises the SEP-2640 Beta capability
  *   `extensions["io.modelcontextprotocol/skills"]` and registers `skills/list` and `skills/get`
  *   request handlers on the underlying low-level `Server`.
@@ -48,28 +74,32 @@ export function registerSkillCatalog(
 ): void {
   const { enableSkillsExtension = true } = options;
 
-  for (const resource of catalog.resources) {
-    const metadata: ResourceMetadata = {
-      mimeType: resource.mimeType,
-      size: resource.size,
-      ...(resource.description === undefined ? {} : { description: resource.description }),
-    };
-
-    server.registerResource(resource.name, resource.uri, metadata, async (uri) => {
-      const content = catalog.read(uri.href);
-      if (content === undefined) {
-        throw new McpError(ErrorCode.InvalidParams, `Resource not found: ${uri.href}`);
-      }
-      return {
-        contents: [
-          {
-            uri: content.uri,
-            mimeType: content.mimeType,
-            text: content.text,
-          },
-        ],
+  if (catalog.resources.length === 0) {
+    ensureEmptyResourceHandlers(server);
+  } else {
+    for (const resource of catalog.resources) {
+      const metadata: ResourceMetadata = {
+        mimeType: resource.mimeType,
+        size: resource.size,
+        ...(resource.description === undefined ? {} : { description: resource.description }),
       };
-    });
+
+      server.registerResource(resource.name, resource.uri, metadata, async (uri) => {
+        const content = catalog.read(uri.href);
+        if (content === undefined) {
+          throw new McpError(ErrorCode.InvalidParams, `Resource not found: ${uri.href}`);
+        }
+        return {
+          contents: [
+            {
+              uri: content.uri,
+              mimeType: content.mimeType,
+              text: content.text,
+            },
+          ],
+        };
+      });
+    }
   }
 
   if (enableSkillsExtension) {

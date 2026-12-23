@@ -283,14 +283,19 @@ export function createAntigravityAdapter(fs: FsPort, env: EnvPort): HarnessAdapt
       if (options.dryRun) {
         return { plan, applied: false };
       }
+      let applied = false;
       for (const action of plan.actions) {
         if (action.kind === "write-file") {
           await fs.writeFileAtomic(action.path, action.content);
+          applied = true;
         } else if (action.kind === "remove-path") {
-          await fs.removePath(action.path);
+          const removed = await fs.removePath(action.path);
+          if (removed) {
+            applied = true;
+          }
         }
       }
-      return { plan, applied: plan.actions.length > 0 };
+      return { plan, applied };
     },
   };
 

@@ -195,11 +195,24 @@ describe("registerSkillCatalog with @modelcontextprotocol/sdk over InMemoryTrans
     }
   });
 
-  it("handles an empty catalog cleanly without breaking skills/list", async () => {
+  it("handles an empty catalog cleanly with resources capability and empty lists", async () => {
     const { client, close } = await connectPair(EMPTY_SKILL_CATALOG);
     try {
       const capabilities = client.getServerCapabilities();
+      assert.ok(capabilities?.resources !== undefined, "server advertises resources capability");
       assert.deepEqual(capabilities?.extensions?.[SKILLS_EXTENSION_ID], {});
+
+      const listedResources = await client.listResources();
+      assert.deepEqual(listedResources.resources, []);
+
+      const listedTemplates = await client.listResourceTemplates();
+      assert.deepEqual(listedTemplates.resourceTemplates, []);
+
+      await assert.rejects(
+        () => client.readResource({ uri: "skill://missing/SKILL.md" }),
+        /not found/i,
+      );
+
       const skillsList = await client.request(
         { method: "skills/list", params: {} },
         SkillsListResultSchema,
