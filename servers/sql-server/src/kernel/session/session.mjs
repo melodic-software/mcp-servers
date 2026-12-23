@@ -733,7 +733,7 @@ export function createSession(
    * connection is discarded at the end whatever happened. No request is ever retried.
    */
   async function lease(database, { signal, startedAt } = {}) {
-    const { lease: pending } = checkout(database, { signal, startedAt });
+    const { deadline, lease: pending } = checkout(database, { signal, startedAt });
     const held = await pending;
     const { connection } = held;
     let sent = false;
@@ -754,20 +754,26 @@ export function createSession(
     const onAbort = () => {
       if (ended) return;
       cancel();
-      end();
+      void end();
     };
-    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    const guardBudgetMs = Math.max(0, deadline - clock.monotonic());
     try {
-      await send(
+      await runLeasedRequest(
         connection,
+        cancel,
         guardBatch(settings.limits.lockTimeoutMs, {
           deadlockPriority: settings.limits.deadlockPriority,
           expect: binding.expect,
         }),
+        { timeoutMs: guardBudgetMs },
       );
     } catch (error) {
       await end();
-      throw classify(error, { timedOut: false, sent: false });
+      const timedOut = error instanceof Error && Boolean(error.timedOut);
+      if (timedOut) emit({ event: "timeout", environment, role, phase: "execute" });
+      throw classify(error, { timedOut, timerMs: guardBudgetMs, sent: false });
     }
     return {
       sent: () => sent,

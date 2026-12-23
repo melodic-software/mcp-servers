@@ -13,7 +13,7 @@ const IMAGE = 'mcr.microsoft.com/mssql/server:2022-latest';
 const READY_TIMEOUT_MS = 240_000;
 const CALL_TIMEOUT_MS = 60_000;
 
-export const log = (line) => process.stderr.write(`read-path: ${line}\n`);
+const log = (line) => process.stderr.write(`read-path: ${line}\n`);
 
 const HUNT_FINGERPRINT = `SELECT
   (SELECT COUNT(*) FROM app.dbo.t) AS tRows,

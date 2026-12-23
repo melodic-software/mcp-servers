@@ -196,3 +196,30 @@ describe('impersonated reads', () => {
     assert.ok(!requests(h.driver).some((entry) => /EXECUTE AS/.test(entry.sql)));
   });
 });
+
+describe('leased session initial guard timeout', () => {
+  it('cancels a hung initial guard batch when the acquisition budget expires, discards the connection, and frees the slot', async () => {
+    let hung = true;
+    const h = harness({
+      driver: {
+        answer: (sql, context) => {
+          if (hung && context.batch && /SET LOCK_TIMEOUT/.test(sql)) return 'hang';
+          return [];
+        },
+      },
+    });
+    const session = h.session(bind('alpha', { limits: { requestTimeoutMs: 5_000, wallClockMs: 10_000 } }));
+    const pending = session.lease('app');
+    await flush();
+    h.clock.advance(10_000);
+    await assert.rejects(pending, (error) => error.outcome === 'timeout' && error.phase === 'execute');
+    await flush();
+    assert.deepEqual(closed(h.driver), [1]);
+    assert.ok(h.driver.log.some((entry) => entry.event === 'cancel'), 'the hung guard batch was cancelled');
+
+    hung = false;
+    const recovered = await session.lease('app');
+    await recovered.release();
+    assert.equal(h.driver.connects(), 2, 'a subsequent lease acquires cleanly after the slot is freed');
+  });
+});
