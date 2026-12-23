@@ -51,7 +51,7 @@ function validateDescriptorOptions({
  * Builds the canonical `@melodic-software/harness-registrar` descriptor for
  * `@melodic-software/sql-server-mcp`.
  *
- * Enforces ADR 0002 / ADR 0086 Amendment E:
+ * Enforces ADR 0002:
  * - Read-only registrations (`writeEnabled: false`) set `requiresInteractiveApproval: false`.
  * - All-local write registrations (`writeEnabled: true, localWriteOnly: true`) set
  *   `requiresInteractiveApproval: false`.

@@ -118,7 +118,7 @@ export function writeConfig({ configPath, text, projectDir }) {
 
 /**
  * Builds the registration descriptor for a config, deriving write/localWriteOnly flags from the
- * selected environments per ADR 0002 / ADR 0086 Amendment E.
+ * selected environments per ADR 0002.
  */
 export const registrationPlan = (input) => descriptorFromConfig(input);
 

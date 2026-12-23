@@ -131,7 +131,7 @@ const takesWrites = (entry) =>
 
 /**
  * Builds a sql-server `ServerDescriptor` from a loaded config and registration choices,
- * computing `writeEnabled` and `localWriteOnly` per ADR 0002 / ADR 0086 Amendment E.
+ * computing `writeEnabled` and `localWriteOnly` per ADR 0002.
  */
 export function descriptorFromConfig({
   config,

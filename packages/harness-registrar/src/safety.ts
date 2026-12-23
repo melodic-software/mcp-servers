@@ -7,7 +7,7 @@ export interface SafetyEvaluation {
 }
 
 /**
- * Evaluates ADR 0086 Amendment E / ADR 0002 cross-harness write safety.
+ * Evaluates ADR 0002 cross-harness write safety.
  *
  * A server that declares `capabilities.requiresInteractiveApproval: true` relies on the host
  * enforcing per-call human approval (for example via `_meta["anthropic/requiresUserInteraction"]`).
