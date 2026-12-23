@@ -4,7 +4,12 @@
   "compilerOptions": {
     "noEmit": true,
     "allowJs": true,
-    "checkJs": false
+    "checkJs": false,
+    "paths": {
+      "@melodic-software/mcp-skills": ["./packages/mcp-skills/src/index.ts"],
+      "@melodic-software/mcp-skills/sdk": ["./packages/mcp-skills/src/sdk-adapter.ts"],
+      "@melodic-software/harness-registrar": ["./packages/harness-registrar/src/index.ts"]
+    }
   },
   "include": [
     "packages/*/src/**/*.ts",
