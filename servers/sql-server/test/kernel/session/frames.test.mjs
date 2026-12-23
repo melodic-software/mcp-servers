@@ -53,4 +53,11 @@ describe("which stack frames are server source", () => {
   for (const [name, frame, root, expected] of cases) {
     it(name, () => assert.equal(isPluginFrame(frame, root), expected));
   }
+
+  it("reads a very long frame in linear time", () => {
+    const frame = `at ${" (a".repeat(30_000)}`;
+    const started = performance.now();
+    assert.equal(isPluginFrame(frame, WINDOWS_ROOT), false);
+    assert.ok(performance.now() - started < 1000);
+  });
 });

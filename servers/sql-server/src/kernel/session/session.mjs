@@ -286,10 +286,13 @@ function normalizedPath(location) {
 
 /** Whether one stack frame lies in the plugin's source directory, wherever it is installed. */
 export function isPluginFrame(frame, root = SOURCE_ROOT) {
-  const match = /^\s*at (?:.*? \()?(.+?)(?::\d+){1,2}\)?$/.exec(frame ?? "");
-  if (match === null) return false;
+  const call = (frame ?? "").trimStart();
+  const position = call.search(/(?::\d+){1,2}\)?$/);
+  if (!call.startsWith("at ") || position < 0) return false;
+  const paren = call.indexOf(" (", 3);
+  const location = call.slice(paren < 0 ? 3 : paren + 2, position);
   const base = normalizedPath(root).replace(/\/?$/, "/");
-  return normalizedPath(match[1]).startsWith(base);
+  return normalizedPath(location).startsWith(base);
 }
 
 const thrownByPlugin = (frames) => isPluginFrame(frames[0]);
