@@ -1,0 +1,26 @@
+# Review policy
+
+Repository-specific review policy for `melodic-software/mcp-servers` (public MIT monorepo of vendor-agnostic Model Context Protocol servers, shared SEP-2640 skill loading, and multi-harness registration adapters). Inherits the organization four-axis baseline and owner stop contract in [`standards/review/policy-defaults.md`](https://github.com/melodic-software/standards/blob/main/standards/review/policy-defaults.md).
+
+## Risk
+
+- **Cross-harness write safety ([ADR 0002](../adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md)):** Servers exposing remote write or config-mutation tools must declare `capabilities.requiresInteractiveApproval: true` and fail closed (`UNVERIFIED_WRITE_HARNESS`) on harnesses where `supportsInteractiveApproval` is `false`, unless the caller explicitly passes `--unsafe-allow-unverified-write`. Never rely on self-reported `clientInfo.name` or SQL statement parsing as a security boundary.
+- **Database, API, and credential boundaries (`servers/*`):** SQL Server read-tier safety depends on read-only database grants and fixed environment allow-lists; Miro and SQL Server secret/identity adapters (`env`, `command`, `entra-default`, `sql-login`, `cache`) must never leak tokens, connection strings, or PII into logs, error messages, or MCP tool responses.
+- **Public-repository & consumer-agnostic hygiene ([ADR 0001](../adr/0001-vendor-agnostic-mcp-workspace-and-harness-seams.md)):** Nothing under `packages/` or `servers/` may contain personal paths, host names, organization-specific names, or harness-specific plugin environment variables (`npm run check:agnostic` must stay green).
+- **MCP stdio stream integrity:** Never emit `console.*` output in server or package source (`suspicious.noConsole`); use `process.stdout.write` / `process.stderr.write` or injected log/IO ports so MCP JSON-RPC framing is never corrupted.
+
+## Architecture
+
+- **Capability-designed ports and native harness seams:** Keep `packages/harness-registrar` adapters isolated behind `HarnessAdapter` and injectable `ExecPort` / `FsPort` / `EnvPort` ports. Delegate Claude Code and Codex registration strictly to `claude mcp` and `codex mcp` (never hand-editing `~/.claude.json` or `~/.codex/config.toml`), and default Antigravity to `--mode plugin` over `--mode global`.
+- **Zero-dependency skill core (`packages/mcp-skills`):** Preserve zero runtime dependencies on `@melodic-software/mcp-skills`, symlink/traversal rejection, size/file-count caps (512 files / 16 MiB), and canonical `skill://` URIs, keeping `@modelcontextprotocol/sdk` isolated to `./sdk`.
+- **Publish-ready ESM & hermetic tests:** Require Node `>=24.0.0`, emit clean `dist/` via `tsc` with explicit package `exports`, and keep `npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic` green.
+
+## Decisions
+
+- Escalate changes that weaken `requiresInteractiveApproval` / `UNVERIFIED_WRITE_HARNESS` fail-closed guards, mark an additional harness adapter as `supportsInteractiveApproval: true`, loosen `scripts/check-agnostic.mjs`, add runtime dependencies to `@melodic-software/mcp-skills`, or introduce new first-party MCP servers or breaking CLI/descriptor contracts.
+- Routine bug fixes, test additions, server tool refinements, and documentation updates within settled ADR invariants proceed autonomously.
+
+## Break-glass
+
+- Red-`main` recovery reverts and urgent credential-leak, write-safety, or path-traversal fixes labeled `break-glass` may bypass non-security ceremony once `npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic` pass.
+- Break-glass never relaxes `check:agnostic`, ADR 0002 cross-harness write guards, secret-redaction checks, or `docs/review/policy.md` self-edit review.
