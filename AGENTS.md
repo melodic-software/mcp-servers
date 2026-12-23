@@ -6,7 +6,8 @@ Public MIT monorepo of vendor-agnostic Model Context Protocol (MCP) servers, sha
 
 - `packages/mcp-skills`: `@melodic-software/mcp-skills` — zero-dependency SEP-2640 (`io.modelcontextprotocol/skills` Beta + `skill://` resources) frontmatter parser and skill catalog loader, plus a thin `@modelcontextprotocol/sdk` adapter at `@melodic-software/mcp-skills/sdk`.
 - `packages/harness-registrar`: `@melodic-software/harness-registrar` (`mcp-register` CLI) — capability-designed ports/adapters for registering MCP servers across Claude Code, Codex, Antigravity (`--mode global` and `--mode plugin`), and generic `mcpServers` JSON.
-- `servers/*`: Standalone, vendor-agnostic first-party MCP servers (extracted independently onto `main`).
+- `servers/miro`: `@melodic-software/miro-mcp` — local Miro REST API MCP server (`@mirohq/miro-api` + `@modelcontextprotocol/sdk`, 16 board/item/layout tools, bundled `miro-boards` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`, pure `MIRO_API_TOKEN` environment-variable boundary).
+- `servers/sql-server`: `@melodic-software/sql-server-mcp` — security-hardened SQL Server and Azure SQL Database MCP server (built-in JSON-RPC `2026-07-28` + `2025-11-25`, 10 fixed tools, 4 bundled SEP-2640 skills via `@melodic-software/mcp-skills`, multi-harness setup via `@melodic-software/harness-registrar`, enforcing ADR 0002 cross-harness write safety).
 - `scripts/check-agnostic.mjs`: Automated guard enforcing zero org/user/host/tool-lock-in leakage inside `packages/` and `servers/`.
 - `docs/adr/`: Architecture Decision Records enforced by this repository.
 

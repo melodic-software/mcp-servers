@@ -2,6 +2,24 @@
 
 Vendor-agnostic first-party Model Context Protocol (MCP) servers, a shared SEP-2640 skills loader, and multi-harness registration adapters.
 
+## Servers
+
+### `@melodic-software/sql-server-mcp` (`servers/sql-server`)
+
+Security-hardened read/write/script MCP server for SQL Server and Azure SQL Database ([README](servers/sql-server/README.md)):
+
+- Built-in JSON-RPC stdio server supporting MCP `2026-07-28` and `2025-11-25` (without `@modelcontextprotocol/sdk`), exposing ten fixed tools over a read-only database principal by default with an opt-in write and script tier.
+- Bundles four SEP-2640 usage skills (`choose-environment`, `query-safely`, `write-rows`, and `run-scripts`) loaded via `@melodic-software/mcp-skills`.
+- Multi-harness setup (`servers/sql-server/skills/setup/scripts/register.mjs`) backed by `@melodic-software/harness-registrar`, enforcing [ADR 0002](docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md) cross-harness write safety.
+
+### `@melodic-software/miro-mcp` (`servers/miro`)
+
+Local Miro REST API MCP server ([README](servers/miro/README.md)):
+
+- Exposes 16 tools for boards, sticky notes, items, frames, connectors, tags, bulk sticky-note creation, overlap detection, and deletion built on `@mirohq/miro-api` and `@modelcontextprotocol/sdk`.
+- Bundles the `miro-boards` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://miro-boards/SKILL.md` + `io.modelcontextprotocol/skills`).
+- Enforces a pure `MIRO_API_TOKEN` environment-variable boundary with lazy credential checks so discovery works even before credentials are configured.
+
 ## Packages
 
 ### `@melodic-software/mcp-skills` (`packages/mcp-skills`)
@@ -24,22 +42,60 @@ Multi-harness MCP server registrar library and `mcp-register` CLI with injectabl
 - **`json`**: Emits standard `mcpServers` JSON to stdout.
 - **Cross-harness write safety**: Refuses registering servers declaring `requiresInteractiveApproval: true` onto harnesses other than `claude-code` unless `--unsafe-allow-unverified-write` is explicitly supplied.
 
+## Transport & Packaging Doctrine
+
+This repository follows three rules grounded in MCP and host-harness mechanics:
+
+1. **CLI-first for stateless commands.** When a vendor or system CLI already solves a stateless task cleanly, invoke the CLI directly instead of wrapping it in a redundant MCP server.
+2. **Direct native registration for vendor-hosted Streamable HTTP endpoints.** Register vendor-hosted remote MCP servers directly through each harness's native seam (`mcp-register register --url <url>`, `claude mcp add --transport http`, or `codex mcp add --url`) with zero local wrapper plugins or proxy shims.
+3. **First-party custom MCP servers only for real boundaries or missing capabilities.** Build and maintain a server under `servers/*` only when adding an enforced security boundary (such as SQL Server read-only principal isolation, row bounds, and interactive approval) or missing domain workflows (such as Miro board layout and overlap detection), shipping SEP-2640 skills alongside its tools.
+
 ## Quickstart
 
 ```bash
 npm install
-npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic
+npm run check
 ```
 
-Example dry-run registration with `mcp-register`:
+(`npm run check` runs `npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic`.)
+
+Example dry-run registrations from a local checkout (or via the `mcp-register` bin once `@melodic-software/harness-registrar` is installed):
 
 ```bash
-npx mcp-register register \
+# Register miro-mcp for Antigravity as a toggleable local plugin (dry-run)
+node packages/harness-registrar/dist/bin.js register \
   --harness antigravity \
   --mode plugin \
-  --name example-server \
+  --name miro \
+  --env MIRO_API_TOKEN=your-token \
   --dry-run \
-  -- node ./dist/server.js
+  -- npx -y @melodic-software/miro-mcp
+
+# Register miro-mcp with a generic secret-injecting wrapper (dry-run)
+node packages/harness-registrar/dist/bin.js register \
+  --harness claude-code \
+  --scope user \
+  --name miro \
+  --wrapper "<secret-launcher> --env MIRO_API_TOKEN=<secret-ref> --" \
+  --dry-run \
+  -- npx -y @melodic-software/miro-mcp
+
+# Register sql-server-mcp for Antigravity in plugin mode (dry-run)
+node servers/sql-server/skills/setup/scripts/register.mjs register \
+  --harness antigravity \
+  --mode plugin \
+  --config <path> \
+  --environment <name> \
+  --dry-run
+
+# Register sql-server-mcp for Codex with a generic secret wrapper (dry-run)
+node servers/sql-server/skills/setup/scripts/register.mjs register \
+  --harness codex \
+  --config <path> \
+  --environment <name> \
+  --wrapper "<secret-launcher> --profile db-ro --" \
+  --no-env-forward \
+  --dry-run
 ```
 
 ## Architecture Decision Records
