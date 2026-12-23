@@ -26,7 +26,9 @@ jobs:
     with:
       filters: |
         workspace:
+          .github/standards/tsconfig/**
           .node-version
+          .npmrc
           automation.json
           biome.json
           package.json
