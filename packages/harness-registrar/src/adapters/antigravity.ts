@@ -129,7 +129,7 @@ function planPluginInstall(
   const manifest: Record<string, unknown> = {
     name: descriptor.name,
     description: descriptor.description ?? `Toggleable MCP server plugin for ${descriptor.name}.`,
-    ...(disabled === true ? { disabled: true } : {}),
+    ...(disabled ? { disabled: true } : {}),
   };
   const mcpConfig = {
     mcpServers: {
@@ -216,7 +216,7 @@ export function createAntigravityAdapter(fs: FsPort, env: EnvPort): HarnessAdapt
       validateDescriptor(descriptor);
       assertInteractiveApprovalSafety(descriptor, adapter, options);
       const plan = await adapter.plan(descriptor, options);
-      if (options.dryRun === true) {
+      if (options.dryRun) {
         return { plan, applied: false };
       }
       for (const action of plan.actions) {
@@ -280,7 +280,7 @@ export function createAntigravityAdapter(fs: FsPort, env: EnvPort): HarnessAdapt
 
     async remove(name, options = {}): Promise<ApplyResult> {
       const plan = await adapter.planRemove(name, options);
-      if (options.dryRun === true) {
+      if (options.dryRun) {
         return { plan, applied: false };
       }
       for (const action of plan.actions) {

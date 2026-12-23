@@ -39,7 +39,7 @@ function buildAddPlan(
   }
 
   const args: string[] = ["mcp", "add", descriptor.name, "--url", transport.url];
-  if (transport.oauth !== false) {
+  if (transport.oauth ?? true) {
     notes.push(
       `If "${descriptor.name}" uses OAuth authentication, complete login with: codex mcp login ${descriptor.name}`,
     );
@@ -84,7 +84,7 @@ export function createCodexAdapter(exec: ExecPort): HarnessAdapter {
       validateDescriptor(descriptor);
       assertInteractiveApprovalSafety(descriptor, adapter, options);
       const plan = await adapter.plan(descriptor, options);
-      if (options.dryRun === true) {
+      if (options.dryRun) {
         return { plan, applied: false };
       }
       const commandAction = plan.actions[0];
@@ -124,7 +124,7 @@ export function createCodexAdapter(exec: ExecPort): HarnessAdapter {
 
     async remove(name, options = {}): Promise<ApplyResult> {
       const plan = await adapter.planRemove(name, options);
-      if (options.dryRun === true) {
+      if (options.dryRun) {
         return { plan, applied: false };
       }
       const result = await exec.exec("codex", ["mcp", "remove", name]);

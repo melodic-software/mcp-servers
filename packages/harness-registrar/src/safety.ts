@@ -20,13 +20,13 @@ export function evaluateInteractiveApprovalSafety(
   adapter: Pick<HarnessAdapter, "id" | "supportsInteractiveApproval">,
   options: RegisterOptions = {},
 ): SafetyEvaluation {
-  if (descriptor.capabilities?.requiresInteractiveApproval !== true) {
+  if (!descriptor.capabilities?.requiresInteractiveApproval) {
     return { warnings: [] };
   }
   if (adapter.supportsInteractiveApproval) {
     return { warnings: [] };
   }
-  if (options.unsafeAllowUnverifiedWrite === true) {
+  if (options.unsafeAllowUnverifiedWrite) {
     return {
       warnings: [
         `Unsafe override active: registering "${descriptor.name}" (requires interactive per-call approval) on harness "${adapter.id}", which is NOT verified to enforce per-call write approval.`,

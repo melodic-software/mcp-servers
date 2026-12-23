@@ -64,7 +64,7 @@ export function createGenericJsonAdapter(): HarnessAdapter {
       const plan = await adapter.plan(descriptor, options);
       const action = plan.actions[0];
       const output = action?.kind === "stdout" ? action.content : "";
-      if (options.dryRun === true) {
+      if (options.dryRun) {
         return { plan, applied: false, output };
       }
       return { plan, applied: true, output };

@@ -151,7 +151,7 @@ function buildDescriptorFromFlags(
   const name = values.name ?? "";
   const optionalCommon = {
     ...(values.description === undefined ? {} : { description: values.description }),
-    ...(values["requires-interactive-approval"] === true
+    ...(values["requires-interactive-approval"]
       ? { capabilities: { requiresInteractiveApproval: true } }
       : {}),
   };
@@ -230,16 +230,14 @@ async function handleRegister(
     ...(values.scope === undefined ? {} : { scope: values.scope as RegistrationScope }),
     ...(values.mode === undefined ? {} : { mode: values.mode as AntigravityMode }),
     ...(wrapper === undefined ? {} : { wrapper }),
-    ...(values["dry-run"] === true ? { dryRun: true } : {}),
-    ...(values["unsafe-allow-unverified-write"] === true
-      ? { unsafeAllowUnverifiedWrite: true }
-      : {}),
+    ...(values["dry-run"] ? { dryRun: true } : {}),
+    ...(values["unsafe-allow-unverified-write"] ? { unsafeAllowUnverifiedWrite: true } : {}),
     ...(values["config-path"] === undefined ? {} : { configPath: values["config-path"] }),
     ...(values["plugin-dir"] === undefined ? {} : { pluginDir: values["plugin-dir"] }),
-    ...(values.disabled === true ? { disabled: true } : {}),
+    ...(values.disabled ? { disabled: true } : {}),
   };
 
-  if (options.dryRun === true) {
+  if (options.dryRun) {
     const plan = await registrar.plan(harness, descriptor, options);
     io.stdout(formatPlan(plan));
     return plan.blockedReason === undefined ? 0 : 1;
@@ -280,10 +278,10 @@ async function handleRemove(
     ...(values.mode === undefined ? {} : { mode: values.mode as AntigravityMode }),
     ...(values["config-path"] === undefined ? {} : { configPath: values["config-path"] }),
     ...(values["plugin-dir"] === undefined ? {} : { pluginDir: values["plugin-dir"] }),
-    ...(values["dry-run"] === true ? { dryRun: true } : {}),
+    ...(values["dry-run"] ? { dryRun: true } : {}),
   };
 
-  if (options.dryRun === true) {
+  if (options.dryRun) {
     const plan = await registrar.planRemove(harness, name, options);
     io.stdout(formatPlan(plan));
     return 0;

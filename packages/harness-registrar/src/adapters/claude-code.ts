@@ -107,7 +107,7 @@ export function createClaudeCodeAdapter(exec: ExecPort): HarnessAdapter {
 
     async apply(descriptor, options = {}): Promise<ApplyResult> {
       const plan = await adapter.plan(descriptor, options);
-      if (options.dryRun === true) {
+      if (options.dryRun) {
         return { plan, applied: false };
       }
       const commandAction = plan.actions[0];
@@ -151,7 +151,7 @@ export function createClaudeCodeAdapter(exec: ExecPort): HarnessAdapter {
 
     async remove(name, options = {}): Promise<ApplyResult> {
       const plan = await adapter.planRemove(name, options);
-      if (options.dryRun === true) {
+      if (options.dryRun) {
         return { plan, applied: false };
       }
       const commandAction = plan.actions[0];
