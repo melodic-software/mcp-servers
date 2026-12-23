@@ -27,6 +27,7 @@ jobs:
       filters: |
         workspace:
           .node-version
+          .npmrc
           automation.json
           biome.json
           package.json
