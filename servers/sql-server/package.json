@@ -1,0 +1,43 @@
+{
+  "name": "@melodic-software/sql-server-mcp",
+  "version": "0.18.0",
+  "description": "Vendor-agnostic SQL Server and Azure SQL Database MCP server with read-only principal boundaries, gated writes, SEP-2640 skills, and multi-harness registration.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "files": [
+    "src",
+    "skills",
+    "schemas",
+    "reference",
+    "README.md"
+  ],
+  "bin": {
+    "sql-server-mcp": "./src/main.mjs"
+  },
+  "exports": {
+    ".": "./src/main.mjs",
+    "./descriptor": "./src/descriptor.mjs",
+    "./server": "./src/mcp/server.mjs",
+    "./launch-args": "./src/mcp/launch-args.mjs",
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#src/*": "./src/*",
+    "#test/*": "./test/*",
+    "#schemas/*": "./schemas/*",
+    "#reference/*": "./reference/*",
+    "#package": "./package.json"
+  },
+  "scripts": {
+    "test": "node --test 'test/**/*.test.mjs'"
+  },
+  "dependencies": {
+    "@azure/identity": "4.14.1",
+    "@melodic-software/harness-registrar": "0.1.0",
+    "@melodic-software/mcp-skills": "0.1.0",
+    "tedious": "20.6.0"
+  }
+}
