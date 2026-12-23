@@ -1,0 +1,36 @@
+{
+  "name": "@melodic-software/miro-mcp",
+  "version": "0.3.0",
+  "description": "Vendor-agnostic Miro MCP server for managing boards, sticky notes, frames, connectors, and tags, with bundled SEP-2640 skills.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "bin": {
+    "miro-mcp": "./dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "node --test 'src/*.test.ts' 'src/tools/*.test.ts'"
+  },
+  "dependencies": {
+    "@melodic-software/harness-registrar": "^0.1.0",
+    "@melodic-software/mcp-skills": "^0.1.0",
+    "@mirohq/miro-api": "^2.2.4",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  }
+}
