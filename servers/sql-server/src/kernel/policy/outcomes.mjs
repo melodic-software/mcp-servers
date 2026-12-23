@@ -47,7 +47,7 @@ export const PENDING = Object.freeze({
 });
 
 /** Where in a call's budget it stopped. */
-export const PHASES = Object.freeze(["queue", "secret", "connect", "execute", "breaker"]);
+const PHASES = Object.freeze(["queue", "secret", "connect", "execute", "breaker"]);
 
 /** A call that ended with an outcome other than a refusal. */
 export class OutcomeError extends Error {

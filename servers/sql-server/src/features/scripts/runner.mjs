@@ -56,7 +56,7 @@ const DMV_READING =
  * and this session's log record counts per database.
  * @param {number} lockTimeoutMs
  */
-export const probeBatch = (lockTimeoutMs) =>
+const probeBatch = (lockTimeoutMs) =>
   `SET XACT_ABORT ON; SET IMPLICIT_TRANSACTIONS OFF; SET LOCK_TIMEOUT ${lockTimeoutMs};\nSELECT @@TRANCOUNT AS trancount;\n${DMV_READING}`;
 
 /**

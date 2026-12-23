@@ -7,9 +7,7 @@ import { ConfigError } from "#src/kernel/config/model.mjs";
 import { classifyConfigDiff } from "#src/kernel/policy/config-diff.mjs";
 import { fileFingerprint } from "#src/kernel/session/config-fingerprint.mjs";
 
-import { descriptorFromConfig, forwardedNames } from "./register.mjs";
-
-export { forwardedNames };
+import { descriptorFromConfig } from "./register.mjs";
 
 /** The one retained copy of the config a direct write replaces. */
 export const previousConfigPath = (configPath) => `${configPath}.previous`;

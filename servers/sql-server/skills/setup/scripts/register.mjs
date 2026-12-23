@@ -6,11 +6,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import {
-  createRegistrar,
-  HARNESS_IDS,
-  RegistrarError,
-} from "@melodic-software/harness-registrar";
+import { createRegistrar, RegistrarError } from "@melodic-software/harness-registrar";
 
 import { loadConfig, projectDirOf, resolveStateDir } from "#src/adapters/config/file.mjs";
 import { ConfigError } from "#src/kernel/config/model.mjs";
@@ -18,10 +14,8 @@ import { approvalOptOutProblems } from "#src/kernel/config/registration.mjs";
 
 import { formatRegistrationPlan, registrationDescriptor } from "./launch-command.mjs";
 
-export { HARNESS_IDS };
-
 /** How long one spawned probe call may run. */
-export const SPAWN_TIMEOUT_MS = 60_000;
+const SPAWN_TIMEOUT_MS = 60_000;
 
 /** @returns {(file: string, args: string[], options?: { cwd?: string }) => { status: number | null, stdout: string, stderr: string, error?: Error }} */
 export function spawnRunner(spawn = spawnSync, timeoutMs = SPAWN_TIMEOUT_MS) {
@@ -117,7 +111,7 @@ export function storedEntries({ projectDir, env = process.env, readFile = readFi
 const refsOf = (auth) => (auth?.type === "sql-login" ? [auth.user, auth.password] : []);
 
 /** The variables the server reads for these environments' read and write principals, in first-seen order. */
-export function forwardedNames(config, environments) {
+function forwardedNames(config, environments) {
   const names = [];
   for (const name of environments) {
     const entry = config.environments[name];
@@ -163,7 +157,7 @@ export function descriptorFromConfig({
     writeEnabled &&
     allowed.every((environment) => {
       const entry = config.environments[environment];
-      return !takesWrites(entry) || entry.local === true;
+      return !takesWrites(entry) || Boolean(entry.local);
     });
   const notes = [];
   let optOut = false;

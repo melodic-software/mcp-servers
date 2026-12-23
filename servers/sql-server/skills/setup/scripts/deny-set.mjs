@@ -79,7 +79,7 @@ export function ruleCovers(pattern, path, { root, home = homedir(), platform = p
 const EDIT_RULE = /^Edit\((.+)\)$/;
 
 /** Every Edit deny rule in effect, with the scope it comes from. */
-export const editDenyRules = (scopes) =>
+const editDenyRules = (scopes) =>
   scopes.flatMap(({ scope, root, settings }) =>
     (settings?.permissions?.deny ?? []).flatMap((rule) => {
       const match = EDIT_RULE.exec(String(rule));

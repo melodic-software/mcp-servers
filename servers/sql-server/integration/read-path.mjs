@@ -305,13 +305,13 @@ async function main() {
     const registration = {
       type: 'stdio',
       command: process.execPath,
-      args: [join(PLUGIN_ROOT, 'src', 'launch.mjs'), '--config', configPath, '--environment', target.kind],
+      args: [join(PLUGIN_ROOT, 'src', 'main.mjs'), '--config', configPath, '--environment', target.kind],
     };
     const writeRegistration = { ...registration, args: [...registration.args, '--write'] };
     const twoEnvironments = { ...registration, args: [...registration.args, '--environment', SECOND_ENVIRONMENT_DATABASE] };
     const serving = (...environments) => ({
       ...registration,
-      args: [join(PLUGIN_ROOT, 'src', 'launch.mjs'), '--config', configPath, ...environments.flatMap((name) => ['--environment', name])],
+      args: [join(PLUGIN_ROOT, 'src', 'main.mjs'), '--config', configPath, ...environments.flatMap((name) => ['--environment', name])],
     });
     const labRegistration = serving(LAB_ENVIRONMENT);
     const tlsRegistration = serving(CA_ENVIRONMENT, UNTRUSTED_ENVIRONMENT);

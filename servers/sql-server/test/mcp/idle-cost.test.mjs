@@ -82,7 +82,7 @@ describe('an idle registration', () => {
     writeFileSync(log, '');
     const child = spawn(
       process.execPath,
-      ['--import', pathToFileURL(join(PLUGIN, 'test', 'fixtures', 'resolve-recorder.mjs')).href, join(PLUGIN, 'src', 'launch.mjs'), ...ARGV],
+      ['--import', pathToFileURL(join(PLUGIN, 'test', 'fixtures', 'resolve-recorder.mjs')).href, join(PLUGIN, 'src', 'main.mjs'), ...ARGV],
       { cwd: projectDir, env: { ...process.env, RESOLVE_LOG: log }, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let out = '';

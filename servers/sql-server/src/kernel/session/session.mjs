@@ -39,7 +39,7 @@ const nString = (value) => `N'${String(value).replaceAll("'", "''")}'`;
 const bracketed = (name) => `[${String(name).replaceAll("]", "]]")}]`;
 
 /** First 16 hex digits of the statement's SHA-256: names a statement in a log line without its text. */
-export const queryHash = (sql) => createHash("sha256").update(sql).digest("hex").slice(0, 16);
+const queryHash = (sql) => createHash("sha256").update(sql).digest("hex").slice(0, 16);
 
 /**
  * The batch every call opens with: rolls back a transaction left open, sets the session state
@@ -84,11 +84,11 @@ export function guardBatch(lockTimeoutMs, { deadlockPriority = DEADLOCK_PRIORITY
 }
 
 /** Request 1 of an impersonated read: switches to the reader user and hands the plugin the cookie. */
-export const impersonateBatch = (reader) =>
+const impersonateBatch = (reader) =>
   `DECLARE @c varbinary(100);\nEXECUTE AS USER = ${nString(reader)} WITH COOKIE INTO @c;\nSELECT @c AS cookie;`;
 
 /** Request 3 of an impersonated read: back to the connection's login, from the database the read ran in. */
-export const revertBatch = (database, cookie) =>
+const revertBatch = (database, cookie) =>
   `USE ${bracketed(database)};\nREVERT WITH COOKIE = ${cookie};\nSELECT CASE WHEN SUSER_SNAME() = ORIGINAL_LOGIN() THEN 1 ELSE 0 END AS reverted;`;
 
 /**

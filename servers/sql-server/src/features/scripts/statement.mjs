@@ -388,7 +388,7 @@ const AFTER_END = ["RAISERROR", "THROW", "PRINT", ...TRANSACTION_END];
  * CATCH, BEGIN bare or before TRY or CATCH, ELSE, and IF with a condition that holds no statement.
  * Each one is a deliberate widening of AFTER_END.
  */
-export const AFTER_END_WIDENINGS = Object.freeze(["END", "BEGIN", "ELSE", "IF"]);
+const AFTER_END_WIDENINGS = Object.freeze(["END", "BEGIN", "ELSE", "IF"]);
 /** Keywords a refusal may name; any other first token is named by its kind, so no name from a script reaches a reason. */
 const NAMED_WORDS = [
   ...AFTER_END,

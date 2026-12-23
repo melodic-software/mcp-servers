@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
-export const BINDING_FIELDS = Object.freeze([
+const BINDING_FIELDS = Object.freeze([
   "digest",
   "environment",
   "database",
@@ -8,16 +8,6 @@ export const BINDING_FIELDS = Object.freeze([
   "principalKey",
   "configFingerprint",
 ]);
-
-export const REDEEM_KINDS = Object.freeze([
-  "unknown",
-  "reused",
-  "expired",
-  "incomplete",
-  "mismatch",
-]);
-
-export const COMPLETE_KINDS = Object.freeze(["unknown", "reused", "expired", "already-completed"]);
 
 /**
  * SHA-256 of the exact UTF-8 bytes of the script, lowercase hex. Line ends, a byte order mark

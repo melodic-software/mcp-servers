@@ -129,7 +129,7 @@ function codeEnd(sql) {
  * OPTION clause on a line of its own, after any trailing semicolons and comments are cut;
  * unchanged when neither is set.
  */
-export function appendQueryHints(sql, { maxDop, maxGrantPercent } = {}) {
+function appendQueryHints(sql, { maxDop, maxGrantPercent } = {}) {
   const hints = [
     ...(maxDop === undefined ? [] : [`MAXDOP ${maxDop}`]),
     ...(maxGrantPercent === undefined ? [] : [`MAX_GRANT_PERCENT = ${maxGrantPercent}`]),

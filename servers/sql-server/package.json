@@ -26,13 +26,13 @@
   },
   "imports": {
     "#src/*": "./src/*",
-    "#test/*": "./test/*",
     "#schemas/*": "./schemas/*",
     "#reference/*": "./reference/*",
     "#package": "./package.json"
   },
   "scripts": {
-    "test": "node --test 'test/**/*.test.mjs'"
+    "test": "node --test 'test/**/*.test.mjs'",
+    "test:integration": "node integration/read-path.mjs"
   },
   "dependencies": {
     "@azure/identity": "4.14.1",

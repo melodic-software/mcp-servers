@@ -126,7 +126,7 @@ describe('a fault no path handles', () => {
     writeFileSync(config, JSON.stringify({ schemaVersion: 1, environments: { alpha: { server: 'localhost', databases: ['app'], auth: { type: 'sql-login', user: { env: 'U' }, password: { env: 'P' } } } } }));
     const child = spawn(
       process.execPath,
-      ['--import', pathToFileURL(join(PLUGIN, 'test', 'fixtures', 'plant-unhandled-rejection.mjs')).href, join(PLUGIN, 'src', 'launch.mjs'), '--config', config, '--environment', 'alpha'],
+      ['--import', pathToFileURL(join(PLUGIN, 'test', 'fixtures', 'plant-unhandled-rejection.mjs')).href, join(PLUGIN, 'src', 'main.mjs'), '--config', config, '--environment', 'alpha'],
       { cwd: projectDir, env: { ...process.env, PLANT_FAULT: '1' }, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let stderr = '';
