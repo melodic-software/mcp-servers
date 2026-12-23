@@ -1,0 +1,45 @@
+{
+  "name": "@melodic-software/mcp-skills",
+  "version": "0.1.0",
+  "description": "Zero-dependency SEP-2640 (io.modelcontextprotocol/skills Beta + skill:// resources) skill catalog loader with an optional @modelcontextprotocol/sdk adapter.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sdk": {
+      "types": "./dist/sdk-adapter.d.ts",
+      "import": "./dist/sdk-adapter.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "node --test 'src/*.test.ts'"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@modelcontextprotocol/sdk": "^1.26.0",
+    "zod": "^3.25.0 || ^4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "zod": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  }
+}

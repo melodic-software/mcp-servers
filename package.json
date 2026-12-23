@@ -1,0 +1,29 @@
+{
+  "name": "@melodic-software/mcp-servers",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Vendor-agnostic first-party Model Context Protocol (MCP) servers, shared SEP-2640 skills loader, and multi-harness registration adapters.",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "servers/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit -p tsconfig.json",
+    "lint": "biome check --config-path=biome.json",
+    "lint:fix": "biome check --write --config-path=biome.json",
+    "test": "npm run test --workspaces --if-present && node --test 'scripts/*.test.mjs'",
+    "check:agnostic": "node scripts/check-agnostic.mjs",
+    "check": "npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2"
+  }
+}
