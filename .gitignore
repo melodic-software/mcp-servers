@@ -1,0 +1,13 @@
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vs/
+.vscode/*
+!.vscode/extensions.json
+.claude/worktrees/
+.work/
+node_modules/
+dist/
+*.tsbuildinfo
+.lycheecache

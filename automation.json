@@ -1,0 +1,156 @@
+{
+  "$schema": "https://raw.githubusercontent.com/melodic-software/ci-workflows/main/schemas/v1/automation.schema.json",
+  "schemaVersion": 1,
+  "workTracking": {
+    "provider": "github-issues"
+  },
+  "compute": {
+    "agentRunner": "ubuntu-24.04",
+    "controlRunner": "ubuntu-slim",
+    "tokenBrokerRunner": "ubuntu-slim"
+  },
+  "checks": {
+    "languages": ["typescript", "javascript", "markdown", "yaml"],
+    "tools": [
+      "typos",
+      "gitleaks",
+      "markdownlint-cli2",
+      "biome",
+      "ast-grep",
+      "osv-scanner",
+      "actionlint",
+      "zizmor"
+    ],
+    "affectedTestCommand": "npm run build && npm run typecheck && npm test && npm run check:agnostic",
+    "runChecks": {
+      "checkJsonschema": true,
+      "checkJsonschemaFiles": ".github/dependabot.yml",
+      "checkJsonschemaBuiltinSchema": "vendor.dependabot",
+      "biomeMode": "auto"
+    },
+    "staticAnalysis": {
+      "mode": "enforcing",
+      "tools": {
+        "biome": {
+          "mode": "auto"
+        }
+      }
+    },
+    "ratchets": {
+      "mode": "enforcing",
+      "maxInlineRunLines": 3,
+      "maxInlineScriptLines": 3,
+      "maxParams": 5,
+      "bidiUnicode": "error",
+      "noDeepParentTraversal": "error",
+      "cantFailTests": "error",
+      "banEnvScripts": "error",
+      "maxIfOperators": 4,
+      "maxWorkflowInputs": 7,
+      "maxActionInputs": 7,
+      "zeroWorkflowComments": "error",
+      "maxWorkflowLines": 500
+    }
+  },
+  "reviewers": {
+    "trustedBots": ["claude", "chatgpt-codex-connector"]
+  },
+  "execution": {
+    "defaultHarness": "claude-code",
+    "harnesses": ["claude-code"],
+    "stages": {
+      "code-review": {
+        "profile": {
+          "workType": "review",
+          "capabilityTier": "frontier"
+        },
+        "effort": "medium"
+      },
+      "security-review": {
+        "profile": {
+          "workType": "security"
+        },
+        "effort": "high"
+      }
+    }
+  },
+  "stages": {
+    "checks": {
+      "enabled": true
+    },
+    "code-review": {
+      "enabled": true,
+      "mode": "enforcing"
+    },
+    "security-review": {
+      "enabled": true,
+      "mode": "enforcing"
+    },
+    "merge-risk": {
+      "enabled": true,
+      "mode": "tiered",
+      "escalateOn": ["security-path", "billing"],
+      "semanticClassifier": {
+        "enabled": true,
+        "mode": "advisory"
+      }
+    },
+    "spec-verify": {
+      "enabled": false,
+      "mode": "off"
+    },
+    "pull-request-unblocking": {
+      "enabled": true
+    },
+    "pull-request-merging": {
+      "enabled": true
+    },
+    "telemetry-analysis": {
+      "enabled": true
+    }
+  },
+  "capabilities": {
+    "run-checks": {
+      "enabled": true,
+      "allowedEffects": ["read-only"]
+    },
+    "verify-trigger": {
+      "enabled": true,
+      "allowedEffects": ["read-only"]
+    },
+    "review-pull-request": {
+      "enabled": true,
+      "allowedEffects": ["read-only", "comment", "label", "issue-write", "pull-request-write"]
+    },
+    "unblock-pull-request": {
+      "enabled": true,
+      "allowedEffects": ["read-only", "comment", "label", "branch-push", "pull-request-write"]
+    },
+    "merge-pull-request": {
+      "enabled": true,
+      "allowedEffects": ["read-only", "merge-queue"],
+      "activities": {
+        "merge": {
+          "enabled": true,
+          "effect": "merge-queue"
+        }
+      }
+    },
+    "analyze-telemetry": {
+      "enabled": true,
+      "allowedEffects": ["read-only", "comment", "issue-write"]
+    },
+    "recover-red-main": {
+      "enabled": true,
+      "allowedEffects": ["read-only", "comment", "label", "issue-write", "branch-push", "pull-request-write"]
+    }
+  },
+  "telemetry": {
+    "otel": true,
+    "stepSummary": true,
+    "sink": "jsonl-artifact"
+  },
+  "policyCascade": {
+    "enabled": true
+  }
+}
