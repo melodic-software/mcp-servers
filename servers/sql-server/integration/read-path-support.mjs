@@ -42,7 +42,7 @@ async function loadDependency(name) {
   try {
     return await import(name);
   } catch (error) {
-    throw new SetupError(`cannot load ${name}; run npm ci --prefix plugins/sql-server first (${error.message})`);
+    throw new SetupError(`cannot load ${name}; run npm ci in the repository root first (${error.message})`);
   }
 }
 
