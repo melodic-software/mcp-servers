@@ -32,8 +32,10 @@ function tree(files) {
   return root;
 }
 
+const srcCheck = check(SRC);
+
 describe("the module boundaries of src/", () => {
-  const { status, report } = check(SRC);
+  const { status, report } = srcCheck;
 
   it("holds no violation", () => {
     assert.deepEqual(report.violations, []);
@@ -123,9 +125,8 @@ describe("the setup scripts", () => {
   }
 
   it("are scanned with src/", () => {
-    const { report } = check(SRC);
     assert.ok(
-      report.edges.some(
+      srcCheck.report.edges.some(
         ({ from, to }) =>
           from === "skills/setup/scripts/check-setup.mjs" && to === "adapters/config/file.mjs",
       ),

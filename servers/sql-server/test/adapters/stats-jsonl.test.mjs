@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import { createFakeStatsSink } from "../../src/adapters/stats/fake.mjs";
 import { createJsonlStatsSink, STATS_HOME } from "../../src/adapters/stats/jsonl.mjs";
+import { linesOf, symlinkFs, trackedTempDirs } from "../support/jsonl-sink.mjs";
 import { statsSinkContract } from "./stats-sink-contract.mjs";
 
 const FIXED_NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
@@ -25,30 +25,18 @@ const CALL = {
   poolsOpen: 1,
 };
 
-const dirs = [];
+const { tempDir, removeAll } = trackedTempDirs("sql-server-stats");
 const sinks = [];
 after(async () => {
   await Promise.all(sinks.map((sink) => sink.close()));
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  removeAll();
 });
-
-function tempDir(purpose) {
-  const dir = mkdtempSync(join(tmpdir(), `sql-server-stats-${purpose}-`));
-  dirs.push(dir);
-  return dir;
-}
 
 function sinkFor(dir, options = {}) {
   const sink = createJsonlStatsSink({ dir, pid: 4242, now: () => FIXED_NOW, ...options });
   if (options.fs === undefined) sinks.push(sink);
   return sink;
 }
-
-const linesOf = (file) =>
-  readFileSync(file, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
 
 describe("the StatsSink port contract", () => {
   statsSinkContract("jsonl", () => sinkFor(tempDir("contract")));
@@ -195,9 +183,7 @@ describe("the JSONL stats sink", () => {
   ]) {
     it(`STATS-SINK refuses to append through a symbolic link or junction at ${where}`, async () => {
       const dir = tempDir("symlink");
-      const lstat = async (path) =>
-        linked(String(path)) ? { isSymbolicLink: () => true } : fsp.lstat(path);
-      const { errors } = await recordOnce(dir, { fs: { ...fsp, lstat } });
+      const { errors } = await recordOnce(dir, { fs: symlinkFs(linked) });
       assert.equal(errors.length, 1);
       assert.match(errors[0].message, /symbolic link/);
       assert.deepEqual(readdirSync(join(dir, STATS_HOME)), []);

@@ -105,6 +105,7 @@ const run = (ops, batches, extra = {}) =>
 const writes = (_text, state) => {
   state.records += 3;
 };
+const guardError = ({ number, text }) => new DriverError(text, { kind: "server", number });
 
 describe("the script runner", () => {
   it("a dry run sends each batch as its own request between probes, then rolls back, and returns the signature", async () => {
@@ -153,22 +154,18 @@ describe("the script runner", () => {
   it("refuses a module whose definition it cannot read (encrypted, or hidden from the login) before BEGIN TRANSACTION", async () => {
     for (const definition of [null, ""]) {
       const { state, ops } = fakeSession({ definitions: [definition] });
-      await assert.rejects(
-        run(ops, ["UPDATE dbo.t SET a = 1;"]),
-        (error) => error.code === "refused" && /cannot read/.test(error.message),
-      );
+      await assert.rejects(run(ops, ["UPDATE dbo.t SET a = 1;"]), {
+        code: "refused",
+        message: /cannot read/,
+      });
       assert.equal(state.requests.length, 1, String(definition));
     }
   });
 
   it("refuses a login without VIEW DEFINITION through the pre-check guard", async () => {
-    const guard = new DriverError(VIEW_DEFINITION_REFUSAL.text, {
-      kind: "server",
-      number: VIEW_DEFINITION_REFUSAL.number,
-    });
     await assert.rejects(
-      run(fakeSession({ precheckError: guard }).ops, ["SELECT 1;"]),
-      (error) => error.code === "refused" && /VIEW DEFINITION/.test(error.message),
+      run(fakeSession({ precheckError: guardError(VIEW_DEFINITION_REFUSAL) }).ops, ["SELECT 1;"]),
+      { code: "refused", message: /VIEW DEFINITION/ },
     );
     assert.match(
       precheckBatch(0),
@@ -209,10 +206,10 @@ describe("the script runner", () => {
           ? new DriverError("Invalid column name.", { kind: "server", number: 207 })
           : undefined,
     });
-    await assert.rejects(
-      run(ops, ["UPDATE dbo.t SET fails = 1;", "UPDATE dbo.t SET a = 2;"]),
-      (error) => error.code === "unknown" && Object.is(error.sent, true),
-    );
+    await assert.rejects(run(ops, ["UPDATE dbo.t SET fails = 1;", "UPDATE dbo.t SET a = 2;"]), {
+      code: "unknown",
+      sent: true,
+    });
     assert.equal(state.requests.includes("UPDATE dbo.t SET a = 2;"), false);
     assert.equal(state.aborted, 1);
   });
@@ -223,10 +220,10 @@ describe("the script runner", () => {
         if (text.includes("ROLLBACK")) s.trancount = 0;
       },
     });
-    await assert.rejects(
-      run(ops, ["ROLLBACK;", "PRINT 1;"]),
-      (error) => error.code === "unknown" && /below the runner/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["ROLLBACK;", "PRINT 1;"]), {
+      code: "unknown",
+      message: /below the runner/,
+    });
     assert.equal(state.requests.includes("PRINT 1;"), false);
   });
 
@@ -236,34 +233,31 @@ describe("the script runner", () => {
         s.trancount += 1;
       },
     });
-    await assert.rejects(
-      run(ops, ["BEGIN TRAN; UPDATE dbo.t SET a = 1;"]),
-      (error) =>
-        error.code === "unknown" &&
-        /the script left @@TRANCOUNT at 3, not the runner's 2 levels/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["BEGIN TRAN; UPDATE dbo.t SET a = 1;"]), {
+      code: "unknown",
+      message: /the script left @@TRANCOUNT at 3, not the runner's 2 levels/,
+    });
     assert.equal(state.aborted, 1);
   });
 
   it("a probe after a batch that returns no @@TRANCOUNT row stops the run at that batch", async () => {
     const { state, ops } = fakeSession({ omitTrancountAfterBatch: true });
-    await assert.rejects(
-      run(ops, ["PRINT 1;", "PRINT 2;"]),
-      (error) =>
-        error.code === "unknown" && /batch 1 left @@TRANCOUNT at undefined/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["PRINT 1;", "PRINT 2;"]), {
+      code: "unknown",
+      message: /batch 1 left @@TRANCOUNT at undefined/,
+    });
     assert.equal(state.requests.includes("PRINT 2;"), false);
   });
 
   it("a ROLLBACK or COMMIT that leaves a transaction open is unknown", async () => {
-    await assert.rejects(
-      run(fakeSession({ endsAt: 1 }).ops, ["PRINT 1;"]),
-      (error) => error.code === "unknown" && /ROLLBACK left @@TRANCOUNT at 1/.test(error.message),
-    );
+    await assert.rejects(run(fakeSession({ endsAt: 1 }).ops, ["PRINT 1;"]), {
+      code: "unknown",
+      message: /ROLLBACK left @@TRANCOUNT at 1/,
+    });
     const dry = await run(fakeSession().ops, ["PRINT 1;"]);
     await assert.rejects(
       run(fakeSession({ endsAt: 1 }).ops, ["PRINT 1;"], { dry: dry.signature }),
-      (error) => error.code === "unknown" && /COMMIT left @@TRANCOUNT at 1/.test(error.message),
+      { code: "unknown", message: /COMMIT left @@TRANCOUNT at 1/ },
     );
   });
 
@@ -274,10 +268,7 @@ describe("the script runner", () => {
           timedOut: true,
         }),
     });
-    await assert.rejects(
-      run(ops, ["WAITFOR DELAY '00:01';"]),
-      (error) => error.code === "unknown" && Object.is(error.timedOut, true),
-    );
+    await assert.rejects(run(ops, ["WAITFOR DELAY '00:01';"]), { code: "unknown", timedOut: true });
   });
 
   it("a run past totalMs before a batch sends no further batch and is unknown", async () => {
@@ -288,10 +279,10 @@ describe("the script runner", () => {
         now += LIMITS.totalMs;
       },
     });
-    await assert.rejects(
-      run(ops, ["SELECT 1;", "SELECT 2;"], { clock }),
-      (error) => error.code === "unknown" && /totalMs/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["SELECT 1;", "SELECT 2;"], { clock }), {
+      code: "unknown",
+      message: /totalMs/,
+    });
     assert.equal(state.requests.includes("SELECT 2;"), false);
   });
 
@@ -299,33 +290,30 @@ describe("the script runner", () => {
     const { state, ops } = fakeSession({
       definitions: ["CREATE TRIGGER dbo.tr ON dbo.t AFTER UPDATE AS ROLLBACK;"],
     });
-    await assert.rejects(
-      run(ops, ["UPDATE dbo.t SET a = 1;"]),
-      (error) => error.code === "refused" && /ROLLBACK/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["UPDATE dbo.t SET a = 1;"]), {
+      code: "refused",
+      message: /ROLLBACK/,
+    });
     assert.equal(state.requests.length, 1);
   });
 
   it("the linked-server guard refusal is refused, and any other failure before a script batch is failed-before-send", async () => {
-    const guard = new DriverError(LINKED_SERVER_REFUSAL.text, {
-      kind: "server",
-      number: LINKED_SERVER_REFUSAL.number,
-    });
     await assert.rejects(
-      run(fakeSession({ precheckError: guard }).ops, ["SELECT 1;"], { unapproved: true }),
-      (error) => error.code === "refused",
+      run(fakeSession({ precheckError: guardError(LINKED_SERVER_REFUSAL) }).ops, ["SELECT 1;"], {
+        unapproved: true,
+      }),
+      { code: "refused" },
     );
     const other = new DriverError("VIEW SERVER STATE permission was denied.", {
       kind: "server",
       number: 300,
     });
-    await assert.rejects(
-      run(fakeSession({ precheckError: other }).ops, ["SELECT 1;"]),
-      (error) => error.code === "failed-before-send",
-    );
+    await assert.rejects(run(fakeSession({ precheckError: other }).ops, ["SELECT 1;"]), {
+      code: "failed-before-send",
+    });
     await assert.rejects(
       run(fakeSession({ leaseError: new Error("connect ECONNREFUSED") }).ops, ["SELECT 1;"]),
-      (error) => error.code === "failed-before-send",
+      { code: "failed-before-send" },
     );
   });
 
@@ -359,13 +347,9 @@ describe("the script runner", () => {
   });
 
   it("refuses a login that cannot read the server-level triggers through the pre-check guard", async () => {
-    const guard = new DriverError(SERVER_TRIGGER_REFUSAL.text, {
-      kind: "server",
-      number: SERVER_TRIGGER_REFUSAL.number,
-    });
     await assert.rejects(
-      run(fakeSession({ precheckError: guard }).ops, ["SELECT 1;"]),
-      (error) => error.code === "refused" && /VIEW ANY DEFINITION/.test(error.message),
+      run(fakeSession({ precheckError: guardError(SERVER_TRIGGER_REFUSAL) }).ops, ["SELECT 1;"]),
+      { code: "refused", message: /VIEW ANY DEFINITION/ },
     );
   });
   it("opens one more transaction level per COMMIT word, so two COMMIT past two skipped BEGIN TRAN never reach zero", async () => {
@@ -376,10 +360,7 @@ describe("the script runner", () => {
         s.trancount -= 2;
       },
     });
-    await assert.rejects(
-      run(ops, [text]),
-      (error) => error.code === "unknown" && /below the runner/.test(error.message),
-    );
+    await assert.rejects(run(ops, [text]), { code: "unknown", message: /below the runner/ });
     assert.equal(state.levels, RUNNER_LEVELS + 2);
     assert.equal(state.lowest, RUNNER_LEVELS);
     assert.equal(state.aborted, 1);
@@ -387,11 +368,8 @@ describe("the script runner", () => {
 
   it("a script that commits what it began ends at the runner levels and commits them all", async () => {
     const text = "BEGIN TRAN; UPDATE dbo.t SET a = 1; COMMIT;";
-    const balanced = (_sql, s) => {
-      s.records += 3;
-    };
-    const dry = await run(fakeSession({ onBatch: balanced }).ops, [text]);
-    const { state, ops } = fakeSession({ onBatch: balanced });
+    const dry = await run(fakeSession({ onBatch: writes }).ops, [text]);
+    const { state, ops } = fakeSession({ onBatch: writes });
     assert.equal((await run(ops, [text], { dry: dry.signature })).outcome, "committed");
     assert.equal(
       state.requests.at(-2),
@@ -407,10 +385,10 @@ describe("the script runner", () => {
       INNER_P: ["P ", "CREATE PROCEDURE dbo.inner_p AS COMMIT; COMMIT;"],
     };
     const { state, ops } = fakeSession({ modules });
-    await assert.rejects(
-      run(ops, ["EXEC dbo.outer_p;"]),
-      (error) => error.code === "refused" && /\(COMMIT\)/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["EXEC dbo.outer_p;"]), {
+      code: "refused",
+      message: /\(COMMIT\)/,
+    });
     assert.deepEqual(
       state.requests.map((sql) => sql.includes("sys.triggers")),
       [true, false],
@@ -424,10 +402,10 @@ describe("the script runner", () => {
       definitions: ["CREATE TRIGGER dbo.tr ON dbo.t AFTER UPDATE AS EXEC dbo.audit_p;"],
       modules,
     });
-    await assert.rejects(
-      run(ops, ["UPDATE dbo.t SET a = 1;"]),
-      (error) => error.code === "refused" && /\(ROLLBACK\)/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["UPDATE dbo.t SET a = 1;"]), {
+      code: "refused",
+      message: /\(ROLLBACK\)/,
+    });
   });
 
   it("refuses a called synonym, CLR or extended procedure, which has no SQL definition to read", async () => {
@@ -435,7 +413,7 @@ describe("the script runner", () => {
       const { state, ops } = fakeSession({ modules: { ALIAS: [type, null] } });
       await assert.rejects(
         run(ops, ["EXEC dbo.alias;"]),
-        (error) => error.code === "refused" && /synonym/.test(error.message),
+        { code: "refused", message: /synonym/ },
         type,
       );
       assert.equal(state.requests.length, 1, type);
@@ -446,20 +424,15 @@ describe("the script runner", () => {
     const { ops } = fakeSession({
       modules: { DYN: ["P ", "CREATE PROCEDURE dbo.dyn @s nvarchar(100) AS EXEC (@s);"] },
     });
-    await assert.rejects(
-      run(ops, ["EXEC dbo.dyn;"]),
-      (error) => error.code === "refused" && /dynamic SQL/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["EXEC dbo.dyn;"]), { code: "refused", message: /dynamic SQL/ });
   });
 
   it("refuses a call to a name the database does not hold, unless the script creates that procedure", async () => {
     const { state, ops } = fakeSession();
-    await assert.rejects(
-      run(ops, ["EXEC dbo.nowhere;"]),
-      (error) =>
-        error.code === "refused" &&
-        /procedure NOWHERE is not a module in this database/.test(error.message),
-    );
+    await assert.rejects(run(ops, ["EXEC dbo.nowhere;"]), {
+      code: "refused",
+      message: /procedure NOWHERE is not a module in this database/,
+    });
     assert.equal(state.requests.length, 1);
     const created = fakeSession();
     assert.equal(
@@ -476,9 +449,7 @@ describe("the script runner", () => {
           .ops,
         ["UPDATE dbo.t SET a = 1;"],
       ),
-      (error) =>
-        error.code === "refused" &&
-        /trigger tr holds its own transaction control \(ROLLBACK\)/.test(error.message),
+      { code: "refused", message: /trigger tr holds its own transaction control \(ROLLBACK\)/ },
     );
     await assert.rejects(
       run(
@@ -486,13 +457,14 @@ describe("the script runner", () => {
           .ops,
         ["EXEC dbo.audit_p;"],
       ),
-      (error) =>
-        error.code === "refused" &&
-        /procedure audit_p holds its own transaction control \(COMMIT\)/.test(error.message),
+      {
+        code: "refused",
+        message: /procedure audit_p holds its own transaction control \(COMMIT\)/,
+      },
     );
     await assert.rejects(
       run(fakeSession({ modules: { ALIAS: ["SN", null] } }).ops, ["EXEC dbo.alias;"]),
-      (error) => error.code === "refused" && /procedure alias is a synonym/.test(error.message),
+      { code: "refused", message: /procedure alias is a synonym/ },
     );
   });
 
@@ -734,14 +706,10 @@ describe("the script runner", () => {
           ],
         ],
       });
-      await assert.rejects(
-        run(bad.ops, ["SELECT 1;"]),
-        (error) =>
-          error.code === "refused" &&
-          /server trigger srv_commit holds its own transaction control \(COMMIT\)/.test(
-            error.message,
-          ),
-      );
+      await assert.rejects(run(bad.ops, ["SELECT 1;"]), {
+        code: "refused",
+        message: /server trigger srv_commit holds its own transaction control \(COMMIT\)/,
+      });
 
       const good = fakeSession({
         serverTriggerRows: [

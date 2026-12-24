@@ -19,10 +19,14 @@ async function result(s, name, args) {
   return { out, data: out.isError ? out.structuredContent : JSON.parse(out.content[0].text) };
 }
 
+const dryRun = (s, args) => result(s, "script_dry_run", at(args));
+const commit = async (s, token, args) =>
+  (await result(s, "script_commit", at({ ...args, token }))).data;
+
 describe("script_dry_run and script_commit", () => {
   it("a dry run sends each batch once, rolls back, and returns a token with counts and shapes only", async () => {
     const s = scriptStack();
-    const { out, data } = await result(s, "script_dry_run", at());
+    const { out, data } = await dryRun(s);
     assert.notEqual(out.isError, true);
     assert.equal(data.outcome, "rolled-back");
     assert.equal(typeof data.token, "string");
@@ -41,11 +45,11 @@ describe("script_dry_run and script_commit", () => {
 
   it("a commit with the dry run token commits, and the token is good once", async () => {
     const s = scriptStack();
-    const dry = await result(s, "script_dry_run", at());
-    const commit = await result(s, "script_commit", at({ token: dry.data.token }));
-    assert.equal(commit.data.outcome, "committed");
-    const again = await result(s, "script_commit", at({ token: dry.data.token }));
-    assert.equal(again.data.code, "script-token-reused");
+    const dry = await dryRun(s);
+    const committed = await commit(s, dry.data.token);
+    assert.equal(committed.outcome, "committed");
+    const again = await commit(s, dry.data.token);
+    assert.equal(again.code, "script-token-reused");
     assert.equal(s.script.batches.length, 4, "the refused second commit sent nothing");
   });
 
@@ -56,12 +60,12 @@ describe("script_dry_run and script_commit", () => {
         server.records += 3 + extra;
       },
     });
-    const dry = await result(s, "script_dry_run", at());
+    const dry = await dryRun(s);
     extra = 1;
-    const commit = await result(s, "script_commit", at({ token: dry.data.token }));
-    assert.equal(commit.data.code, "rolled-back-signature-mismatch");
+    const committed = await commit(s, dry.data.token);
+    assert.equal(committed.code, "rolled-back-signature-mismatch");
     assert.match(
-      commit.data.message,
+      committed.message,
       /"differences":\[\{"batch":1,"kind":"records","databaseId":5,"dry":3,"commit":4\}/,
     );
   });
@@ -69,44 +73,30 @@ describe("script_dry_run and script_commit", () => {
   it("refuses before connect, with its code, a token for other script bytes, an unknown token and an expired one", async () => {
     const clock = createFakeClock();
     const s = scriptStack({ clock });
-    const dry = await result(s, "script_dry_run", at());
+    const dry = await dryRun(s);
     const connects = s.fake.connects();
     assert.equal(
-      (await result(s, "script_commit", at({ scriptText: `${SCRIPT} `, token: dry.data.token })))
-        .data.code,
+      (await commit(s, dry.data.token, { scriptText: `${SCRIPT} ` })).code,
       "script-token-mismatch",
     );
-    assert.equal(
-      (await result(s, "script_commit", at({ token: "never-issued" }))).data.code,
-      "script-token-unknown",
-    );
-    const fresh = await result(s, "script_dry_run", at());
+    assert.equal((await commit(s, "never-issued")).code, "script-token-unknown");
+    const fresh = await dryRun(s);
     clock.advance(SCRIPT_TOKEN_LIFETIME_MS);
-    assert.equal(
-      (await result(s, "script_commit", at({ token: fresh.data.token }))).data.code,
-      "script-token-expired",
-    );
+    assert.equal((await commit(s, fresh.data.token)).code, "script-token-expired");
     assert.equal(s.fake.connects(), connects + 1, "only the second dry run connected");
   });
 
   it("a token commits one millisecond short of SCRIPT_TOKEN_LIFETIME_MS, the one script token lifetime", async () => {
     const clock = createFakeClock();
     const s = scriptStack({ clock });
-    const dry = await result(s, "script_dry_run", at());
+    const dry = await dryRun(s);
     clock.advance(SCRIPT_TOKEN_LIFETIME_MS - 1);
-    assert.equal(
-      (await result(s, "script_commit", at({ token: dry.data.token }))).data.outcome,
-      "committed",
-    );
+    assert.equal((await commit(s, dry.data.token)).outcome, "committed");
   });
 
   it("refuses a script a static rule catches with script-refused, naming the rule, and sends nothing", async () => {
     const s = scriptStack();
-    const { data } = await result(
-      s,
-      "script_dry_run",
-      at({ scriptText: "ROLLBACK; SEND ON CONVERSATION @h (N'x')" }),
-    );
+    const { data } = await dryRun(s, { scriptText: "ROLLBACK; SEND ON CONVERSATION @h (N'x')" });
     assert.equal(data.code, "script-refused");
     assert.match(data.message, /statement-after-transaction-end/);
     assert.equal(s.fake.connects(), 0);
@@ -114,13 +104,13 @@ describe("script_dry_run and script_commit", () => {
 
   it("refuses scripts on an environment without scripts.mode approve with scripts-not-opted-in", async () => {
     const s = scriptStack({ environments: { alpha: { local: true } } });
-    assert.equal((await result(s, "script_dry_run", at())).data.code, "scripts-not-opted-in");
+    assert.equal((await dryRun(s)).data.code, "scripts-not-opted-in");
     assert.equal(s.fake.connects(), 0);
   });
 
   it("refuses scripts without --write, and while the config file is invalid", async () => {
     const off = scriptStack({ write: false });
-    assert.equal((await result(off, "script_dry_run", at())).data.code, "write-not-opted-in");
+    assert.equal((await dryRun(off)).data.code, "write-not-opted-in");
     const s = scriptStack();
     const invalid = createServer({
       state: { write: true, invalid: "the config file does not parse", environments: s.served },
@@ -135,7 +125,7 @@ describe("script_dry_run and script_commit", () => {
       onBatch: () =>
         Object.assign(new Error("Invalid column name."), { kind: "server", number: 207 }),
     });
-    const { data } = await result(s, "script_dry_run", at());
+    const { data } = await dryRun(s);
     assert.equal(data.code, "unknown");
     assert.equal(s.script.batches.length, 1);
   });
@@ -143,8 +133,8 @@ describe("script_dry_run and script_commit", () => {
   it("records a pending line before the first batch and the outcome after, linking a commit to its dry run", async () => {
     const audit = createFakeAuditSink();
     const s = scriptStack({ audit, environments: { alpha: { ...SCRIPTS_ON, local: false } } });
-    const dry = await result(s, "script_dry_run", at());
-    await result(s, "script_commit", at({ token: dry.data.token }));
+    const dry = await dryRun(s);
+    await commit(s, dry.data.token);
     assert.deepEqual(
       audit.events.map(({ type, tool, outcome }) => [type, tool ?? outcome]),
       [
@@ -164,7 +154,7 @@ describe("script_dry_run and script_commit", () => {
       audit: null,
       environments: { alpha: { ...SCRIPTS_ON, local: false } },
     });
-    assert.equal((await result(s, "script_dry_run", at())).data.code, "audit-unavailable");
+    assert.equal((await dryRun(s)).data.code, "audit-unavailable");
     assert.equal(s.fake.connects(), 0);
   });
 
@@ -182,36 +172,25 @@ describe("script_dry_run and script_commit", () => {
       clock,
       environments: { alpha: { ...SCRIPTS_ON, scripts: { mode: "approve", maxBytes: 9999 } } },
     });
-    const kept = await result(before, "script_dry_run", at({ environment: "alpha" }));
+    const kept = await dryRun(before, { environment: "alpha" });
     assert.equal(
-      (
-        await result(
-          otherChanged,
-          "script_commit",
-          at({ environment: "alpha", token: kept.data.token }),
-        )
-      ).data.outcome,
+      (await commit(otherChanged, kept.data.token, { environment: "alpha" })).outcome,
       "committed",
     );
-    const voided = await result(before, "script_dry_run", at({ environment: "alpha" }));
-    const refused = await result(thisChanged, "script_commit", at({ token: voided.data.token }));
-    assert.equal(refused.data.code, "script-token-mismatch");
+    const voided = await dryRun(before, { environment: "alpha" });
+    const refused = await commit(thisChanged, voided.data.token);
+    assert.equal(refused.code, "script-token-mismatch");
     assert.equal(thisChanged.fake.connects(), 0);
   });
 
   it("a commit presenting script text a static rule refuses consumes the token", async () => {
     const s = scriptStack();
-    const dry = await result(s, "script_dry_run", at());
-    const refused = await result(
-      s,
-      "script_commit",
-      at({ scriptText: "ROLLBACK; SEND ON CONVERSATION @h (N'x')", token: dry.data.token }),
-    );
-    assert.equal(refused.data.code, "script-token-mismatch");
-    assert.equal(
-      (await result(s, "script_commit", at({ token: dry.data.token }))).data.code,
-      "script-token-reused",
-    );
+    const dry = await dryRun(s);
+    const refused = await commit(s, dry.data.token, {
+      scriptText: "ROLLBACK; SEND ON CONVERSATION @h (N'x')",
+    });
+    assert.equal(refused.code, "script-token-mismatch");
+    assert.equal((await commit(s, dry.data.token)).code, "script-token-reused");
     assert.equal(s.script.batches.length, 2, "only the dry run sent batches");
   });
 
@@ -227,19 +206,10 @@ describe("script_dry_run and script_commit", () => {
       audit: null,
       environments: { alpha: { ...SCRIPTS_ON, local: false } },
     });
-    const dry = await result(s, "script_dry_run", at());
-    assert.equal(
-      (await result(listed, "script_commit", at({ token: dry.data.token }))).data.code,
-      "client-not-accepted",
-    );
-    assert.equal(
-      (await result(unaudited, "script_commit", at({ token: dry.data.token }))).data.code,
-      "audit-unavailable",
-    );
-    assert.equal(
-      (await result(s, "script_commit", at({ token: dry.data.token }))).data.outcome,
-      "committed",
-    );
+    const dry = await dryRun(s);
+    assert.equal((await commit(listed, dry.data.token)).code, "client-not-accepted");
+    assert.equal((await commit(unaudited, dry.data.token)).code, "audit-unavailable");
+    assert.equal((await commit(s, dry.data.token)).outcome, "committed");
   });
 
   it("a commit that fails after it started leaves the token consumed", async () => {
@@ -252,17 +222,11 @@ describe("script_dry_run and script_commit", () => {
         return undefined;
       },
     });
-    const dry = await result(s, "script_dry_run", at());
+    const dry = await dryRun(s);
     fail = true;
-    assert.equal(
-      (await result(s, "script_commit", at({ token: dry.data.token }))).data.code,
-      "unknown",
-    );
+    assert.equal((await commit(s, dry.data.token)).code, "unknown");
     fail = false;
-    assert.equal(
-      (await result(s, "script_commit", at({ token: dry.data.token }))).data.code,
-      "script-token-reused",
-    );
+    assert.equal((await commit(s, dry.data.token)).code, "script-token-reused");
   });
 
   it("S89: a script never retries a connect, even with retry.maxRetries 1", async () => {
@@ -270,7 +234,7 @@ describe("script_dry_run and script_commit", () => {
       driver: { connectError: { kind: "unreachable", message: "connect ECONNREFUSED" } },
       environments: { alpha: { ...SCRIPTS_ON, retry: { maxRetries: 1, baseDelayMs: 1 } } },
     });
-    const { data } = await result(s, "script_dry_run", at());
+    const { data } = await dryRun(s);
     assert.equal(data.code, "unreachable");
     assert.equal(s.fake.attempts(), 1);
   });

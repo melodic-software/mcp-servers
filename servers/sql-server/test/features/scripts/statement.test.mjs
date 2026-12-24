@@ -659,9 +659,10 @@ describe("checkScript accepts", () => {
     ],
   ];
   for (const [label, text] of acceptRows) {
-    it(label, () =>
-      assert.equal(check(text).ok, true, `${text} gave ${JSON.stringify(check(text))}`),
-    );
+    it(label, () => {
+      const result = check(text);
+      assert.equal(result.ok, true, `${text} gave ${JSON.stringify(result)}`);
+    });
   }
   it("returns the split batches", () =>
     assert.deepEqual(check("SELECT 1\r\nGO\r\nSELECT 2\r\n"), {
