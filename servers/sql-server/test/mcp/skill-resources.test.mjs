@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -11,16 +9,12 @@ import { loadSkillCatalog } from "@melodic-software/mcp-skills";
 import { bindRegistration } from "../../src/kernel/config/registration.mjs";
 import { createRedactor } from "../../src/kernel/policy/redactor.mjs";
 import { createServer } from "../../src/main.mjs";
-import { ERROR_CODES, PROTOCOL_VERSION, serveStdio } from "../../src/mcp/server.mjs";
+import { ERROR_CODES } from "../../src/mcp/server.mjs";
 import { byCodeUnit } from "../support/by-code-unit.mjs";
+import { modernMeta, serveLines, sha256 } from "./server-harness.mjs";
 
 const FIXTURE_ROOT = fileURLToPath(new URL("../fixtures/skills/served/", import.meta.url));
 const PACKAGE_SKILLS = fileURLToPath(new URL("../../skills/", import.meta.url));
-const modernMeta = {
-  "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-  "io.modelcontextprotocol/clientCapabilities": {},
-};
-const sha256 = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
 function filesOnDisk(dir, prefix = "") {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
@@ -32,29 +26,18 @@ function filesOnDisk(dir, prefix = "") {
 const fileOf = (uri) => join(FIXTURE_ROOT, ...uri.slice("skill://".length).split("/"));
 
 async function exchange(server, requests) {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const chunks = [];
-  output.on("data", (chunk) => chunks.push(chunk));
-  const done = serveStdio(server, { input, output });
-  requests.forEach(({ method, params = {}, modern = true }, id) => {
-    input.write(
-      `${JSON.stringify({ jsonrpc: "2.0", id, method, params: modern ? { ...params, _meta: modernMeta } : params })}\n`,
-    );
-  });
-  input.end();
-  await done;
-  await new Promise((resolve) => setImmediate(resolve));
-  const byId = new Map(
-    Buffer.concat(chunks)
-      .toString("utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => {
-        const response = JSON.parse(line);
-        return [response.id, response];
+  const responses = await serveLines(
+    server,
+    requests.map(({ method, params = {}, modern = true }, id) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: modern ? { ...params, _meta: modernMeta } : params,
       }),
+    ),
   );
+  const byId = new Map(responses.map((response) => [response.id, response]));
   return requests.map((_, id) => byId.get(id));
 }
 

@@ -37,6 +37,14 @@ const start = (initial, projectDir, environments) => {
   return { ...s, read: (environment) => s.call("query", { sql: "SELECT n FROM t", environment }) };
 };
 
+async function applyUnfenced(s) {
+  const { fingerprint } = JSON.parse((await s.call("describe_environments")).content[0].text);
+  return s.call("apply_config", {
+    configText: JSON.stringify(config()),
+    expectedFingerprint: fingerprint,
+  });
+}
+
 describe("allowedProjectRoots fences each call by the session project directory", () => {
   it("runs a call from a project inside a listed root", async () => {
     const s = start(config({ allowedProjectRoots: [allowedRoot] }), inside);
@@ -104,13 +112,7 @@ describe("allowedProjectRoots fences each call by the session project directory"
   it("refuses apply_config while any environment of the config in force fences the project, served or not", async () => {
     const s = start(config({}, {}, { allowedProjectRoots: [allowedRoot] }), outside, ["alpha"]);
     assert.equal(code(await s.read("alpha")), "ok");
-    const fingerprint = JSON.parse(
-      (await s.call("describe_environments")).content[0].text,
-    ).fingerprint;
-    const applied = await s.call("apply_config", {
-      configText: JSON.stringify(config()),
-      expectedFingerprint: fingerprint,
-    });
+    const applied = await applyUnfenced(s);
     assert.equal(code(applied), "project-not-allowed", applied.content[0].text);
     assert.equal(s.source.counts.replaces, 0);
     await s.stop();
@@ -126,13 +128,7 @@ describe("allowedProjectRoots fences each call by the session project directory"
       ["alpha"],
     );
     assert.equal(code(await s.read("alpha")), "ok");
-    const fingerprint = JSON.parse(
-      (await s.call("describe_environments")).content[0].text,
-    ).fingerprint;
-    const applied = await s.call("apply_config", {
-      configText: JSON.stringify(config()),
-      expectedFingerprint: fingerprint,
-    });
+    const applied = await applyUnfenced(s);
     assert.equal(code(applied), "project-not-allowed", applied.content[0].text);
     assert.equal(s.source.counts.replaces, 0);
     await s.stop();
@@ -215,13 +211,7 @@ describe("allowedProjectRoots fences each call by the session project directory"
 
   it("refuses apply_config while the project is fenced from any served environment", async () => {
     const s = start(config({}, { allowedProjectRoots: [allowedRoot] }), outside);
-    const fingerprint = JSON.parse(
-      (await s.call("describe_environments")).content[0].text,
-    ).fingerprint;
-    const applied = await s.call("apply_config", {
-      configText: JSON.stringify(config()),
-      expectedFingerprint: fingerprint,
-    });
+    const applied = await applyUnfenced(s);
     assert.equal(code(applied), "project-not-allowed");
     assert.equal(s.source.counts.replaces, 0);
     await s.stop();

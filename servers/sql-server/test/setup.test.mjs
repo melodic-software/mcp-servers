@@ -228,7 +228,7 @@ describe("check-setup.mjs check --effective", () => {
       },
     },
   };
-  const effective = () => {
+  const runEffective = () => {
     const result = check(
       "--config",
       writeConfig("effective.json", JSON.stringify(config)),
@@ -241,6 +241,11 @@ describe("check-setup.mjs check --effective", () => {
       ]),
     );
     return { result, lines };
+  };
+  let shared;
+  const effective = () => {
+    shared ??= runEffective();
+    return shared;
   };
 
   it("prints one JSON line per environment after the usual rows", () => {

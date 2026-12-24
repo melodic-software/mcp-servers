@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import * as defaults from "../../src/kernel/config/defaults.mjs";
 import { createServer } from "../../src/main.mjs";
+import { defaultNumbers, defaultNumbersIn } from "../support/default-numbers.mjs";
 
 async function listedTools() {
   const server = createServer({ state: { environments: new Map() } });
@@ -19,23 +20,10 @@ function descriptions(node, at) {
   });
 }
 
-const defaultNumbers = Object.values(defaults)
-  .flatMap((value) =>
-    typeof value === "object" && value !== null ? Object.values(value) : [value],
-  )
-  .filter((value) => typeof value === "number");
-
-const spellings = (value) => [value, ...(value % 1000 === 0 ? [value / 1000] : [])].map(String);
-
-const numbersIn = (text) =>
-  [...text.matchAll(/\d[\d,]*/g)].map(([match]) => match.replaceAll(",", ""));
-
 describe("tool and schema descriptions in tools/list", () => {
   it("state no default from the defaults module, in milliseconds, seconds or with thousands separators", async () => {
     const found = descriptions(await listedTools(), "").flatMap(({ path, text }) =>
-      numbersIn(text)
-        .filter((number) => defaultNumbers.some((value) => spellings(value).includes(number)))
-        .map((number) => `${path}: ${number}`),
+      defaultNumbersIn(text).map((number) => `${path}: ${number}`),
     );
     assert.deepEqual(found, []);
   });

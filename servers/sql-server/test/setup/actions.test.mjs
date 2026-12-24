@@ -143,6 +143,19 @@ function sandbox(config = { schemaVersion: 1, environments: { alpha: environment
   return { dirs, configPath, env, execCalls, deps, run, register, restore };
 }
 
+const BETA = environment("127.0.0.1");
+function writeProposed(box) {
+  const proposed = join(box.dirs.config, "proposed.json");
+  writeFileSync(
+    proposed,
+    JSON.stringify({ schemaVersion: 1, environments: { alpha: environment(), beta: BETA } }),
+  );
+  return proposed;
+}
+const addBeta = (box, ...flags) =>
+  box.run("add-environment", "beta", "--entry", JSON.stringify(BETA), ...flags);
+const digests = ({ dirs }) => [dirs.config, dirs.state, dirs.claude].map((dir) => treeDigest(dir));
+
 function publishReloadState(stateDir, [first, ...changes]) {
   const source = createFakeConfigSource(first);
   let published;
@@ -215,21 +228,10 @@ describe("diff, apply, check and status change nothing", () => {
   it("leaves config, state dir and claude config byte-identical", async () => {
     const box = sandbox();
     box.register();
-    const proposed = join(box.dirs.config, "proposed.json");
-    writeFileSync(
-      proposed,
-      JSON.stringify({
-        schemaVersion: 1,
-        environments: { alpha: environment(), beta: environment("127.0.0.1") },
-      }),
-    );
+    const proposed = writeProposed(box);
     const unchanged = join(box.dirs.config, "unchanged.json");
     writeFileSync(unchanged, readFileSync(box.configPath));
-    const before = [
-      treeDigest(box.dirs.config),
-      treeDigest(box.dirs.state),
-      treeDigest(box.dirs.claude),
-    ];
+    const before = digests(box);
     const diff = await box.run("diff", "--proposed", proposed);
     assert.equal(diff.status, 0, diff.stderr);
     assert.match(diff.stdout, /^widening \/environments\/beta added/m);
@@ -242,10 +244,7 @@ describe("diff, apply, check and status change nothing", () => {
     assert.equal(JSON.parse(apply.stdout).expectedFingerprint, `sha256:${sha(box.configPath)}`);
     await box.run("check");
     await box.run("status");
-    assert.deepEqual(
-      [treeDigest(box.dirs.config), treeDigest(box.dirs.state), treeDigest(box.dirs.claude)],
-      before,
-    );
+    assert.deepEqual(digests(box), before);
     assert.equal(box.execCalls.length, 0);
   });
 
@@ -429,22 +428,9 @@ describe("widening protection and multi-harness register action", () => {
   it("refuses direct config edits when a registration names the config, and applies via registrar only on register --yes", async () => {
     const box = sandbox();
     box.register();
-    const proposed = join(box.dirs.config, "proposed.json");
-    writeFileSync(
-      proposed,
-      JSON.stringify({
-        schemaVersion: 1,
-        environments: { alpha: environment(), beta: environment("127.0.0.1") },
-      }),
-    );
+    writeProposed(box);
     const before = sha(box.configPath);
-    const added = await box.run(
-      "add-environment",
-      "beta",
-      "--entry",
-      JSON.stringify(environment("127.0.0.1")),
-      "--yes",
-    );
+    const added = await addBeta(box, "--yes");
     assert.equal(added.status, 0, added.stderr);
     assert.equal(sha(box.configPath), before);
     assert.match(added.stdout, /^This change widens the config, so apply_config refuses it/m);
@@ -474,13 +460,7 @@ describe("widening protection and multi-harness register action", () => {
       },
     }));
     const before = sha(box.configPath);
-    const result = await box.run(
-      "add-environment",
-      "beta",
-      "--entry",
-      JSON.stringify(environment("127.0.0.1")),
-      "--yes",
-    );
+    const result = await addBeta(box, "--yes");
     assert.equal(result.status, 0, result.stderr);
     assert.equal(sha(box.configPath), before);
     assert.match(result.stdout, /^A registration names this config/m);
@@ -488,14 +468,10 @@ describe("widening protection and multi-harness register action", () => {
 
   it("writes a config no registration names only with --yes, keeping <config>.previous", async () => {
     const box = sandbox();
-    const entry = JSON.stringify(environment("127.0.0.1"));
     const before = readFileSync(box.configPath);
-    assert.match(
-      (await box.run("add-environment", "beta", "--entry", entry)).stdout,
-      /Not written/,
-    );
+    assert.match((await addBeta(box)).stdout, /Not written/);
     assert.deepEqual(readFileSync(box.configPath), before);
-    const written = await box.run("add-environment", "beta", "--entry", entry, "--yes");
+    const written = await addBeta(box, "--yes");
     assert.match(written.stdout, /^written: /m);
     assert.deepEqual(readFileSync(`${box.configPath}.previous`), before);
   });

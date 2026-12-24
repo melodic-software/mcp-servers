@@ -1,23 +1,14 @@
 import assert from "node:assert/strict";
-import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { loadSkillCatalog } from "@melodic-software/mcp-skills";
 
 import { createServer } from "../../src/main.mjs";
-import {
-  CACHE_HINTS,
-  LEGACY_PROTOCOL_VERSION,
-  PROTOCOL_VERSION,
-  serveStdio,
-} from "../../src/mcp/server.mjs";
+import { CACHE_HINTS, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../src/mcp/server.mjs";
 import { byCodeUnit } from "../support/by-code-unit.mjs";
+import { modernMeta, serveLines } from "./server-harness.mjs";
 
-const modernMeta = {
-  "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-  "io.modelcontextprotocol/clientCapabilities": {},
-};
 const skills = loadSkillCatalog(
   fileURLToPath(new URL("../fixtures/skills/served/", import.meta.url)),
 );
@@ -38,21 +29,10 @@ function setup() {
 
 async function overStdio(messages) {
   const server = createServer({ state: { environments: new Map() }, skills });
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const chunks = [];
-  output.on("data", (chunk) => chunks.push(chunk));
-  const done = serveStdio(server, { input, output });
-  for (const message of messages)
-    input.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  input.end();
-  await done;
-  await new Promise((resolve) => setImmediate(resolve));
-  const responses = Buffer.concat(chunks)
-    .toString("utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line));
+  const responses = await serveLines(
+    server,
+    messages.map((message) => JSON.stringify({ jsonrpc: "2.0", ...message })),
+  );
   return new Map(responses.map((response) => [response.id, response]));
 }
 

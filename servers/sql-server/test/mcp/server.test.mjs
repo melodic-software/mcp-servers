@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -10,14 +9,9 @@ import { bindRegistration } from "../../src/kernel/config/registration.mjs";
 import { OutcomeError } from "../../src/kernel/policy/outcomes.mjs";
 import { WRITE_NOT_OPTED_IN } from "../../src/kernel/policy/refusals.mjs";
 import { REQUIRES_USER_INTERACTION } from "../../src/kernel/policy/tool-registry.mjs";
-import { createServer, main } from "../../src/main.mjs";
+import { createServer } from "../../src/main.mjs";
 import { parseRegistrationArgs } from "../../src/mcp/launch-args.mjs";
-import {
-  ERROR_CODES,
-  LEGACY_PROTOCOL_VERSION,
-  PROTOCOL_VERSION,
-  serveStdio,
-} from "../../src/mcp/server.mjs";
+import { ERROR_CODES, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../src/mcp/server.mjs";
 import {
   configDirs,
   DATABASES,
@@ -29,10 +23,11 @@ import {
   oneEnvironment,
   READER,
   runMain,
-  settle,
+  serveLines,
   setup,
   sha256,
 } from "./server-harness.mjs";
+import { call as toolCall } from "./stack.mjs";
 
 const FIXED_TOOLS = [
   "describe_environments",
@@ -135,14 +130,7 @@ describe("list_databases", () => {
       state: { write: false, environments: new Map([["local", { binding, executor }]]) },
     });
     const call = async (args) =>
-      (
-        await server.handle({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "list_databases", arguments: args, _meta: modernMeta },
-        })
-      ).result;
+      (await server.handle(toolCall(1, "list_databases", args, { _meta: modernMeta }))).result;
     return { executor, call };
   }
   const SEEN = [
@@ -213,38 +201,25 @@ describe("the per-call approval flag", () => {
 
   it("keeps the flag on apply_config under --no-approval, as tools/list serves it over stdio", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "sql-server-project-"));
-    try {
-      const argv = [
-        "--config",
-        fileURLToPath(new URL("../fixtures/valid-write.json", import.meta.url)),
-        "--environment",
-        "local",
-        "--write",
-        "--no-approval",
-      ];
-      assert.equal(parseRegistrationArgs(argv).approvalOptOut, true);
-      const input = new PassThrough();
-      const output = new PassThrough();
-      const chunks = [];
-      output.on("data", (chunk) => chunks.push(chunk));
-      const running = main({
-        argv,
-        createExecutor: () => fakeExecutor(),
-        input,
-        output,
-        stderr: new PassThrough(),
-        projectDir,
-      });
-      input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
-      assert.equal(await running, 0);
-      await settle();
-      const { tools } = JSON.parse(Buffer.concat(chunks).toString("utf8")).result;
-      const apply = tools.find((tool) => tool.name === "apply_config");
-      assert.equal(apply._meta?.[REQUIRES_USER_INTERACTION], true);
-      assert.equal(apply.annotations.destructiveHint, true);
-    } finally {
-      rmSync(projectDir, { recursive: true, force: true });
-    }
+    configDirs.push(projectDir);
+    const argv = [
+      "--config",
+      fileURLToPath(new URL("../fixtures/valid-write.json", import.meta.url)),
+      "--environment",
+      "local",
+      "--write",
+      "--no-approval",
+    ];
+    assert.equal(parseRegistrationArgs(argv).approvalOptOut, true);
+    const { responses } = await runMain(
+      argv,
+      [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
+      projectDir,
+    );
+    const { tools } = responses[0].result;
+    const apply = tools.find((tool) => tool.name === "apply_config");
+    assert.equal(apply._meta?.[REQUIRES_USER_INTERACTION], true);
+    assert.equal(apply.annotations.destructiveHint, true);
   });
 
   it("S104 under a valid --no-approval, tools/list over stdio serves write without the flag and apply_config with it", async () => {
@@ -283,14 +258,7 @@ describe("the per-call approval flag", () => {
 describe("apply_config", () => {
   const SECRET_HOST = "sentinel-apply-host.example.test";
   const callApply = async (server, args) =>
-    (
-      await server.handle({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "apply_config", arguments: args, _meta: modernMeta },
-      })
-    ).result;
+    (await server.handle(toolCall(1, "apply_config", args, { _meta: modernMeta }))).result;
   const withHost = (server, rowCap) => ({
     schemaVersion: 1,
     environments: { alpha: { server, databases: DATABASES, auth: READER, limits: { rowCap } } },
@@ -362,26 +330,15 @@ describe("apply_config", () => {
     assert.equal(result.structuredContent.code, "config-widening", result.content[0].text);
     assert.match(result.structuredContent.message, /\(whole config\) \(first-valid-config\)/);
     assert.equal(source.counts.replaces, 0);
-    const query = await server.handle({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/call",
-      params: { name: "query", arguments: { sql: "SELECT 1 AS one" } },
-    });
+    const query = await server.handle(toolCall(2, "query", { sql: "SELECT 1 AS one" }));
     assert.equal(query.result.structuredContent.code, "config-invalid");
   });
 
   it("apply_config refuses config-invalid on a server that reads no config file", async () => {
     const { server } = setup();
-    const result = await server.handle({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "apply_config",
-        arguments: { configText: "{}", expectedFingerprint: "sha256:x" },
-      },
-    });
+    const result = await server.handle(
+      toolCall(1, "apply_config", { configText: "{}", expectedFingerprint: "sha256:x" }),
+    );
     assert.equal(result.result.structuredContent.code, "config-invalid");
   });
 });
@@ -739,12 +696,9 @@ describe("tool argument and protocol errors", () => {
       throw new Error("login failed");
     };
     const server = createServer({ state: oneEnvironment({ executor }) });
-    const { result } = await server.handle({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "query", arguments: { sql: "SELECT 1 AS one" }, _meta: modernMeta },
-    });
+    const { result } = await server.handle(
+      toolCall(1, "query", { sql: "SELECT 1 AS one" }, { _meta: modernMeta }),
+    );
     assert.equal(result.isError, true);
     assert.equal(result.content[0].text.split("\n")[0], "the query call failed: login failed");
   });
@@ -812,25 +766,17 @@ describe("tool argument and protocol errors", () => {
 describe("serveStdio", () => {
   it("answers one line per request and none for a notification, then resolves when input ends", async () => {
     const { server } = setup();
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const chunks = [];
-    output.on("data", (chunk) => chunks.push(chunk));
-    const done = serveStdio(server, { input, output });
-    input.write(
-      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: LEGACY_PROTOCOL_VERSION } })}\n`,
-    );
-    input.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
-    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
-    input.write("not json\n");
-    input.end();
-    await done;
-    await settle();
-    const responses = Buffer.concat(chunks)
-      .toString("utf8")
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const responses = await serveLines(server, [
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: LEGACY_PROTOCOL_VERSION },
+      }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+      "not json",
+    ]);
     assert.equal(responses.length, 3);
     const byId = new Map(responses.map((response) => [response.id, response]));
     assert.equal(byId.get(1).result.protocolVersion, LEGACY_PROTOCOL_VERSION);
@@ -848,12 +794,9 @@ describe("the success encoding", () => {
     executor.query = async () => ({ columns: ["one"], rows: [[1]], rowCount: 1, truncated: false });
     const server = createServer({ state: oneEnvironment({ executor }) });
     for (const params of [{ _meta: modernMeta }, {}]) {
-      const { result } = await server.handle({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "query", arguments: { sql: "SELECT 1 AS one" }, ...params },
-      });
+      const { result } = await server.handle(
+        toolCall(1, "query", { sql: "SELECT 1 AS one" }, params),
+      );
       assert.equal(result.isError, false);
       assert.equal(Object.hasOwn(result, "structuredContent"), false);
       assert.deepEqual(result.content, [{ type: "text", text: result.content[0].text }]);
