@@ -159,5 +159,8 @@
   },
   "policyCascade": {
     "enabled": true
+  },
+  "conventions": {
+    "standardsRepository": "melodic-software/standards"
   }
 }
