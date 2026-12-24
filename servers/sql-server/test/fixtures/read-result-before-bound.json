@@ -1,15 +1,6 @@
 {
   "input": {
-    "columns": [
-      "id",
-      "name",
-      "amount",
-      "big",
-      "blob",
-      "note",
-      "flag",
-      "unicode"
-    ],
+    "columns": ["id", "name", "amount", "big", "blob", "note", "flag", "unicode"],
     "rows": [
       [
         1,
@@ -61,9 +52,7 @@
       "alpha": {
         "server": "localhost",
         "port": 1433,
-        "databases": [
-          "app"
-        ],
+        "databases": ["app"],
         "auth": {
           "type": "sql-login",
           "user": {
@@ -94,47 +83,11 @@
       ],
       "isError": false,
       "structuredContent": {
-        "columns": [
-          "id",
-          "name",
-          "amount",
-          "big",
-          "blob",
-          "note",
-          "flag",
-          "unicode"
-        ],
+        "columns": ["id", "name", "amount", "big", "blob", "note", "flag", "unicode"],
         "rows": [
-          [
-            1,
-            "alpha",
-            12.5,
-            "9007199254740993",
-            "0x00ff10",
-            null,
-            true,
-            "café ✓"
-          ],
-          [
-            2,
-            "beta \"quoted\"",
-            -0.25,
-            "-42",
-            "0x",
-            "line\nbreak",
-            false,
-            "日本"
-          ],
-          [
-            3,
-            "",
-            0,
-            "0",
-            "0xdeadbeef",
-            "tab\there",
-            true,
-            "\u0000x"
-          ]
+          [1, "alpha", 12.5, "9007199254740993", "0x00ff10", null, true, "café ✓"],
+          [2, "beta \"quoted\"", -0.25, "-42", "0x", "line\nbreak", false, "日本"],
+          [3, "", 0, "0", "0xdeadbeef", "tab\there", true, "\u0000x"]
         ],
         "rowCount": 3,
         "truncated": false

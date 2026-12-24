@@ -52,7 +52,9 @@ const readJsonOrUndefined = (path, readFile) => {
 
 const samePath = (a, b, platform) => {
   const norm = (path) => resolve(path).replaceAll("\\", "/").replace(/\/+$/, "");
-  return platform === "win32" ? norm(a).toLowerCase() === norm(b).toLowerCase() : norm(a) === norm(b);
+  return platform === "win32"
+    ? norm(a).toLowerCase() === norm(b).toLowerCase()
+    : norm(a) === norm(b);
 };
 
 /**
@@ -101,10 +103,7 @@ export function storedEntries({ projectDir, env = process.env, readFile = readFi
     ...Object.entries(state.projects ?? {}).flatMap(([project, settings]) =>
       listed(`local scope for ${project} in ${file}`, settings?.mcpServers),
     ),
-    ...listed(
-      `project scope in ${mcpJson}`,
-      readJsonOrUndefined(mcpJson, readFile)?.mcpServers,
-    ),
+    ...listed(`project scope in ${mcpJson}`, readJsonOrUndefined(mcpJson, readFile)?.mcpServers),
   ];
 }
 
@@ -152,7 +151,9 @@ export function descriptorFromConfig({
     return { ok: false, reason: `environment ${missing} is not in the config` };
   }
   const writeEnabled =
-    write === undefined ? allowed.some((environment) => takesWrites(config.environments[environment])) : Boolean(write);
+    write === undefined
+      ? allowed.some((environment) => takesWrites(config.environments[environment]))
+      : Boolean(write);
   const localWriteOnly =
     writeEnabled &&
     allowed.every((environment) => {

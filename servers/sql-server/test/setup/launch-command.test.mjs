@@ -52,10 +52,7 @@ describe("registrationDescriptor builds the canonical sql-server descriptor", ()
         write,
         ...(approvalOptOut ? { approvalOptOut: true } : {}),
       });
-      assert.equal(
-        descriptor.capabilities.requiresInteractiveApproval,
-        write && !localWriteOnly,
-      );
+      assert.equal(descriptor.capabilities.requiresInteractiveApproval, write && !localWriteOnly);
     }
   });
 
@@ -84,8 +81,16 @@ describe("registrationDescriptor builds the canonical sql-server descriptor", ()
     ["a relative entry path", { entryPath: "src/main.mjs" }, /entryPath/],
     ["a relative config path", { configPath: "sql-server.json" }, /configPath/],
     ["a relative state dir", { stateDir: "state" }, /stateDir/],
-    ["a typographic apostrophe in name", { name: "x’;calc;’" }, /control character or a quote look-alike/],
-    ["a control character in configPath", { configPath: join(stateDir, "cfg\u0007.json") }, /control character/],
+    [
+      "a typographic apostrophe in name",
+      { name: "x’;calc;’" },
+      /control character or a quote look-alike/,
+    ],
+    [
+      "a control character in configPath",
+      { configPath: join(stateDir, "cfg\u0007.json") },
+      /control character/,
+    ],
   ]) {
     it(`refuses ${label}`, () => {
       const result = registrationDescriptor({ ...base, ...overrides });

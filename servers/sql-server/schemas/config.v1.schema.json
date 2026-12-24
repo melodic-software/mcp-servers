@@ -23,7 +23,9 @@
           "additionalProperties": false,
           "properties": {
             "maxRows": { "$ref": "#/$defs/environment/properties/write/properties/maxRows" },
-            "confirmAbove": { "$ref": "#/$defs/environment/properties/write/properties/confirmAbove" },
+            "confirmAbove": {
+              "$ref": "#/$defs/environment/properties/write/properties/confirmAbove"
+            },
             "limits": { "$ref": "#/$defs/environment/properties/write/properties/limits" }
           }
         },
@@ -138,7 +140,11 @@
           "type": "integer",
           "minimum": 1
         },
-        "lockTimeoutMs": { "description": "Must be below requestTimeoutMs.", "type": "integer", "minimum": 0 },
+        "lockTimeoutMs": {
+          "description": "Must be below requestTimeoutMs.",
+          "type": "integer",
+          "minimum": 0
+        },
         "rowCap": { "type": "integer", "minimum": 1 },
         "deadlockPriority": {
           "description": "SET DEADLOCK_PRIORITY for each call: LOW, NORMAL, HIGH or -10 to 10.",
@@ -206,11 +212,32 @@
           "minLength": 2,
           "pattern": "^(/|[A-Za-z]:[\\\\/]|\\\\\\\\)"
         },
-        "connectTimeoutMs": { "description": "Each connect attempt's limit.", "type": "integer", "minimum": 1 },
-        "appName": { "description": "The application name sessions report to the server.", "type": "string", "minLength": 1, "maxLength": 128 },
-        "poolMax": { "description": "The most connections this environment holds per principal.", "type": "integer", "minimum": 1 },
-        "idleTimeoutMs": { "description": "An idle connection closes after this long.", "type": "integer", "minimum": 1 },
-        "maxLifetimeMs": { "description": "A connection older than this closes when it is next checked out or returned.", "type": "integer", "minimum": 1 }
+        "connectTimeoutMs": {
+          "description": "Each connect attempt's limit.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "appName": {
+          "description": "The application name sessions report to the server.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "poolMax": {
+          "description": "The most connections this environment holds per principal.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "idleTimeoutMs": {
+          "description": "An idle connection closes after this long.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxLifetimeMs": {
+          "description": "A connection older than this closes when it is next checked out or returned.",
+          "type": "integer",
+          "minimum": 1
+        }
       }
     },
     "retry": {
@@ -218,7 +245,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "maxRetries": { "description": "0 turns the retry off; at most one retry per call.", "type": "integer", "minimum": 0, "maximum": 1 },
+        "maxRetries": {
+          "description": "0 turns the retry off; at most one retry per call.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1
+        },
         "baseDelayMs": { "type": "integer", "minimum": 0 },
         "maxDelayMs": { "type": "integer", "minimum": 0 }
       }
@@ -228,7 +260,10 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": { "description": "false turns the breaker off: every call tries its connect, however many failed before.", "type": "boolean" },
+        "enabled": {
+          "description": "false turns the breaker off: every call tries its connect, however many failed before.",
+          "type": "boolean"
+        },
         "failureThreshold": { "type": "integer", "minimum": 1 },
         "breakMs": { "type": "integer", "minimum": 1 },
         "maxBreakMs": { "type": "integer", "minimum": 1 }
@@ -297,8 +332,17 @@
           "additionalProperties": false,
           "minProperties": 1,
           "properties": {
-            "serverName": { "description": "What @@SERVERNAME returns.", "type": "string", "minLength": 1, "maxLength": 256 },
-            "engineEdition": { "description": "What SERVERPROPERTY('EngineEdition') returns.", "type": "integer", "minimum": 1 }
+            "serverName": {
+              "description": "What @@SERVERNAME returns.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "engineEdition": {
+              "description": "What SERVERPROPERTY('EngineEdition') returns.",
+              "type": "integer",
+              "minimum": 1
+            }
           }
         },
         "connection": { "$ref": "#/$defs/connection" },
@@ -354,9 +398,21 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "batchTimeoutMs": { "description": "How long one batch may run before it is cancelled.", "type": "integer", "minimum": 1 },
-                "totalMs": { "description": "How long the whole run may take.", "type": "integer", "minimum": 1 },
-                "lockTimeoutMs": { "description": "How long a statement waits for a lock before error 1222; set before every batch.", "type": "integer", "minimum": 0 }
+                "batchTimeoutMs": {
+                  "description": "How long one batch may run before it is cancelled.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "totalMs": {
+                  "description": "How long the whole run may take.",
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "lockTimeoutMs": {
+                  "description": "How long a statement waits for a lock before error 1222; set before every batch.",
+                  "type": "integer",
+                  "minimum": 0
+                }
               }
             }
           }
@@ -458,8 +514,17 @@
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
         },
-        "timeoutMs": { "description": "How long the helper may run before its process tree is ended.", "type": "integer", "minimum": 1 },
-        "maxStdoutBytes": { "description": "The most bytes the helper may print.", "type": "integer", "minimum": 1, "maximum": 1048576 },
+        "timeoutMs": {
+          "description": "How long the helper may run before its process tree is ended.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxStdoutBytes": {
+          "description": "The most bytes the helper may print.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
         "allowedEnv": {
           "description": "Server environment variables the helper receives beyond the path, profile and system-root ones.",
           "type": "array",
@@ -470,7 +535,11 @@
           "description": "true keeps the last fetched value in an owner-only file in the server state directory and serves it after a soft helper failure, never after a hard one. Off by default.",
           "type": "boolean"
         },
-        "maxAgeMs": { "description": "With cacheLastKnownGood, a cached value older than this is not served. Unset, any age serves.", "type": "integer", "minimum": 1 }
+        "maxAgeMs": {
+          "description": "With cacheLastKnownGood, a cached value older than this is not served. Unset, any age serves.",
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   }

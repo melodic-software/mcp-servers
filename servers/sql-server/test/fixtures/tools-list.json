@@ -19,9 +19,7 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "sql"
-      ],
+      "required": ["sql"],
       "properties": {
         "sql": {
           "type": "string",
@@ -113,9 +111,7 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "name"
-      ],
+      "required": ["name"],
       "properties": {
         "environment": {
           "type": "string",
@@ -153,9 +149,7 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "name"
-      ],
+      "required": ["name"],
       "properties": {
         "environment": {
           "type": "string",
@@ -201,10 +195,7 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "sql",
-        "expectedRows"
-      ],
+      "required": ["sql", "expectedRows"],
       "properties": {
         "sql": {
           "type": "string",
@@ -248,9 +239,7 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "scriptText"
-      ],
+      "required": ["scriptText"],
       "properties": {
         "scriptText": {
           "type": "string",
@@ -283,10 +272,7 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "scriptText",
-        "token"
-      ],
+      "required": ["scriptText", "token"],
       "properties": {
         "scriptText": {
           "type": "string",
@@ -324,10 +310,7 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "configText",
-        "expectedFingerprint"
-      ],
+      "required": ["configText", "expectedFingerprint"],
       "properties": {
         "configText": {
           "type": "string",

@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createSqlServerDescriptor, DEFAULT_ENTRY_PATH, forwardedEnvMap } from "#src/descriptor.mjs";
+import {
+  createSqlServerDescriptor,
+  DEFAULT_ENTRY_PATH,
+  forwardedEnvMap,
+} from "#src/descriptor.mjs";
 import { parseRegistrationArgs } from "#src/mcp/launch-args.mjs";
 
 describe("createSqlServerDescriptor", () => {
@@ -56,7 +60,10 @@ describe("createSqlServerDescriptor", () => {
   });
 
   it("validates required fields and absolute state/project directories", () => {
-    assert.throws(() => createSqlServerDescriptor({ configPath: "", environments: ["a"] }), TypeError);
+    assert.throws(
+      () => createSqlServerDescriptor({ configPath: "", environments: ["a"] }),
+      TypeError,
+    );
     assert.throws(
       () => createSqlServerDescriptor({ configPath: "/etc/c.json", environments: [] }),
       TypeError,

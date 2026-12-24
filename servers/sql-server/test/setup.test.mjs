@@ -53,7 +53,10 @@ describe("check-setup.mjs", () => {
 
   for (const { doc, i, text } of examples) {
     it(`passes the config example ${i + 1} in ${doc}`, () => {
-      const result = check("--config", writeConfig(`example-${i}-${doc.replaceAll("/", "-")}`, text));
+      const result = check(
+        "--config",
+        writeConfig(`example-${i}-${doc.replaceAll("/", "-")}`, text),
+      );
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.match(result.stdout, /^PASS {2}config: /m);
       assert.match(result.stdout, /^PASS {2}environment /m);
@@ -95,7 +98,10 @@ describe("check-setup.mjs", () => {
     const fixture = readFileSync(packageFile("test/fixtures/valid-sql-login.json"), "utf8");
     const result = check("--config", writeConfig("sql-login.json", fixture));
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /^INFO {2}secrets local read: user: env SQL_READER_USER, set in this shell/m);
+    assert.match(
+      result.stdout,
+      /^INFO {2}secrets local read: user: env SQL_READER_USER, set in this shell/m,
+    );
     assert.match(
       result.stdout,
       /^INFO {2}secrets local read: password: env SQL_READER_PASSWORD, not set in this shell/m,
@@ -167,7 +173,10 @@ describe("check-setup.mjs", () => {
   it("refuses a missing action or --config, or an empty --state-dir, as a usage error", () => {
     assert.equal(setup().status, 2);
     assert.equal(check().status, 2);
-    assert.equal(check("--config", writeConfig("usage.json", examples[0].text), "--state-dir", "").status, 2);
+    assert.equal(
+      check("--config", writeConfig("usage.json", examples[0].text), "--state-dir", "").status,
+      2,
+    );
   });
 });
 
@@ -220,7 +229,11 @@ describe("check-setup.mjs check --effective", () => {
     },
   };
   const effective = () => {
-    const result = check("--config", writeConfig("effective.json", JSON.stringify(config)), "--effective");
+    const result = check(
+      "--config",
+      writeConfig("effective.json", JSON.stringify(config)),
+      "--effective",
+    );
     const lines = Object.fromEntries(
       [...result.stdout.matchAll(/^EFFECTIVE {2}(\S+): (.*)$/gm)].map((match) => [
         match[1],

@@ -56,7 +56,9 @@ const treeDigest = (dir) =>
   readdirSync(dir, { recursive: true })
     .map(String)
     .sort()
-    .map((path) => (statSync(join(dir, path)).isDirectory() ? `${path}/` : `${path} ${sha(join(dir, path))}`));
+    .map((path) =>
+      statSync(join(dir, path)).isDirectory() ? `${path}/` : `${path} ${sha(join(dir, path))}`,
+    );
 
 const READER = {
   type: "sql-login",
@@ -137,7 +139,10 @@ function sandbox(config = { schemaVersion: 1, environments: { alpha: environment
   const restore = (place) => {
     register();
     const file = join(dirs.claude, ".claude.json");
-    writeFileSync(file, JSON.stringify(place(JSON.parse(readFileSync(file, "utf8")).mcpServers["sql-server"])));
+    writeFileSync(
+      file,
+      JSON.stringify(place(JSON.parse(readFileSync(file, "utf8")).mcpServers["sql-server"])),
+    );
   };
   return { dirs, configPath, env, execCalls, deps, run, register, restore };
 }
@@ -233,7 +238,10 @@ describe("diff, apply, check and status change nothing", () => {
     assert.equal(diff.status, 0, diff.stderr);
     assert.match(diff.stdout, /^widening \/environments\/beta added/m);
     const widening = await box.run("apply", "--proposed", proposed);
-    assert.match(widening.stdout, /^This change widens the config, so apply_config refuses it; edit .+ by hand/);
+    assert.match(
+      widening.stdout,
+      /^This change widens the config, so apply_config refuses it; edit .+ by hand/,
+    );
     const apply = await box.run("apply", "--proposed", unchanged);
     assert.equal(JSON.parse(apply.stdout).expectedFingerprint, `sha256:${sha(box.configPath)}`);
     await box.run("check");
@@ -248,7 +256,9 @@ describe("diff, apply, check and status change nothing", () => {
   it("reports a missing entry script as a FAIL", async () => {
     const box = sandbox();
     box.restore((entry) => ({
-      mcpServers: { "sql-server": { ...entry, args: ["/nonexistent/main.mjs", ...entry.args.slice(1)] } },
+      mcpServers: {
+        "sql-server": { ...entry, args: ["/nonexistent/main.mjs", ...entry.args.slice(1)] },
+      },
     }));
     const check = await box.run("check");
     assert.equal(check.status, 1);
@@ -295,7 +305,9 @@ describe("diff, apply, check and status change nothing", () => {
       const check = await box.run("check");
       assert.equal(check.status, 1, check.stderr);
       assert.ok(
-        check.stdout.split("\n").includes(`FAIL  registration sql-server: ${file} does not parse as JSON`),
+        check.stdout
+          .split("\n")
+          .includes(`FAIL  registration sql-server: ${file} does not parse as JSON`),
         check.stdout,
       );
       assert.match(check.stdout, /^PASS {2}config: /m);
@@ -364,7 +376,14 @@ describe("deny-set rows and strict check", () => {
   it("lists controlling paths and validates rule coverage", () => {
     assert.deepEqual(
       paths.map((p) => p.kind),
-      ["config", ".claude.json", "command argv[0]", "command argument", "connection.caFile", "audit.dir and its contents"],
+      [
+        "config",
+        ".claude.json",
+        "command argv[0]",
+        "command argument",
+        "connection.caFile",
+        "audit.dir and its contents",
+      ],
     );
     assert.equal(ruleCovers(`/${posix(dir)}/**`, join(dir, "audit", "x.jsonl"), {}), true);
     assert.equal(coversCommand("Bash(claude mcp add*)", "claude mcp add-json"), true);
@@ -446,7 +465,12 @@ describe("widening protection and multi-harness register action", () => {
       mcpServers: {
         "sql-server": {
           ...entry,
-          args: [entry.args[0], `--config=${join(alias, "sql-server.json")}`, "--environment", "alpha"],
+          args: [
+            entry.args[0],
+            `--config=${join(alias, "sql-server.json")}`,
+            "--environment",
+            "alpha",
+          ],
         },
       },
     }));
@@ -467,7 +491,10 @@ describe("widening protection and multi-harness register action", () => {
     const box = sandbox();
     const entry = JSON.stringify(environment("127.0.0.1"));
     const before = readFileSync(box.configPath);
-    assert.match((await box.run("add-environment", "beta", "--entry", entry)).stdout, /Not written/);
+    assert.match(
+      (await box.run("add-environment", "beta", "--entry", entry)).stdout,
+      /Not written/,
+    );
     assert.deepEqual(readFileSync(box.configPath), before);
     const written = await box.run("add-environment", "beta", "--entry", entry, "--yes");
     assert.match(written.stdout, /^written: /m);
@@ -579,7 +606,13 @@ describe("setup and the server reach the same verdict on configs and --project-d
   });
 
   it("does not ship Claude plugin server-copy installer", () => {
-    assert.equal(existsSync(join(PACKAGE_ROOT, "skills", "setup", "scripts", "install.mjs")), false);
-    assert.equal(existsSync(join(PACKAGE_ROOT, "src", "adapters", "plugin", "server-copy.mjs")), false);
+    assert.equal(
+      existsSync(join(PACKAGE_ROOT, "skills", "setup", "scripts", "install.mjs")),
+      false,
+    );
+    assert.equal(
+      existsSync(join(PACKAGE_ROOT, "src", "adapters", "plugin", "server-copy.mjs")),
+      false,
+    );
   });
 });

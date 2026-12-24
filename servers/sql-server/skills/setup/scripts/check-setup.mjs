@@ -114,7 +114,13 @@ const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 /** Each secret reference of a principal, described by kind and variable or argument count; never a value. */
 function secretRows(name, role, auth, env) {
   if (auth?.type !== "sql-login") {
-    return [{ status: "INFO", item: `secrets ${name} ${role}`, detail: `${auth?.type} signs in without a stored secret` }];
+    return [
+      {
+        status: "INFO",
+        item: `secrets ${name} ${role}`,
+        detail: `${auth?.type} signs in without a stored secret`,
+      },
+    ];
   }
   return ["user", "password"].map((field) => {
     const ref = auth[field];
@@ -149,8 +155,14 @@ function pendingWideningRow(stateDir) {
       return { status: "PASS", item: "pending widening", detail: "none held" };
     }
     const parts = [
-      ...(pending.length === 0 ? [] : [`${pending.join(", ")} held since ${since}; they apply at the next server start`]),
-      ...(closed.length === 0 ? [] : [`environment ${closed.join(", ")} closed since ${since}; the next server start serves it again`]),
+      ...(pending.length === 0
+        ? []
+        : [`${pending.join(", ")} held since ${since}; they apply at the next server start`]),
+      ...(closed.length === 0
+        ? []
+        : [
+            `environment ${closed.join(", ")} closed since ${since}; the next server start serves it again`,
+          ]),
     ];
     return { status: "WARN", item: "pending widening", detail: parts.join("; ") };
   } catch {
@@ -166,7 +178,10 @@ function registrationRows({ name, configPath, projectDir, env, platform, run }) 
     found = readRegistrations({ name, projectDir, env, platform });
   } catch (error) {
     if (!(error instanceof ConfigError)) throw error;
-    return { rows: [{ status: "FAIL", item: `registration ${name}`, detail: error.message }], entry: undefined };
+    return {
+      rows: [{ status: "FAIL", item: `registration ${name}`, detail: error.message }],
+      entry: undefined,
+    };
   }
   for (const scope of ["local", "project"].filter((s) => found[s])) {
     rows.push({
@@ -178,15 +193,27 @@ function registrationRows({ name, configPath, projectDir, env, platform, run }) 
   const entry = found.user;
   if (entry === undefined) {
     rows.push(
-      { status: "INFO", item: `registration ${name}`, detail: `no user entry in ${found.file}; run register --harness <harness> to create one` },
+      {
+        status: "INFO",
+        item: `registration ${name}`,
+        detail: `no user entry in ${found.file}; run register --harness <harness> to create one`,
+      },
       nodeRow(),
     );
     return { rows, entry };
   }
   rows.push(
     namesConfig(entry, configPath, platform)
-      ? { status: "PASS", item: `registration ${name}`, detail: `user entry in ${found.file} names this config` }
-      : { status: "INFO", item: `registration ${name}`, detail: `user entry in ${found.file} names another config` },
+      ? {
+          status: "PASS",
+          item: `registration ${name}`,
+          detail: `user entry in ${found.file} names this config`,
+        }
+      : {
+          status: "INFO",
+          item: `registration ${name}`,
+          detail: `user entry in ${found.file} names another config`,
+        },
   );
   const nodePath = entry.command;
   if (typeof nodePath === "string" && !isAbsolute(nodePath)) {
@@ -241,8 +268,11 @@ async function auditRows(config) {
       item: "audit unresolved",
       detail: `${environment} ${id} sent ${time} has no outcome; resolve-pending ${id} --outcome committed|not-committed once you know`,
     }));
-    if (corruptLines) rows.push({ status: "WARN", item: "audit", detail: `${corruptLines} line(s) do not parse` });
-    return rows.length ? rows : [{ status: "PASS", item: "audit", detail: `no unresolved pending record in ${dir}` }];
+    if (corruptLines)
+      rows.push({ status: "WARN", item: "audit", detail: `${corruptLines} line(s) do not parse` });
+    return rows.length
+      ? rows
+      : [{ status: "PASS", item: "audit", detail: `no unresolved pending record in ${dir}` }];
   } catch (error) {
     return [{ status: "FAIL", item: "audit", detail: error.message }];
   }
@@ -270,7 +300,8 @@ function environmentRows(config, names, env) {
       rows.push({
         status: "WARN",
         item: `environment ${name}`,
-        detail: "filtered-admin on a remote server: the reject list, not the login, keeps reads read-only",
+        detail:
+          "filtered-admin on a remote server: the reject list, not the login, keeps reads read-only",
       });
     }
     if (entry.write !== undefined || entry.scripts !== undefined) {
@@ -278,7 +309,13 @@ function environmentRows(config, names, env) {
       rows.push({
         status: "INFO",
         item: `write ${name}`,
-        detail: `write.mode ${mode}, scripts.mode ${entry.scripts?.mode ?? "off"}, expect ${entry.expect ? Object.entries(entry.expect).map(([key, value]) => `${key} ${value}`).join(", ") : "not set"}`,
+        detail: `write.mode ${mode}, scripts.mode ${entry.scripts?.mode ?? "off"}, expect ${
+          entry.expect
+            ? Object.entries(entry.expect)
+                .map(([key, value]) => `${key} ${value}`)
+                .join(", ")
+            : "not set"
+        }`,
       });
     }
     (entry.allowedProjectRoots ?? config.allowedProjectRoots ?? []).forEach((root, index) => {
@@ -338,7 +375,11 @@ export async function checkSetup({
   }
   if (harness === "claude-code") {
     const scopes = readSettings(settingsFiles({ env, projectDir, platform }));
-    const paths = controllingPaths({ configFile: resolve(configPath), claudeJson: claudeConfigFile(env), config });
+    const paths = controllingPaths({
+      configFile: resolve(configPath),
+      claudeJson: claudeConfigFile(env),
+      config,
+    });
     rows.push(...denySetRows({ paths, scopes, configFile: configPath, platform }));
     rows.push({ status: "INFO", item: "claude config", detail: claudeConfigFile(env) });
   }
@@ -373,11 +414,15 @@ export function effectiveLines({ configPath, environments, projectDir }) {
           confirmAbove: binding.write?.confirmAbove ?? null,
           previewTokenLifetimeMs: binding.write?.previewTokenLifetimeMs ?? null,
         },
-        acceptedClients: binding.acceptedClients === undefined ? null : [...binding.acceptedClients],
+        acceptedClients:
+          binding.acceptedClients === undefined ? null : [...binding.acceptedClients],
         audit:
           binding.audit === undefined
             ? null
-            : { keepText: binding.audit.keepText, scriptsKeepText: binding.audit.scripts?.keepText ?? null },
+            : {
+                keepText: binding.audit.keepText,
+                scriptsKeepText: binding.audit.scripts?.keepText ?? null,
+              },
       };
     } catch (error) {
       if (!(error instanceof ConfigError)) throw error;
@@ -398,7 +443,9 @@ function statusLines({ configPath, stateDir, name, projectDir, env, platform }) 
     }
   })();
   lines.push({ kind: "config", path: resolve(configPath), valid: config !== undefined });
-  for (const [environment, { count, unresolved }] of config === undefined ? [] : resolveFences(config, resolveProjectRoot)) {
+  for (const [environment, { count, unresolved }] of config === undefined
+    ? []
+    : resolveFences(config, resolveProjectRoot)) {
     lines.push({ kind: "project-fence", environment, roots: count, unresolved: [...unresolved] });
   }
   if (stateDir !== undefined) {
@@ -439,7 +486,9 @@ function statusLines({ configPath, stateDir, name, projectDir, env, platform }) 
   if (typeof config?.audit?.dir === "string") {
     lines.push({
       kind: "audit-outcomes",
-      counts: count(config.audit.dir, /^audit-.+\.jsonl$/, (r) => (r.type === "outcome" ? r.outcome : undefined)),
+      counts: count(config.audit.dir, /^audit-.+\.jsonl$/, (r) =>
+        r.type === "outcome" ? r.outcome : undefined,
+      ),
     });
   }
   if (typeof config?.stats?.dir === "string") {
@@ -464,7 +513,9 @@ const readText = (path, label) => {
 function changeConfig(ctx, text) {
   const { configPath, out } = ctx;
   const next = parseText(text, "the proposed config");
-  const previous = existsSync(configPath) ? parseText(readFileSync(configPath), `--config ${configPath}`) : undefined;
+  const previous = existsSync(configPath)
+    ? parseText(readFileSync(configPath), `--config ${configPath}`)
+    : undefined;
   const lines = diffLines(previous, next);
   out(lines.length ? lines.join("\n") : "no change");
   const naming = storedEntries({ projectDir: ctx.projectDir, env: ctx.env }).filter(({ entry }) =>
@@ -492,7 +543,9 @@ function changeConfig(ctx, text) {
   }
   const written = writeConfig({ configPath, text, projectDir: ctx.projectDir });
   if (!written.ok) throw new ConfigError(written.reason);
-  out(`written: ${configPath}${written.kept ? `; the replaced text is kept in ${written.kept}` : ""}`);
+  out(
+    `written: ${configPath}${written.kept ? `; the replaced text is kept in ${written.kept}` : ""}`,
+  );
   return { written: true };
 }
 
@@ -520,7 +573,9 @@ async function offerRegistration(ctx, config, { allowApply = false } = {}) {
   if (!built.ok) throw new ConfigError(built.reason);
   for (const note of built.notes) out(note);
   if (TRANSIENT_NODE.test(built.descriptor.transport.command)) {
-    out(`warning: ${built.descriptor.transport.command} is a per-shell link; rerun setup from a node that stays installed`);
+    out(
+      `warning: ${built.descriptor.transport.command} is a per-shell link; rerun setup from a node that stays installed`,
+    );
   }
   const regOptions = {
     harness: ctx.harness,
@@ -589,7 +644,9 @@ const ACTION = {
   async init(ctx) {
     if (!existsSync(ctx.configPath)) {
       if (ctx.proposed === undefined) {
-        throw new ConfigError(`${ctx.configPath} does not exist; pass --proposed <file> with the first config`);
+        throw new ConfigError(
+          `${ctx.configPath} does not exist; pass --proposed <file> with the first config`,
+        );
       }
       if (!changeConfig(ctx, readText(ctx.proposed, "the proposed config")).written) return 0;
     }
@@ -632,7 +689,9 @@ const ACTION = {
       throw new ConfigError(`${pendingId} is not an unresolved pending record in ${dir}`);
     }
     if (!ctx.yes) {
-      ctx.out(`Not recorded: rerun with --yes once the person confirms ${pendingId} ${ctx.outcome}.`);
+      ctx.out(
+        `Not recorded: rerun with --yes once the person confirms ${pendingId} ${ctx.outcome}.`,
+      );
       return 0;
     }
     await sink.outcome({ pendingId, outcome: ctx.outcome });
