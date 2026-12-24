@@ -54,9 +54,9 @@ describe("the SecretProvider port", () => {
     });
   }
 
-  it("the README exit-code contract states the soft exit code the provider uses", () => {
-    const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
-    const soft = /^\| exit (\d+) \(`EX_TEMPFAIL` in sysexits\) \| a soft failure/m.exec(readme);
+  it("the documented exit-code contract states the soft exit code the provider uses", () => {
+    const contract = readFileSync(new URL(import.meta.resolve("#reference/config.md")), "utf8");
+    const soft = /^\| exit (\d+) \(`EX_TEMPFAIL` in sysexits\) \| a soft failure/m.exec(contract);
     assert.equal(Number(soft?.[1]), SOFT_EXIT_CODE);
   });
 

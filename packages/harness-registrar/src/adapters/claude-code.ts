@@ -91,10 +91,6 @@ function isAlreadyExistsFailure(stderr: string, stdout: string): boolean {
   return /already exists/i.test(`${stderr}\n${stdout}`);
 }
 
-/**
- * Claude Code adapter. Delegates exclusively to native `claude mcp add` and `claude mcp remove`
- * commands and never hand-edits `~/.claude.json`.
- */
 export function createClaudeCodeAdapter(exec: ExecPort): HarnessAdapter {
   const adapter: HarnessAdapter = {
     id: "claude-code",

@@ -27,7 +27,7 @@
       "checkJsonschemaFiles": ".github/dependabot.yml",
       "checkJsonschemaBuiltinSchema": "vendor.dependabot",
       "biomeMode": "auto",
-      "commentLintMaxFindings": 4
+      "commentLintMaxFindings": 0
     },
     "staticAnalysis": {
       "mode": "enforcing",

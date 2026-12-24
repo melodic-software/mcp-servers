@@ -159,14 +159,6 @@ function collectTransportWarnings(transport: ServerTransport): string[] {
   return [];
 }
 
-/**
- * Antigravity adapter supporting two modes:
- * - `global`: safe atomic JSON merge into `~/.gemini/config/mcp_config.json` with an explicit
- *   eager system-prompt context warning.
- * - `plugin`: generates a minimal toggleable local plugin folder (`plugin.json` +
- *   `mcp_config.json`) under `~/.gemini/config/plugins/<name>/` (or `--plugin-dir`) so users can
- *   enable/disable the server in UI with zero idle prompt bloat.
- */
 export function createAntigravityAdapter(fs: FsPort, env: EnvPort): HarnessAdapter {
   const adapter: HarnessAdapter = {
     id: "antigravity",

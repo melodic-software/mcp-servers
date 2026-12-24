@@ -15,7 +15,7 @@ directory, the allow-list of environments its repeated `--environment` arguments
 
 The read-only database principal you create is the guarantee. A registration on a login that can
 write is not read-only, whatever the reject list does. This skill creates no database principal.
-Config shape and examples live in `README.md` ("Config"); Azure SQL Database setup lives in
+Config shape and examples live in `reference/config.md`; Azure SQL Database setup lives in
 `reference/azure-sql-database.md`.
 
 ## Running setup

@@ -4,9 +4,6 @@ import { join } from "node:path";
 
 import { type FrontmatterFields, parseFrontmatter } from "./frontmatter.ts";
 
-/**
- * SEP-2640 MCP Skills Extension identifier (Beta).
- */
 export const SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills";
 
 export interface SkillResourceDescriptor {
@@ -43,11 +40,8 @@ export interface SkillCatalog {
 }
 
 export interface LoadSkillCatalogOptions {
-  /** Destination for skipped-skill or unreadable-directory log lines; never stdout. */
   readonly log?: (line: string) => void;
-  /** Prefix prepended to diagnostic log lines (defaults to "mcp-skills"). */
   readonly logPrefix?: string;
-  /** Direct subdirectory names under root to skip silently without logging. */
   readonly exclude?: readonly string[];
 }
 
@@ -55,7 +49,7 @@ const SEGMENT = /^[A-Za-z0-9._-]+$/;
 const SKILL_FILE = "SKILL.md";
 const MIME_TYPE = "text/markdown";
 const LONE_CR = /\r(?!\n)/;
-// SEP-2640 ext-skills beta limits: at most 512 files and 16 MiB total bytes per skill.
+// SEP-2640 limits per skill: https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx#limits
 const MAX_FILES = 512;
 const MAX_BYTES = 16 * 1024 * 1024;
 
@@ -221,16 +215,8 @@ function errorCodeOf(error: unknown): string {
   return "Error";
 }
 
-/**
- * An immutable empty skill catalog for servers without bundled skills.
- */
 export const EMPTY_SKILL_CATALOG: SkillCatalog = catalogOf([]);
 
-/**
- * Reads instruction-only skills under a skills directory once; nothing is read from disk after
- * this returns. Direct subdirectories that meet the SEP-2640 served-skill contract are included;
- * directories that violate a rule are skipped with a single diagnostic log line.
- */
 export function loadSkillCatalog(
   root: string,
   options: LoadSkillCatalogOptions = {},

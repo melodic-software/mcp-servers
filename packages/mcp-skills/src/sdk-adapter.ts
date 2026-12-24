@@ -11,10 +11,6 @@ import { z } from "zod";
 import { SKILLS_EXTENSION_ID, type SkillCatalog } from "./catalog.ts";
 
 export interface RegisterSkillCatalogOptions {
-  /**
-   * Whether to advertise the SEP-2640 `io.modelcontextprotocol/skills` Beta capability and
-   * register `skills/list` + `skills/get` JSON-RPC handlers. Defaults to `true`.
-   */
   readonly enableSkillsExtension?: boolean;
 }
 
@@ -55,18 +51,6 @@ function ensureEmptyResourceHandlers(server: McpServer): void {
   });
 }
 
-/**
- * Registers a loaded {@link SkillCatalog} onto an `@modelcontextprotocol/sdk` {@link McpServer}.
- *
- * - Every file in `catalog.resources` is registered as a `skill://` resource via
- *   `server.registerResource(...)`, so clients supporting standard MCP `resources/list` and
- *   `resources/read` can discover and read all skill files. When the catalog is empty, ensures
- *   `resources` capability and empty `resources/list` + `resources/templates/list` +
- *   `resources/read` handlers are still registered so SEP-2640 servers remain spec-compliant.
- * - Unless `options.enableSkillsExtension` is `false`, advertises the SEP-2640 Beta capability
- *   `extensions["io.modelcontextprotocol/skills"]` and registers `skills/list` and `skills/get`
- *   request handlers on the underlying low-level `Server`.
- */
 export function registerSkillCatalog(
   server: McpServer,
   catalog: SkillCatalog,

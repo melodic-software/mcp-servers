@@ -1,9 +1,3 @@
-/**
- * The frontmatter subset a served skill may use. Each value parses to the JSON value a YAML 1.2
- * parser returns for it, because a host compares its own parse with the served frontmatter field
- * by field; anything a YAML parser could read differently is refused.
- */
-
 export type FrontmatterValue = string | boolean;
 
 export type FrontmatterFields = {
@@ -19,8 +13,7 @@ const FENCE = "---";
 const LINE = /^([a-z][a-z0-9-]*): (.*)$/;
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_NAME_LENGTH = 64;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters must be refused in frontmatter values.
-const CONTROL = /[\u0000-\u001f\u007f]/;
+const CONTROL = /\p{Cc}/u;
 const PLAIN_LEAD = new Set([..."-?:,[]{}#&*!|>'\"%@` "]);
 const YAML_NULL_BOOL = /^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE)$/;
 const YAML_INT = /^[-+]?(?:[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$/;
@@ -46,6 +39,7 @@ function parseDoubleQuoted(raw: string): string | undefined {
   return undefined;
 }
 
+// Hosts compare their own parse: https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx#frontmatter-verification
 function parseValue(raw: string): FrontmatterValue | undefined {
   if (raw === "" || CONTROL.test(raw)) return undefined;
   if (raw === "true") return true;
@@ -73,9 +67,6 @@ function parseValue(raw: string): FrontmatterValue | undefined {
   return raw;
 }
 
-/**
- * Parses a SKILL.md frontmatter block using the strict YAML 1.2 deterministic subset.
- */
 export function parseFrontmatter(text: string): FrontmatterResult {
   const lines = text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   if (lines[0] !== FENCE) return refuse("frontmatter-start");
