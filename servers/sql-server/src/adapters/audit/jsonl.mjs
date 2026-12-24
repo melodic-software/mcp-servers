@@ -6,7 +6,7 @@ import { performance } from "node:perf_hooks";
 
 import { BEFORE_IMAGE_RETENTION_DAYS } from "../../kernel/config/defaults.mjs";
 import { redactBeforeImageRows } from "../../kernel/policy/redactor.mjs";
-import { compareCodeUnits } from "../../kernel/policy/values.mjs";
+import { compareCodeUnits, isPlainObject } from "../../kernel/policy/values.mjs";
 import {
   AuditUnavailableError,
   beforeImageRecord,
@@ -15,7 +15,13 @@ import {
   statementShape,
   textDroppedRecord,
 } from "../../kernel/ports/audit-record.mjs";
-import { foldPath, isInside, ownedPrivately } from "../../kernel/session/path-guard.mjs";
+import {
+  assertNotLink,
+  assertOutsideRoots,
+  ensurePrivateDir,
+  ownedPrivately,
+  PathRefusal,
+} from "../../kernel/session/path-guard.mjs";
 
 const AUDIT_FILE = /^audit-.+\.jsonl$/u;
 const BEFORE_IMAGE_FILE = /^before-(\d{4})-(\d{2})-(\d{2})-[A-Za-z0-9_-]+\.json$/u;
@@ -25,7 +31,6 @@ const CREATE_EXCLUSIVE_FLAGS =
   constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
 const NEWLINE = 0x0a;
 const OWNER_ONLY = 0o600;
-const OWNER_ONLY_DIRECTORY = 0o700;
 const MS_PER_DAY = 86_400_000;
 export const AUDIT_HOME = "sql-server";
 export const BEFORE_IMAGES_DIR = "before-images";
@@ -35,7 +40,7 @@ const isString = (value) => typeof value === "string";
 function parseLine(line) {
   try {
     const entry = JSON.parse(line);
-    return typeof entry === "object" && entry !== null && !Array.isArray(entry) ? entry : undefined;
+    return isPlainObject(entry) ? entry : undefined;
   } catch {
     return undefined;
   }
@@ -82,37 +87,24 @@ export function createJsonlAuditSink({
   const protectedFiles = new Set();
   const protectedDirs = new Map();
   let lastPrunedDay;
-  const realpath = (path) =>
-    fs.realpath(path).catch((error) => {
-      throw new AuditUnavailableError("unresolvable path", dir, { cause: error });
-    });
+  const refuseAs = (causeClass) => (error) => {
+    if (error instanceof PathRefusal)
+      throw new AuditUnavailableError(error.causeClass, dir, { cause: error.cause });
+    throw new AuditUnavailableError(causeClass, dir, { cause: error });
+  };
 
   async function assertUsable() {
     const stats = await fs.stat(dir).catch((error) => {
       throw new AuditUnavailableError("missing directory", dir, { cause: error });
     });
     if (!stats.isDirectory()) throw new AuditUnavailableError("missing directory", dir);
-    const real = foldPath(await realpath(dir));
-    for (const root of refuseInside) {
-      if (isInside(real, foldPath(await realpath(root)))) {
-        throw new AuditUnavailableError("inside a refused root", dir);
-      }
-    }
+    await assertOutsideRoots(fs, dir, refuseInside).catch(refuseAs("unresolvable path"));
     await ownPrivateDir(home);
   }
 
   async function ownPrivateDir(target) {
-    const protectFailed = (error) => {
-      throw new AuditUnavailableError("protect failed", dir, { cause: error });
-    };
-    const created = await fs.mkdir(target, { mode: OWNER_ONLY_DIRECTORY }).then(
-      () => true,
-      (error) => (error?.code === "EEXIST" ? false : protectFailed(error)),
-    );
-    const stats = await fs.lstat(target).catch(protectFailed);
-    if (stats.isSymbolicLink()) throw new AuditUnavailableError("symbolic link", dir);
-    if (!stats.isDirectory() || !ownedPrivately(stats))
-      protectFailed(new Error(`${target} is not a directory only this user can reach`));
+    const protectFailed = refuseAs("protect failed");
+    const created = await ensurePrivateDir(fs, target).catch(protectFailed);
     if (protectDirectory === undefined) return;
     if (created || !protectedDirs.has(target)) {
       const pending = protectDirectory(target).catch((error) => {
@@ -122,14 +114,6 @@ export function createJsonlAuditSink({
       protectedDirs.set(target, pending);
     }
     await protectedDirs.get(target).catch(protectFailed);
-  }
-
-  async function assertNotLink(file) {
-    const stats = await fs.lstat(file).catch((error) => {
-      if (error?.code === "ENOENT") return undefined;
-      throw new AuditUnavailableError("write failed", dir, { cause: error });
-    });
-    if (stats?.isSymbolicLink()) throw new AuditUnavailableError("symbolic link", dir);
   }
 
   async function endsTorn(handle) {
@@ -180,7 +164,7 @@ export function createJsonlAuditSink({
   async function append(stamp, entry, pendingId) {
     await assertUsable();
     const file = join(home, `audit-${stamp.slice(0, 10)}-${instance}.jsonl`);
-    await assertNotLink(file);
+    await assertNotLink(fs, file).catch(refuseAs("write failed"));
     await writeDurably(file, APPEND_FLAGS, {
       protect: protectOnce,
       textFor: async (handle) =>
@@ -280,7 +264,7 @@ export function createJsonlAuditSink({
       const day = time.slice(0, 10);
       const fileName = `before-${day}-${fields.pendingId}.json`;
       const file = join(imagesDir, fileName);
-      await assertNotLink(file);
+      await assertNotLink(fs, file).catch(refuseAs("write failed"));
       const rows = redactBeforeImageRows(fields.columns, fields.rows, redact);
       const payload = `${JSON.stringify({
         schemaVersion: 1,

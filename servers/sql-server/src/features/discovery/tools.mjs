@@ -8,6 +8,13 @@ import {
   schemaProperty,
 } from "../../kernel/policy/tool-registry.mjs";
 import {
+  anyTruncated,
+  displayName,
+  notVisible,
+  padSets,
+  toObjects,
+} from "../../kernel/session/result-sets.mjs";
+import {
   DATABASE_SCOPE,
   DESCRIBE_CANDIDATES,
   DESCRIBE_COLUMNS,
@@ -144,15 +151,6 @@ export const DISCOVERY_TOOLS = [
       }),
   },
 ];
-
-const toObjects = ({ columns, rows }) =>
-  rows.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]])));
-
-const NO_ROWS = Object.freeze({ columns: [], rows: [], truncated: false });
-const padSets = (sets, count) => Array.from({ length: count }, (_, i) => sets[i] ?? NO_ROWS);
-const anyTruncated = (sets) => sets.some((set) => set.truncated);
-const notVisible = (message) => Object.assign(new Error(message), { outcome: "server-error" });
-const displayName = (schema, name) => (schema === undefined ? name : `${schema}.${name}`);
 
 const AZURE_SQL_DATABASE = 5;
 const SERVER_CATALOG = "master";

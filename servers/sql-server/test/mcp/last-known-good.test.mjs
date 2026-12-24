@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
@@ -9,16 +8,16 @@ import { systemClock } from "../../src/adapters/clock/system.mjs";
 import { resolveStateDir } from "../../src/adapters/config/file.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { main } from "../../src/main.mjs";
+import { trackedTempDirs } from "../support/jsonl-sink.mjs";
 import { until } from "./stack.mjs";
 
 const SENTINEL = "sentinel-7c-cache-e4a1";
-const dir = mkdtempSync(join(tmpdir(), "sql-server-cache-config-"));
-const projectDir = mkdtempSync(join(tmpdir(), "sql-server-cache-project-"));
-const xdgDir = mkdtempSync(join(tmpdir(), "sql-server-cache-xdg-"));
+const { tempDir, removeAll } = trackedTempDirs("sql-server-cache");
+after(removeAll);
+const dir = tempDir("config");
+const projectDir = tempDir("project");
+const xdgDir = tempDir("xdg");
 const defaultAppStateDir = join(xdgDir, "sql-server-mcp");
-after(() => {
-  for (const path of [dir, projectDir, xdgDir]) rmSync(path, { recursive: true, force: true });
-});
 
 const MODE_FILE = join(dir, "mode");
 const HELPER = [
@@ -193,79 +192,55 @@ describe("the last-known-good cache through the server", () => {
   });
 
   it("--state-dir places the cache, and wins over XDG_STATE_HOME", async () => {
-    const argDir = mkdtempSync(join(tmpdir(), "sql-server-cache-arg-"));
-    try {
-      const alone = await run("ok", { xdg: null, argDir });
-      assert.equal(alone.result.isError, false, alone.result.content[0].text);
-      assert.equal(alone.err.includes("last-known-good-off"), false, alone.err);
-      assert.equal(readdirSync(join(argDir, "last-known-good")).length, 1);
+    const argDir = tempDir("arg");
+    const alone = await run("ok", { xdg: null, argDir });
+    assert.equal(alone.result.isError, false, alone.result.content[0].text);
+    assert.equal(alone.err.includes("last-known-good-off"), false, alone.err);
+    assert.equal(readdirSync(join(argDir, "last-known-good")).length, 1);
 
-      const envDir = mkdtempSync(join(tmpdir(), "sql-server-cache-env-"));
-      try {
-        const soft = await run("soft", { xdg: envDir, argDir });
-        assert.deepEqual(
-          soft.signedIn,
-          [SENTINEL],
-          "the soft exit was served from the --state-dir cache",
-        );
-        assert.deepEqual(readdirSync(envDir), [], "nothing was written under XDG_STATE_HOME");
-      } finally {
-        rmSync(envDir, { recursive: true, force: true });
-      }
-    } finally {
-      rmSync(argDir, { recursive: true, force: true });
-    }
+    const envDir = tempDir("env");
+    const soft = await run("soft", { xdg: envDir, argDir });
+    assert.deepEqual(
+      soft.signedIn,
+      [SENTINEL],
+      "the soft exit was served from the --state-dir cache",
+    );
+    assert.deepEqual(readdirSync(envDir), [], "nothing was written under XDG_STATE_HOME");
   });
 
   it("a cache entry written for one server is not served once the config points the reference at another", async () => {
-    const argDir = mkdtempSync(join(tmpdir(), "sql-server-cache-repoint-"));
-    try {
-      assert.equal((await run("ok", { xdg: null, argDir })).result.isError, false);
-      const repointed = await run("soft", { xdg: null, argDir, server: "beta.example.test" });
-      assert.match(repointed.result.content[0].text, /secret-command-soft-exit/);
-      assert.deepEqual(repointed.signedIn, [], "the alpha value never reached beta");
-      const sameServer = await run("soft", { xdg: null, argDir, server: "ALPHA.example.test" });
-      assert.deepEqual(sameServer.signedIn, [SENTINEL], "the server name is compared case-blind");
-    } finally {
-      rmSync(argDir, { recursive: true, force: true });
-    }
+    const argDir = tempDir("repoint");
+    assert.equal((await run("ok", { xdg: null, argDir })).result.isError, false);
+    const repointed = await run("soft", { xdg: null, argDir, server: "beta.example.test" });
+    assert.match(repointed.result.content[0].text, /secret-command-soft-exit/);
+    assert.deepEqual(repointed.signedIn, [], "the alpha value never reached beta");
+    const sameServer = await run("soft", { xdg: null, argDir, server: "ALPHA.example.test" });
+    assert.deepEqual(sameServer.signedIn, [SENTINEL], "the server name is compared case-blind");
   });
 
   it("a cache entry written under one value of a listed variable is not served once that value changes", async () => {
-    const argDir = mkdtempSync(join(tmpdir(), "sql-server-cache-listed-"));
-    try {
-      assert.equal((await run("ok", { xdg: null, argDir })).result.isError, false);
-      const changed = await run("soft", { xdg: null, argDir, secret: `${SENTINEL}-rotated` });
-      assert.match(changed.result.content[0].text, /secret-command-soft-exit/);
-      assert.deepEqual(
-        changed.signedIn,
-        [],
-        "the entry written under the old value was not served",
-      );
-      const unchanged = await run("soft", { xdg: null, argDir });
-      assert.deepEqual(unchanged.signedIn, [SENTINEL], "the same value finds the entry");
-    } finally {
-      rmSync(argDir, { recursive: true, force: true });
-    }
+    const argDir = tempDir("listed");
+    assert.equal((await run("ok", { xdg: null, argDir })).result.isError, false);
+    const changed = await run("soft", { xdg: null, argDir, secret: `${SENTINEL}-rotated` });
+    assert.match(changed.result.content[0].text, /secret-command-soft-exit/);
+    assert.deepEqual(changed.signedIn, [], "the entry written under the old value was not served");
+    const unchanged = await run("soft", { xdg: null, argDir });
+    assert.deepEqual(unchanged.signedIn, [SENTINEL], "the same value finds the entry");
   });
 
   it("a cached value the server refuses is removed, so a later soft failure serves nothing", async () => {
-    const argDir = mkdtempSync(join(tmpdir(), "sql-server-cache-refused-"));
-    try {
-      assert.equal((await run("ok", { xdg: null, argDir })).result.isError, false);
-      const refused = await run("soft", { xdg: null, argDir, refuse: true });
-      assert.equal(refused.result.structuredContent.code, "auth-failed");
-      assert.deepEqual(
-        refused.signedIn,
-        [SENTINEL],
-        "one sign-in with the cached value, then the re-fetch failed softly",
-      );
-      const later = await run("soft", { xdg: null, argDir });
-      assert.match(later.result.content[0].text, /secret-command-soft-exit/);
-      assert.deepEqual(later.signedIn, []);
-    } finally {
-      rmSync(argDir, { recursive: true, force: true });
-    }
+    const argDir = tempDir("refused");
+    assert.equal((await run("ok", { xdg: null, argDir })).result.isError, false);
+    const refused = await run("soft", { xdg: null, argDir, refuse: true });
+    assert.equal(refused.result.structuredContent.code, "auth-failed");
+    assert.deepEqual(
+      refused.signedIn,
+      [SENTINEL],
+      "one sign-in with the cached value, then the re-fetch failed softly",
+    );
+    const later = await run("soft", { xdg: null, argDir });
+    assert.match(later.result.content[0].text, /secret-command-soft-exit/);
+    assert.deepEqual(later.signedIn, []);
   });
 
   it("S72 tools/list is the same with and without --state-dir", async () => {
