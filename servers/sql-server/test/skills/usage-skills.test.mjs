@@ -1,8 +1,3 @@
-// test-scope: plugins/sql-server/skills/choose-environment/SKILL.md
-// test-scope: plugins/sql-server/skills/query-safely/SKILL.md
-// test-scope: plugins/sql-server/skills/write-rows/SKILL.md
-// test-scope: plugins/sql-server/skills/run-scripts/SKILL.md
-// test-scope: plugins/sql-server/test/fixtures/tools-list.json
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

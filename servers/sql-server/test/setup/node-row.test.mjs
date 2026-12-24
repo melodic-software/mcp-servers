@@ -1,4 +1,3 @@
-// test-scope: plugins/sql-server/package.json
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';

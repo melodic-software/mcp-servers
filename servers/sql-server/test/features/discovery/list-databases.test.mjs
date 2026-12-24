@@ -1,4 +1,3 @@
-// test-scope: plugins/sql-server/.claude-plugin/plugin.json
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { discoveryOperations } from '#src/features/discovery/tools.mjs';

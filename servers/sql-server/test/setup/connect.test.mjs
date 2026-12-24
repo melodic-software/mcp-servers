@@ -1,4 +1,3 @@
-// test-scope: plugins/sql-server/src/** plugins/sql-server/skills/**
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createFakeDriver } from '../../src/adapters/driver/fake.mjs';

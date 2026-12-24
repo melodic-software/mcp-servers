@@ -1,4 +1,3 @@
-// test-scope: plugins/sql-server/src/** plugins/sql-server/skills/*/scripts/*.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
