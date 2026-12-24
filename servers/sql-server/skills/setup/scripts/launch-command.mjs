@@ -4,34 +4,13 @@ import { createSqlServerDescriptor, DEFAULT_ENTRY_PATH } from "#src/descriptor.m
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const BASH_BARE = /^[A-Za-z0-9_@%+=:,./-]+$/;
-// PowerShell reads a bare comma as the array operator and a leading @ as splatting, so both are quoted there:
-// https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing
+// PowerShell comma and leading @: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_parsing
 const POWERSHELL_BARE = /^[A-Za-z0-9_%+=:./-][A-Za-z0-9_@%+=:./-]*$/;
 const WINDOWS_PATH = /^[A-Za-z]:\\/;
-// PowerShell also reads U+2018 through U+201B as single quotes, so each is doubled like ' is:
-// https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules
+// PowerShell curly quotes: https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules
 const POWERSHELL_APOSTROPHES = /['‘’‚‛]/g;
 const UNSAFE_CHARACTER = /[\p{Cc}‘-‛]/u;
 
-/**
- * Validates registration inputs and builds the canonical `@melodic-software/harness-registrar`
- * `ServerDescriptor` via `createSqlServerDescriptor`.
- *
- * @param {{
- *   name?: string,
- *   envNames?: readonly string[],
- *   nodePath?: string,
- *   entryPath?: string,
- *   configPath: string,
- *   stateDir?: string,
- *   projectDir?: string,
- *   environments?: readonly string[],
- *   write?: boolean,
- *   localWriteOnly?: boolean,
- *   approvalOptOut?: boolean,
- * }} input
- * @returns {{ ok: true, descriptor: import('@melodic-software/harness-registrar').ServerDescriptor } | { ok: false, reason: string }}
- */
 export function registrationDescriptor({
   name = "sql-server",
   envNames = [],
@@ -127,15 +106,7 @@ const powershellQuote = quote(POWERSHELL_BARE, (text) =>
   text.replace(POWERSHELL_APOSTROPHES, "$&$&"),
 );
 
-/**
- * Formats a command + argv for bash and PowerShell pasting. On win32 a drive path prints with
- * forward slashes, which Git Bash leaves unconverted: https://www.msys2.org/docs/filesystem-paths/
- *
- * @param {string} command
- * @param {readonly string[]} args
- * @param {{ platform?: string }} [options]
- * @returns {Array<{ shell: 'bash' | 'powershell', text: string, note?: string }>}
- */
+// Git Bash paths: https://www.msys2.org/docs/filesystem-paths/
 export function printedCommands(command, args, { platform = process.platform } = {}) {
   const tokens = [command, ...args];
   const shown =
@@ -150,13 +121,6 @@ export function printedCommands(command, args, { platform = process.platform } =
   return [bash, { shell: "powershell", text: tokens.map(powershellQuote).join(" ") }];
 }
 
-/**
- * Renders a `@melodic-software/harness-registrar` `RegistrationPlan` into human-readable lines.
- *
- * @param {import('@melodic-software/harness-registrar').RegistrationPlan} plan
- * @param {{ platform?: string }} [options]
- * @returns {string}
- */
 export function formatRegistrationPlan(plan, { platform = process.platform } = {}) {
   const lines = [`# Plan (${plan.harness}: ${plan.serverName})`];
   if (plan.blockedReason !== undefined) {

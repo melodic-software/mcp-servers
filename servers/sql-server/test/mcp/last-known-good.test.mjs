@@ -48,11 +48,6 @@ function configFile(password, server) {
 
 const REFUSED = { kind: "login", number: 18456, message: "Login failed for user 'reader'." };
 
-/**
- * One server process lifetime: one query on alpha, with the helper in the given mode.
- * `xdg: null` omits XDG_STATE_HOME/HOME/LOCALAPPDATA so no default state dir resolves;
- * `argDir` passes an explicit `--state-dir` launch argument.
- */
 async function run(
   mode,
   {

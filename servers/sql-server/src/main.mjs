@@ -67,23 +67,12 @@ const secretCacheDir = (stateDir, env, platform) => {
   return dir === undefined ? undefined : join(dir, "last-known-good");
 };
 
-/**
- * The directory helpers run in: a new 0700 directory under the system temporary directory (never
- * the shared root itself, where other users can place files). Before each spawn, get re-checks it
- * (a directory, not a link, and on POSIX owned by this uid with mode 0700); when it is gone or
- * fails a check, a fresh one replaces it, so a directory another user swapped in is never used.
- * clear removes the current one. On Windows the temporary directory is the user's own, so only
- * the type checks apply.
- *
- * @param {{ fs?: { lstat: typeof lstat, mkdtemp: typeof mkdtemp, rm: typeof rm }, platform?: string, uid?: number, root?: string }} [options]
- */
 export function createHelperDirectory({
   fs = { lstat, mkdtemp, rm },
   platform = process.platform,
   uid = process.getuid?.(),
   root = tmpdir(),
 } = {}) {
-  /** @type {string | undefined} */
   let current;
   let queue = Promise.resolve();
   const isPrivate = async (dir) => {
@@ -108,7 +97,6 @@ export function createHelperDirectory({
     return dir;
   };
   return {
-    /** @returns {Promise<string>} */
     get() {
       const result = queue.then(check);
       queue = result.catch(() => {});
@@ -123,15 +111,6 @@ export function createHelperDirectory({
   };
 }
 
-/**
- * The process's one SecretProvider: env refs read the environment, and command refs go to one
- * command provider per distinct timeout, stdout cap, listed names and cache age, built on first
- * use, so a reference's value is fetched once per process however many executors use it.
- *
- * @param {{ env?: Record<string, string | undefined>, clock?: import('./kernel/ports/ports.mjs').Clock, cwd?: string,
- *   platform?: string, helperDirectory?: ReturnType<typeof createHelperDirectory>, stateDir?: string, onCacheOff?: () => void,
- *   acl?: object, log?: (fields: object) => void }} [options]
- */
 export function createSecretProviders({
   env = process.env,
   clock = systemClock,
@@ -149,7 +128,6 @@ export function createSecretProviders({
   const cacheDir = secretCacheDir(stateDir, env, platform);
   let acl;
   let toldCacheOff = false;
-  /** One ACL helper whose directory protection runs once per path, however many caches share it. */
   const sharedAcl = () => {
     if (acl !== undefined) return acl;
     const base = windowsAcl ?? createWindowsAcl({ env, timeoutMs: SECRET_CACHE_ACL_TIMEOUT_MS });
@@ -207,7 +185,6 @@ export function createSecretProviders({
   };
   const providerFor = (ref) => (Array.isArray(ref?.command) ? commandFor(ref) : byEnv);
   return conforming("secret", {
-    /** A command ref's last-known-good key also carries its listed env names and a hash of their values. */
     resolve(ref, options) {
       if (!Array.isArray(ref?.command) || options?.cacheKey === undefined) {
         return providerFor(ref).resolve(ref, options);
@@ -219,11 +196,9 @@ export function createSecretProviders({
       return providerFor(ref).resolve(ref, { ...options, cacheKey });
     },
     describe: (ref) => providerFor(ref).describe(ref),
-    /** Drops the remembered value at key, so the next resolve fetches it again. */
     invalidate(key) {
       for (const provider of commands.values()) provider.invalidate(key);
     },
-    /** Ends every helper still running, then removes the helpers' working directory. */
     async close() {
       await Promise.all([...commands.values()].map((provider) => provider.close()));
       await helperDirectory.clear();
@@ -231,18 +206,12 @@ export function createSecretProviders({
   });
 }
 
-/**
- * One identity provider per auth type for the process.
- *
- * @param {{ secrets: ReturnType<typeof createSecretProviders>, createCredential?: (clientId?: string, tenantId?: string) => object | Promise<object>, register?: (value: string) => void, warn?: (line: string) => void }} options
- */
 export const createIdentityProviders = ({ secrets, createCredential, register, warn }) =>
   Object.freeze({
     "sql-login": conforming("identity", createSqlLoginIdentity({ secrets, register, warn })),
     "entra-default": conforming("identity", createEntraDefaultIdentity({ createCredential })),
   });
 
-/** The process's one redactor: every password any main() resolves, for every sink, fatal lines included. */
 const REDACTOR = createRedactor();
 
 const TOOL_ENTRIES = Object.freeze([
@@ -255,15 +224,6 @@ const TOOL_ENTRIES = Object.freeze([
 ]);
 const TOOL_REGISTRY = createToolRegistry(TOOL_ENTRIES);
 
-/**
- * The registration's tool registry: without the approval flag on write tools only for a valid
- * --no-approval, judged once on the config in force at start; each reason it is not valid is one
- * stderr line.
- *
- * @param {{ environments: string[], write: boolean, approvalOptOut?: boolean }} launch
- * @param {object | undefined} config The config in force at start.
- * @param {(line: string) => void} [writeLine]
- */
 export function registryFor(launch, config, writeLine = () => {}) {
   if (!launch.approvalOptOut) return TOOL_REGISTRY;
   const problems = approvalOptOutProblems(config, launch.environments, { write: launch.write });
@@ -275,17 +235,10 @@ export function registryFor(launch, config, writeLine = () => {}) {
     : TOOL_REGISTRY;
 }
 
-/** @param {Omit<Parameters<typeof createMcpServer>[0], 'registry'>} options */
 export const createServer = (options) => createMcpServer({ registry: TOOL_REGISTRY, ...options });
 
-/** The one stderr line for a fault no handler caught: its class and frames, never text from outside server code. */
 export const fatalLine = (event, error) => REDACTOR.redact(formatEvent({ event, error }));
 
-/**
- * @param {import('./kernel/config/registration.mjs').BoundEnvironment} registration
- * @param {object} [options]
- * @returns {import('./kernel/policy/tool-registry.mjs').Executor}
- */
 export function createTediousExecutor(
   registration,
   {
@@ -394,9 +347,6 @@ function createSinkRegistry({ projectDir, clock, redact, protect, writeLine }) {
   return { auditFor, statsFor, closeStats };
 }
 
-/**
- * @param {object} [options]
- */
 export async function main({
   argv = process.argv.slice(2),
   createExecutor,
@@ -567,10 +517,6 @@ export async function main({
   return 0;
 }
 
-/**
- * One stderr line per pending audit record no outcome closes, from any process that wrote to the
- * directory (a live one's write in flight included): its environment, id and time, never a value.
- */
 async function reportUnresolved(audit, writeLine) {
   if (audit?.unresolved === undefined) return;
   try {

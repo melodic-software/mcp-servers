@@ -20,13 +20,11 @@ import {
 
 const withSchema = (request, schema) => (schema === undefined ? request : { ...request, schema });
 const MAX_SCHEMAS = 50;
-/** schema and schemas together, distinct, or undefined when neither is given. */
 const schemaList = ({ schema, schemas }) =>
   schema === undefined && schemas === undefined
     ? undefined
     : [...new Set([...(schemas ?? []), ...(schema === undefined ? [] : [schema])])];
 
-/** @type {import('../../kernel/policy/tool-registry.mjs').ToolEntry} */
 export const DESCRIBE_ENVIRONMENTS = {
   definition: {
     name: "describe_environments",
@@ -52,7 +50,6 @@ export const DESCRIBE_ENVIRONMENTS = {
   },
 };
 
-/** @type {import('../../kernel/policy/tool-registry.mjs').ToolEntry[]} */
 export const DISCOVERY_TOOLS = [
   {
     definition: {
@@ -154,38 +151,24 @@ const toObjects = ({ columns, rows }) =>
 const NO_ROWS = Object.freeze({ columns: [], rows: [], truncated: false });
 const padSets = (sets, count) => Array.from({ length: count }, (_, i) => sets[i] ?? NO_ROWS);
 const anyTruncated = (sets) => sets.some((set) => set.truncated);
-/** The server answered, and its answer holds no such object. */
 const notVisible = (message) => Object.assign(new Error(message), { outcome: "server-error" });
 const displayName = (schema, name) => (schema === undefined ? name : `${schema}.${name}`);
 
 const AZURE_SQL_DATABASE = 5;
-/**
- * Where an Azure SQL Database server lists its databases: a user database's sys.databases shows
- * only itself and master. A fixed name, never caller input, so the allow-list never needs to admit it.
- */
 const SERVER_CATALOG = "master";
 const ROW_CAP_REASON = "sys.databases holds more rows than limits.rowCap, so the list stops there";
 const LACKS_VIEW_REASON =
   "the read login holds none of ALTER ANY DATABASE, VIEW ANY DATABASE or CREATE DATABASE in master, so sys.databases shows only databases it owns or is connected to";
 
-/**
- * Who may see a database's row in sys.databases:
- * https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#permissions
- */
+// Database visibility: https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#permissions
 const judged = ({ names, truncated }, seesEvery, lacking) => {
   if (truncated) return { names, complete: false, reason: ROW_CAP_REASON };
   return seesEvery === 1 ? { names, complete: true } : { names, complete: false, reason: lacking };
 };
 
-/** The server refused the login to the database: a sign-in failure while connecting, as against any other failure. */
 const refusedSignIn = (error) => error?.phase === "connect" && error?.cause?.kind === "login";
 
-/** @param {import('../../kernel/session/session.mjs').Session} session */
 export const discoveryOperations = (session) => ({
-  /**
-   * Every database name sys.databases shows the read login, unfiltered: the caller applies the
-   * allow-list. complete is false, with a reason, when the server may hold names it did not show.
-   */
   async listDatabases({ database }, { signal, startedAt } = {}) {
     const [scope, local] = padSets(
       await session.run(database, [{ sql: DATABASE_SCOPE }, { sql: LIST_DATABASES }], {
@@ -216,8 +199,7 @@ export const discoveryOperations = (session) => ({
           "the read login cannot sign in to master, so only what the default database shows is listed",
       };
     }
-    // master lists every database, which public's VIEW ANY DATABASE shows to all: only the row cap cuts it.
-    // https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#remarks
+    // master lists every database: https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#remarks
     const [server] = padSets(sets, 1);
     const names = toObjects(server).map((row) => row.name);
     return server.truncated

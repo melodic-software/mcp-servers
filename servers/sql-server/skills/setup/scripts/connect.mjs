@@ -18,7 +18,6 @@ import { createRedactor } from "#src/kernel/policy/redactor.mjs";
 import { createPoolRegistry } from "#src/kernel/session/pool-registry.mjs";
 import { createSession } from "#src/kernel/session/session.mjs";
 
-/** A read principal holding any of these, at database, schema or object level, directly or through a role, can change data (S105). */
 const CHANGING =
   /^(INSERT|UPDATE|DELETE|EXECUTE|CONTROL|IMPERSONATE|TAKE OWNERSHIP|ALTER|CREATE)\b/;
 const SYSTEM_DATABASES = new Set(["master", "model", "msdb", "tempdb"]);
@@ -35,10 +34,6 @@ const GRANTS = [
 ].join("\n");
 const dmvGrant = (major) => (major >= 16 ? "VIEW SERVER PERFORMANCE STATE" : "VIEW SERVER STATE");
 
-/**
- * The secret provider connect mode resolves through: env references read the environment; command
- * references run their helper with no last-known-good cache, so check writes nothing (B13).
- */
 function connectSecrets(env, helperDir) {
   const byEnv = createEnvSecretProvider(env);
   const commands = new Map();
@@ -69,14 +64,6 @@ function connectSecrets(env, helperDir) {
 
 const rowsOf = (result) => result?.rows ?? [];
 
-/**
- * Connect mode (S105, S106): per environment and principal, read statements only through the
- * server's own Session (its guard batch, no transaction, the environment's connect timeout), going
- * on past each failure. Every detail passes through a redactor that knows each resolved password.
- *
- * @param {{ config: object, environments: string[], env?: Record<string, string | undefined>, driver?: object, clock?: object }} input
- * @returns {Promise<Array<{ status: string, item: string, detail: string }>>}
- */
 export async function connectRows({
   config,
   environments,

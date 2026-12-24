@@ -1,14 +1,5 @@
 const TEMPDB = 2;
 
-/**
- * @typedef {{ databaseId: number | string, records: number | string, bytes: number | string }} ReadingRow
- * @typedef {{ columns: string[], rowCount: number }} ResultSetShape
- * @typedef {{ completed: boolean, records: Record<string, number>, bytes: Record<string, number>,
- *   resultSets: ResultSetShape[] }} BatchSignature
- * @typedef {{ batches: BatchSignature[] }} Signature
- */
-
-/** @param {unknown} value @param {string} name @returns {number} */
 function count(value, name) {
   let number;
   if (typeof value === "number") {
@@ -24,7 +15,6 @@ function count(value, name) {
   return number;
 }
 
-/** @param {unknown} reading @returns {Map<number, { records: number, bytes: number }>} */
 function readReading(reading) {
   if (!Array.isArray(reading)) throw new TypeError("a counter reading must be an array of rows");
   const rows = new Map();
@@ -41,7 +31,6 @@ function readReading(reading) {
   return rows;
 }
 
-/** @param {unknown} resultSets @returns {ResultSetShape[]} */
 function readShapes(resultSets) {
   if (!Array.isArray(resultSets)) throw new TypeError("resultSets must be an array");
   return resultSets.map((set) => {
@@ -53,13 +42,6 @@ function readShapes(resultSets) {
   });
 }
 
-/**
- * Effect signature of a script run: per batch, the log records each database gained (tempdb and
- * databases that gained none left out), the log bytes alongside them, whether the batch finished
- * without error, and the shape of each result set.
- * @param {{ baseline: ReadingRow[], batches: { after: ReadingRow[], completed: boolean, resultSets: ResultSetShape[] }[] }} run
- * @returns {Signature}
- */
 export function buildSignature({ baseline, batches } = {}) {
   if (baseline === undefined)
     throw new TypeError("buildSignature needs the baseline reading taken right after BEGIN TRAN");
@@ -70,9 +52,7 @@ export function buildSignature({ baseline, batches } = {}) {
       if (typeof batch?.completed !== "boolean")
         throw new TypeError("each batch needs completed as a boolean");
       const after = readReading(batch.after);
-      /** @type {Record<string, number>} */
       const records = {};
-      /** @type {Record<string, number>} */
       const bytes = {};
       const ids = [...new Set([...previous.keys(), ...after.keys()])].sort((a, b) => a - b);
       for (const id of ids) {
@@ -96,7 +76,6 @@ export function buildSignature({ baseline, batches } = {}) {
   };
 }
 
-/** @param {ResultSetShape[]} a @param {ResultSetShape[]} b */
 const sameShapes = (a, b) =>
   a.length === b.length &&
   a.every(
@@ -127,12 +106,6 @@ function compareBatchRecords(batch, a, b, differences, advisory) {
   }
 }
 
-/**
- * Exact comparison of a dry run's signature with a commit's. Log bytes never decide a match;
- * a bytes difference is listed in advisory only.
- * @param {Signature} dry
- * @param {Signature} commit
- */
 export function compareSignatures(dry, commit) {
   const differences = [];
   const advisory = [];

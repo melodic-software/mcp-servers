@@ -32,7 +32,6 @@ export function compileSchema(root) {
   };
 }
 
-/** Each property name to the blocks that declare it, as dotted paths with <name> for a map key. */
 function indexPlaces(root, schema, at, refs, places) {
   if (typeof schema !== "object" || schema === null) return;
   if (schema.$ref && !refs.has(schema.$ref)) {
@@ -66,7 +65,6 @@ function distance(a, b) {
   return previous[b.length];
 }
 
-/** The candidate closest to text, when it is close enough to be a likely slip. */
 function closest(text, candidates) {
   let best;
   let bestDistance = Number.POSITIVE_INFINITY;

@@ -27,7 +27,6 @@ const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R
 const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
 const local = { server: "localhost", local: true, expect: { serverName: "A" } };
 
-/** writer: write and scripts blocks of its own; plain: a write block only; reader: neither tier. */
 const base = (defaults) => ({
   schemaVersion: 1,
   ...(defaults === undefined ? {} : { defaults }),
@@ -383,10 +382,8 @@ describe("planReload with the tier defaults", () => {
     );
   });
 
-  /** plain gets a scripts block too, so a scripts default reaches both writer and plain. */
   const both = (defaults) =>
     edited((c) => (c.environments.plain.scripts = { mode: "approve" }), base(defaults));
-  /** Sets `value` at `path` under plain's own blocks. */
   const plainOwn = (path, value, from) =>
     edited((c) => {
       const keys = path.split("/");

@@ -17,7 +17,6 @@ const schema = JSON.parse(
   readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
 );
 const parse = createConfigParser(schema);
-/** The first problem the parser finds in a config, or undefined. */
 const validate = (config) => {
   try {
     parse(structuredClone(config));
@@ -466,7 +465,6 @@ const valueAt = (config, pointer) =>
       config,
     );
 const writesOpen = (entry) => entry.write !== undefined && entry.write.mode !== "off";
-/** The database a call that names none gets: defaultDatabase, else the first item when it is a name. */
 const resolvedDefault = (entry) =>
   entry.defaultDatabase ?? (isPattern(entry.databases[0]) ? undefined : entry.databases[0]);
 const trusts = (config, name) =>
@@ -474,16 +472,6 @@ const trusts = (config, name) =>
     mergeDefaults(config.defaults, config.environments[name]).connection.trustServerCertificate,
   );
 
-/**
- * Each way `applied` could give an environment more than `bound` gives it, judged on values each
- * call gets and never by the classifier: an environment it lacks, a higher effective limit, a
- * database not listed, open writes, a higher maxRows, a lost expect, looser TLS, a local flag,
- * unchecked reads or optional encryption `bound` lacks; and, where any change widens and so only
- * `bound`'s value is safe (`exact`), another endpoint, principal, write principal, read mode after
- * the defaults merge, encryption between strict and mandatory, CA file, certificate name, connect
- * timeout or retry setting. Where a call naming no database runs is
- * judged on the bindings (targetsMoved).
- */
 function widerThan(applied, bound, { exact = true } = {}) {
   const found = [];
   for (const name of Object.keys(applied.environments)) {
@@ -545,11 +533,6 @@ function widerThan(applied, bound, { exact = true } = {}) {
   return found;
 }
 
-/**
- * Each environment where a call naming no database would run somewhere new or somewhere the list
- * no longer allows, or a write naming none would run where `previous` refused it, judged on the bindings a reload to `applied` makes
- * from the bindings `previous` starts with.
- */
 function targetsMoved(previous, applied, bind = bindReload) {
   const before = new Map(
     Object.keys(previous.environments).map((name) => [name, bindRegistration(previous, name)]),
@@ -570,7 +553,6 @@ function targetsMoved(previous, applied, bind = bindReload) {
 }
 
 const own = (name, path) => `/environments/${name}/${path}`;
-/** The pointers that set `path` (a block and a key) for environment `name` in `config`: its own, and the defaults' when it sets none. */
 const setters = (config, name, path) => {
   const [block, key] = path.split("/");
   if (config.environments[name]?.[block]?.[key] !== undefined) return [own(name, path)];
@@ -581,13 +563,6 @@ const setters = (config, name, path) => {
   ];
 };
 
-/**
- * The exact pointers whose held value can leave an environment wider than the new file on each
- * measure widerThan reports: a held key keeps its value in force, and so does what derives from
- * it (a wallClockMs from requestTimeoutMs and connectTimeoutMs). Databases and every other limit
- * have none: outside a closed environment and a whole hold for a failed check, they are never
- * wider than the file.
- */
 const FEEDERS = {
   environment: (_config, name) => [`/environments/${name}`],
   wallClockMs: (config, name) =>
@@ -611,7 +586,6 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const atSegments = (config, keys) =>
   keys.reduce((node, key) => (isObject(node) ? node[key] : undefined), config);
 
-/** A copy of `config` holding `from`'s value at `pointer`: a missing container is made, and one the change empties goes when `from` lacks it. */
 function withValue(config, from, pointer) {
   const copy = structuredClone(config);
   const keys = segmentsOf(pointer);
@@ -637,11 +611,6 @@ function withValue(config, from, pointer) {
 
 const HELD_FOR_A_FAILED_CHECK = /^the narrowing keys applied alone do not make a valid config: /;
 
-/**
- * Each way the plan's closures break the rule: a closure only where the removal would leave nothing
- * to serve (a list that keeps no name in force, or a file that keeps no environment in force), at
- * its value in force, for the environment `closed` names; and `closed` names no other.
- */
 function closureFaults(previous, candidate, plan) {
   const found = [];
   const closing = plan.applied.filter(({ rule }) => rule === "environment-closed");
@@ -664,11 +633,6 @@ function closureFaults(previous, candidate, plan) {
   return found;
 }
 
-/**
- * The value an applied pointer must hold: the file's, except where the pointer also waits, where
- * it holds only the narrowing part (a list keeps the items the config in force lists, and a
- * defaultDatabase the list built does not allow is dropped).
- */
 function appliedValue(previous, candidate, config, pointer, waits) {
   const value = valueAt(candidate, pointer);
   if (!waits) return value;
@@ -678,18 +642,6 @@ function appliedValue(previous, candidate, config, pointer, waits) {
   return value !== undefined && compileAllowList(list)(value) ? value : undefined;
 }
 
-/**
- * Every way a plan breaks the reload rule (S75), judged on the values each
- * call gets: the config in force is valid and never wider than the config in force before, nor
- * does any call naming no database run somewhere new; each held key keeps its value in force and
- * each applied key takes the file's, or its narrowing part where the key also waits; no held
- * narrowing key applies alone on top of the config built without widening against the config in
- * force; a whole hold for a failed check holds only when the config the narrowing keys build fails
- * one; each closure is one closureFaults allows; and the config is never wider than the new file
- * except in a closed environment, which serves nothing, or on a measure a held key feeds, a held
- * narrowing key counting only because it cannot apply alone (a removed defaults wallClockMs held
- * for one environment still feeds another).
- */
 function violations(previous, candidate, plan) {
   if (plan.widening.length === 0 && plan.held.length === 0)
     return isDeepStrictEqual(plan.config, candidate)
@@ -895,7 +847,6 @@ describe("the generated-pairs oracle", () => {
 });
 
 const several = (list) => list.length > 1 || isPattern(list[0]);
-/** Whether the plan applies a removal whose config alone would move a default or let a write omit its database, which the bindings must refuse. */
 const movesTargets = (previous, plan) =>
   plan.applied.some(({ rule }) => rule === "database-removed") &&
   Object.keys(plan.config.environments)

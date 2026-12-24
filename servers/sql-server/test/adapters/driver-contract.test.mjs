@@ -35,7 +35,6 @@ const TARGET = {
   connectTimeoutMs: 15_000,
 };
 
-/** A tedious-shaped module recording every connection config it is given. */
 async function recordingModule(options) {
   const module = await createFakeDriver(options).load();
   const configs = [];

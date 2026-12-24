@@ -180,7 +180,6 @@ export async function openPluginTransactions(admin, tedious) {
 const PLUGIN_SESSIONS = `SELECT session_id, CONVERT(nvarchar(33), login_time, 126) FROM sys.dm_exec_sessions
 WHERE program_name = N'${APP_NAME.replaceAll("'", "''")}';`;
 
-/** The plugin's sessions as session and login-time pairs, and the server's cumulative login count. */
 export async function connectionState(admin, tedious) {
   const sessions = (await batch(admin, tedious, PLUGIN_SESSIONS)).rows.map(
     ([id, loginTime]) => `${id}@${loginTime}`,
@@ -244,7 +243,6 @@ export async function itemRows(admin, tedious) {
 export const rowObjects = ({ columns, rows }) =>
   rows.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]])));
 
-/** Every line of every audit file the sink keeps under dir, parsed, in file then line order, and how many did not parse. */
 export function auditLines(dir) {
   const home = join(dir, AUDIT_HOME);
   const files = readdirSync(home)
@@ -340,7 +338,6 @@ export function startServer(registration, env) {
     clearTimeout(timer);
   }
 
-  /** Sends a request whose answer nothing waits for, and returns its id. */
   function start(method, params = {}) {
     const id = nextId;
     nextId += 1;

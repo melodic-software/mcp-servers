@@ -68,12 +68,6 @@ function passwordFlagAt(argv, i, short) {
   return nextPasswordArg(argv, i, short, named !== null);
 }
 
-/**
- * Each argv index past the program holding a password-flag value: the flag's own element (after
- * `=` or `:`, or attached to a client's short flag), or the next element when one follows that
- * does not start with `-` (nor, after a `/` flag, with `/`), except after a prompting client's
- * bare `-p` or `--password`. A value shaped env:NAME or file:PATH names a location and passes.
- */
 const passwordFlagsIn = (argv) => {
   const short = SHORT_PASSWORD_FLAGS.get(programOf(argv[0]));
   const indices = [];
@@ -138,7 +132,6 @@ function refuseLiterals(node, path) {
   refuseLiteralObject(node, path);
 }
 
-/** @param {object} schema The parsed config.v1.schema.json. */
 export function createConfigParser(schema) {
   const validateV1 = compileSchema(schema);
   return (config) => {
@@ -164,13 +157,6 @@ export function createConfigParser(schema) {
   };
 }
 
-/**
- * Config file text to a value: a leading UTF-8 byte order mark is dropped, and CRLF
- * line ends parse as LF ones do. A parse failure never quotes the text.
- *
- * @param {string} text
- * @param {string} source How the error names the file.
- */
 export function parseConfigText(text, source) {
   try {
     return JSON.parse(text.startsWith("\uFEFF") ? text.slice(1) : text);

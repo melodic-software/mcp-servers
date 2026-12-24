@@ -156,7 +156,6 @@ describe("normalizeOverlapItems", () => {
   });
 
   it("detects collisions between framed and unframed notes in board coordinates", () => {
-    // frame-1 top-left is (-400, -300); local (100, 100) => board (-300, -200)
     const normalized = normalizeOverlapItems(
       [
         {

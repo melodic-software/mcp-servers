@@ -16,10 +16,6 @@ const ARG_SENTINEL = "sentinel-7c-argv-55e0";
 const LABEL = "environments.alpha.auth.password";
 const FAKE_PID = 424242;
 
-/**
- * A spawner whose children do what `behave` tells them. Every child has a positive fake PID, and
- * every signal path is a recorder, so nothing reaches a real process.
- */
 function harness({
   platform = "linux",
   behave = (child) => child.succeed("v\n"),
@@ -87,7 +83,6 @@ const refFor = (platform) => ({ command: [HELPER[platform], "--entry", ARG_SENTI
 const resolveWith = (h, platform = "linux", key = "alpha/read", options = {}) =>
   h.provider.resolve(refFor(platform), { key, label: LABEL, ...options });
 
-/** Every place a caller or a log line could read an error from. */
 function surfaces(error) {
   const own = Object.getOwnPropertyNames(error).map((name) => String(error[name]));
   return [error.message, String(error), JSON.stringify(error), JSON.stringify(own), ...own];
@@ -485,7 +480,6 @@ describe("the command secret provider: single flight", () => {
 });
 
 describe("the command secret provider: a tree it cannot reach", () => {
-  /** Times out a hung child and returns the error and the child. */
   async function timeOut(h, platform = "linux") {
     const hung = resolveWith(h, platform);
     h.clock.advance(1000);

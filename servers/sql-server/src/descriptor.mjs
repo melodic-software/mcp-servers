@@ -6,15 +6,8 @@ import { builtinDescriptors } from "@melodic-software/harness-registrar";
 export const DEFAULT_SERVER_NAME = "sql-server";
 export const DEFAULT_ENTRY_PATH = fileURLToPath(new URL("./main.mjs", import.meta.url));
 
-/**
- * Builds a `${VAR}` placeholder map for forwarded environment variable names.
- *
- * @param {readonly string[] | undefined} envNames
- * @returns {Record<string, string> | undefined}
- */
 export function forwardedEnvMap(envNames) {
   if (!Array.isArray(envNames) || envNames.length === 0) return undefined;
-  /** @type {Record<string, string>} */
   const record = {};
   for (const name of envNames) {
     record[name] = `\${${name}}`;
@@ -47,33 +40,6 @@ function validateDescriptorOptions({
   }
 }
 
-/**
- * Builds the canonical `@melodic-software/harness-registrar` descriptor for
- * `@melodic-software/sql-server-mcp`.
- *
- * Enforces ADR 0002:
- * - Read-only registrations (`writeEnabled: false`) set `requiresInteractiveApproval: false`.
- * - All-local write registrations (`writeEnabled: true, localWriteOnly: true`) set
- *   `requiresInteractiveApproval: false`.
- * - Remote write registrations (`writeEnabled: true, localWriteOnly: false`) set
- *   `requiresInteractiveApproval: true`, failing closed on unverified harnesses unless
- *   `--unsafe-allow-unverified-write` is explicitly supplied.
- *
- * @param {{
- *   name?: string,
- *   command?: string,
- *   entryPath?: string,
- *   configPath: string,
- *   environments: readonly string[],
- *   stateDir?: string,
- *   projectDir?: string,
- *   writeEnabled?: boolean,
- *   localWriteOnly?: boolean,
- *   approvalOptOut?: boolean,
- *   envNames?: readonly string[],
- *   env?: Readonly<Record<string, string>>,
- * }} options
- */
 export function createSqlServerDescriptor(options) {
   const {
     name = DEFAULT_SERVER_NAME,

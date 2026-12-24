@@ -37,8 +37,7 @@ export const ATTEMPTS = [
   setting("WAITFOR", "WAITFOR DELAY '00:00:01'"),
 ];
 
-// sys.dm_exec_sessions has no XACT_ABORT or IMPLICIT_TRANSACTIONS column, so OPTIONS_PROBE reads those two through @@OPTIONS:
-// https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-sessions-transact-sql
+// No XACT_ABORT or IMPLICIT_TRANSACTIONS column: https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-sessions-transact-sql
 export const SESSION_PROBE = `SELECT s.transaction_isolation_level AS isolation, s.lock_timeout AS lockTimeout,
   s.open_transaction_count AS openTransactions, DB_NAME() AS db, s.program_name AS app
 FROM sys.dm_exec_sessions AS s WHERE s.session_id = @@SPID`;

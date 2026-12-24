@@ -1,8 +1,3 @@
-/**
- * The fields a StatsSink line may carry, never SQL text. A `name` is an identifier or a string the
- * config's environment-name pattern admits, of at most 64 characters; a number must be finite. The
- * sink stamps `time` and `pid`.
- */
 export const STATS_FIELDS = Object.freeze({
   client: "name",
   tool: "name",
@@ -24,7 +19,6 @@ function allowed(type, value) {
   return typeof value === type && (type !== "number" || Number.isFinite(value));
 }
 
-/** Keeps the allow-listed fields of the allowed form and drops everything else; never throws. */
 export function statsRecord(fields) {
   const record = {};
   if (typeof fields === "object" && fields !== null && !Array.isArray(fields)) {

@@ -26,15 +26,12 @@ const NEWLINE = 0x0a;
 const OWNER_ONLY = 0o600;
 const OWNER_ONLY_DIRECTORY = 0o700;
 const MS_PER_DAY = 86_400_000;
-/** The sink's own subdirectory of the configured directory: the files live there, and only it is ever made owner-only. */
 export const AUDIT_HOME = "sql-server";
-/** Subdirectory under AUDIT_HOME holding one owner-only JSON before-image file per write. */
 export const BEFORE_IMAGES_DIR = "before-images";
 
 const isString = (value) => typeof value === "string";
 const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** The line's object, or undefined for a line that does not parse to one (a torn last line after a crash). */
 function parseLine(line) {
   try {
     const entry = JSON.parse(line);
@@ -68,24 +65,6 @@ function beforeImageDayEnd(name) {
   return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + 1);
 }
 
-/**
- * An AuditSink appending JSON lines to `audit-<UTC date>-<pid>-<start ms>-<8 hex>.jsonl` in the
- * `sql-server` subdirectory of `dir`: one file per sink and day, so a reused pid never shares a
- * file; one write per line; never rewritten.
- *
- * The subdirectory is made owner-only before any file is opened in it (mode 0700, a POSIX one owned
- * by another user or open to others is refused, and `protectDirectory`, the Windows ACL helper, runs
- * on it); each file is created with mode 0600, and `protectFile` runs on it before its first line is
- * written. `dir` itself is never changed.
- *
- * @param {{ dir: string, pid: number, now: () => number, refuseInside?: string[], fs?: object,
- *   protectDirectory?: (dir: string) => Promise<void>, protectFile?: (file: string) => Promise<void>,
- *   retentionDays?: number | (() => number | undefined), redact?: (text: string) => string }} options
- *   `now` is ms since the epoch; `refuseInside` lists roots the directory may not resolve inside,
- *   and each must resolve; `fs` is the subset of node:fs/promises this calls; `retentionDays` sets
- *   how many days before-image files stay before pruning; `redact` scrubs credential values in
- *   before-image rows before writing.
- */
 export function createJsonlAuditSink({
   dir,
   pid,
@@ -101,7 +80,6 @@ export function createJsonlAuditSink({
   const home = join(dir, AUDIT_HOME);
   const imagesDir = join(home, BEFORE_IMAGES_DIR);
   const protectedFiles = new Set();
-  /** @type {Map<string, Promise<void>>} */
   const protectedDirs = new Map();
   let lastPrunedDay;
   const realpath = (path) =>
@@ -154,7 +132,6 @@ export function createJsonlAuditSink({
     if (stats?.isSymbolicLink()) throw new AuditUnavailableError("symbolic link", dir);
   }
 
-  /** True when the file holds bytes and its last byte is not a newline: a torn fragment to close first. */
   async function endsTorn(handle) {
     const { size } = await handle.stat();
     if (size === 0) return false;
@@ -266,7 +243,6 @@ export function createJsonlAuditSink({
   }
 
   return {
-    /** Resolves `{ id }` once the pending line is written and fsynced. */
     async pending(record) {
       const { statementText, keepText, ...fields } = pendingRecord(record);
       const id = randomUUID();
@@ -299,7 +275,6 @@ export function createJsonlAuditSink({
       await append(time, { type: "text-dropped", time, pid, ...fields });
     },
 
-    /** Writes and fsyncs one owner-only redacted JSON before-image file linked to pendingId. */
     async beforeImage(record) {
       const fields = beforeImageRecord(record);
       await assertUsable();
@@ -332,10 +307,8 @@ export function createJsonlAuditSink({
       return { file: `${BEFORE_IMAGES_DIR}/${fileName}`, rowCount: rows.length };
     },
 
-    /** Removes before-image files whose UTC date is strictly older than retentionDays (at most once per UTC day when daily is true). */
     pruneBeforeImages: pruneExpired,
 
-    /** Pending lines in any process's file with no outcome line, and the count of lines that do not parse. */
     async unresolved() {
       const readFailed = (error) => {
         throw new AuditUnavailableError("read failed", dir, { cause: error });

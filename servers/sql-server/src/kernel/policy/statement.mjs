@@ -152,14 +152,6 @@ function scanNext(sql, i, strict, push) {
   return i + 1;
 }
 
-/**
- * @param {string} sql
- * @param {{ strict?: boolean }} [options] strict refuses what this lexer and T-SQL may read
- *   differently: a non-ASCII character outside a string literal, a delimited identifier or a
- *   comment; a line-end lookalike (vertical tab, form feed, U+0085, U+2028, U+2029), a control
- *   character or a bare CR outside a string literal; a delimited name outside printable ASCII;
- *   a brace (an ODBC escape), a lone colon (a label), and a bare $ or \.
- */
 export function tokenize(sql, { strict = false, offsets = false } = {}) {
   const tokens = [];
   const push = (kind, value, start, end) =>

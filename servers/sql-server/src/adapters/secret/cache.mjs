@@ -5,10 +5,8 @@ import path from "node:path";
 const RECORD_VERSION = 1;
 const RENAME_RACE = new Set(["EPERM", "EBUSY"]);
 
-/** @param {string} key */
 const fileNameOf = (key) => createHash("sha256").update(key, "utf8").digest("hex");
 
-/** @param {unknown} record */
 const isRecord = (record) =>
   typeof record === "object" &&
   record !== null &&
@@ -18,31 +16,15 @@ const isRecord = (record) =>
   record.value !== "" &&
   Number.isFinite(record.writtenAt);
 
-/**
- * @typedef {{ protectDirectory: (dir: string) => Promise<void>, protectFile: (file: string) => Promise<void>, verify: (target: string) => Promise<boolean> }} OwnerOnlyAcl
- * @typedef {{ hit: true, value: string } | { hit: false, reason: 'absent' | 'unreadable' | 'torn' | 'expired' | 'acl-refused' | 'mode-refused' | 'owner-refused' }} CacheRead
- */
-
-/**
- * The last-known-good secret cache: one versioned JSON file per key, named by the key's SHA-256,
- * in a directory only the current user (and, on Windows, SYSTEM) can reach. Every read re-checks
- * that protection, and anything short of a well-formed, owner-only file is a miss. With
- * `maxAgeMs` set, an entry written longer ago than that is a miss too; unset, any age serves.
- *
- * @param {{ dir: string, platform?: string, acl?: OwnerOnlyAcl, fs?: typeof nodeFs, maxAgeMs?: number, now?: () => number, uid?: number }} options
- *   uid: the POSIX user the directory and files must belong to; this process's by default.
- */
-export function createSecretCache(
-  {
-    dir,
-    platform = process.platform,
-    acl,
-    fs = nodeFs,
-    maxAgeMs,
-    now = Date.now,
-    uid = process.getuid?.(),
-  } = /** @type {any} */ ({}),
-) {
+export function createSecretCache({
+  dir,
+  platform = process.platform,
+  acl,
+  fs = nodeFs,
+  maxAgeMs,
+  now = Date.now,
+  uid = process.getuid?.(),
+} = {}) {
   if (typeof dir !== "string" || !path.isAbsolute(dir))
     throw new TypeError("createSecretCache needs dir, an absolute directory");
   if (maxAgeMs !== undefined && !(typeof maxAgeMs === "number" && maxAgeMs > 0))
@@ -57,14 +39,13 @@ export function createSecretCache(
     throw new TypeError("createSecretCache needs acl on Windows");
   }
 
-  /** @type {Promise<void> | undefined} */
   let directoryReady;
   let directoryVerified = false;
 
   function ensureDirectory() {
     directoryReady ??= (async () => {
       await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-      if (windows) return /** @type {OwnerOnlyAcl} */ (acl).protectDirectory(dir);
+      if (windows) return acl.protectDirectory(dir);
       const stat = await fs.lstat(dir);
       if (!stat.isDirectory() || stat.uid !== uid)
         throw new Error("the cache directory is owned by another user, or is not a directory");
@@ -77,7 +58,7 @@ export function createSecretCache(
   }
 
   async function windowsProtectionRefusal(target) {
-    const verifier = /** @type {OwnerOnlyAcl} */ (acl);
+    const verifier = acl;
     if (!directoryVerified) {
       if (!(await verifier.verify(dir))) return "acl-refused";
       directoryVerified = true;
@@ -93,12 +74,10 @@ export function createSecretCache(
     return undefined;
   }
 
-  /** @returns {Promise<CacheRead['reason'] | undefined>} why the entry is refused, if it is */
   function protectionRefusal(target) {
     return windows ? windowsProtectionRefusal(target) : posixProtectionRefusal(target);
   }
 
-  /** @returns {Promise<CacheRead['reason'] | undefined>} */
   async function targetFileRefusal(target) {
     try {
       const stat = await fs.lstat(target);
@@ -108,7 +87,6 @@ export function createSecretCache(
     }
   }
 
-  /** @returns {CacheRead} */
   function parseCacheRecord(text) {
     let record;
     try {
@@ -123,10 +101,6 @@ export function createSecretCache(
   }
 
   return {
-    /**
-     * @param {string} key
-     * @returns {Promise<CacheRead>}
-     */
     async read(key) {
       const target = path.join(dir, fileNameOf(key));
       const missing = await targetFileRefusal(target);
@@ -142,22 +116,10 @@ export function createSecretCache(
       return parseCacheRecord(text);
     },
 
-    /**
-     * Deletes the key's entry, as after the server refused its value; an absent one is no error.
-     *
-     * @param {string} key
-     */
     async remove(key) {
       await fs.rm(path.join(dir, fileNameOf(key)), { force: true });
     },
 
-    /**
-     * Writes a temp file beside the target, protects it, then renames it over the target. A writer
-     * that loses a rename race to another writer leaves the other writer's file in place.
-     *
-     * @param {string} key
-     * @param {string} value
-     */
     async write(key, value) {
       await ensureDirectory();
       const name = fileNameOf(key);
@@ -169,7 +131,7 @@ export function createSecretCache(
           flag: "wx",
           mode: 0o600,
         });
-        if (windows) await /** @type {OwnerOnlyAcl} */ (acl).protectFile(temp);
+        if (windows) await acl.protectFile(temp);
         renaming = true;
         await fs.rename(temp, target);
       } catch (error) {

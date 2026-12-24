@@ -14,10 +14,8 @@ import { approvalOptOutProblems } from "#src/kernel/config/registration.mjs";
 
 import { formatRegistrationPlan, registrationDescriptor } from "./launch-command.mjs";
 
-/** How long one spawned probe call may run. */
 const SPAWN_TIMEOUT_MS = 60_000;
 
-/** @returns {(file: string, args: string[], options?: { cwd?: string }) => { status: number | null, stdout: string, stderr: string, error?: Error }} */
 export function spawnRunner(spawn = spawnSync, timeoutMs = SPAWN_TIMEOUT_MS) {
   return (file, args, { cwd } = {}) => {
     const { status, stdout, stderr, error } = spawn(file, args, {
@@ -31,7 +29,6 @@ export function spawnRunner(spawn = spawnSync, timeoutMs = SPAWN_TIMEOUT_MS) {
   };
 }
 
-/** Where Claude Code keeps .claude.json: CLAUDE_CONFIG_DIR when set, else the home directory. */
 export const claudeConfigFile = (env = process.env) =>
   join(env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
 
@@ -57,9 +54,6 @@ const samePath = (a, b, platform) => {
     : norm(a) === norm(b);
 };
 
-/**
- * Stored Claude Code registration entries read directly from disk (no subprocess spawn).
- */
 export function readRegistrations({
   name,
   projectDir,
@@ -85,9 +79,6 @@ export function readRegistrations({
   };
 }
 
-/**
- * Every stored Claude Code registration entry across user, local, and project scopes.
- */
 export function storedEntries({ projectDir, env = process.env, readFile = readFileSync }) {
   const file = claudeConfigFile(env);
   const state = readJsonOrUndefined(file, readFile) ?? {};
@@ -109,7 +100,6 @@ export function storedEntries({ projectDir, env = process.env, readFile = readFi
 
 const refsOf = (auth) => (auth?.type === "sql-login" ? [auth.user, auth.password] : []);
 
-/** The variables the server reads for these environments' read and write principals, in first-seen order. */
 function forwardedNames(config, environments) {
   const names = [];
   for (const name of environments) {
@@ -128,10 +118,6 @@ const takesWrites = (entry) =>
   (entry.write !== undefined && entry.write.mode !== "off") ||
   (entry.scripts?.mode !== undefined && entry.scripts.mode !== "off");
 
-/**
- * Builds a sql-server `ServerDescriptor` from a loaded config and registration choices,
- * computing `writeEnabled` and `localWriteOnly` per ADR 0002.
- */
 export function descriptorFromConfig({
   config,
   configPath,
@@ -225,9 +211,6 @@ function buildRegisterOptions({
   };
 }
 
-/**
- * Plans a multi-harness registration via `@melodic-software/harness-registrar`.
- */
 export async function planRegistration({
   harness = "claude-code",
   descriptor,
@@ -238,11 +221,6 @@ export async function planRegistration({
   return registrar.plan(harness, descriptor, buildRegisterOptions(options));
 }
 
-/**
- * Applies a multi-harness registration via `@melodic-software/harness-registrar`, enforcing
- * ADR 0002 cross-harness write safety (refusing remote `--write` on non-Claude harnesses unless
- * `unsafeAllowUnverifiedWrite: true`).
- */
 export async function applyRegistration({
   harness = "claude-code",
   descriptor,
@@ -253,9 +231,6 @@ export async function applyRegistration({
   return registrar.apply(harness, descriptor, buildRegisterOptions(options));
 }
 
-/**
- * Removes (or plans removal of) a registration via `@melodic-software/harness-registrar`.
- */
 export async function removeRegistration({
   harness = "claude-code",
   name = "sql-server",
@@ -301,9 +276,6 @@ function parseWrapperTokens(raw) {
   return raw;
 }
 
-/**
- * Standalone multi-harness registration CLI for `@melodic-software/sql-server-mcp`.
- */
 export async function runRegisterCli(argv, io = {}) {
   const stdout = io.stdout ?? ((text) => process.stdout.write(text));
   const stderr = io.stderr ?? ((text) => process.stderr.write(text));

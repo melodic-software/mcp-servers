@@ -1,18 +1,6 @@
 const toBytes = (value) =>
   Buffer.from(typeof value === "string" ? value : JSON.stringify(value), "utf8");
 
-/**
- * An in-memory config file. set() replaces its text and moves its markers on, unless the call
- * gives markers, so a test can rewrite it inside one mtime tick; fail() makes read and stat throw
- * until cleared; fire() runs every watch callback; counts tallies each operation.
- *
- * @param {object | string} initial The config, or its text.
- * @param {{ path?: string, mtimeMs?: number }} [options]
- * @returns {import('../../kernel/ports/ports.mjs').ConfigSource & {
- *   set: (value: object | string, markers?: { mtimeMs: number, ctimeMs: number, size?: number }) => void,
- *   text: () => string, fail: (error?: Error) => void, fire: () => void, watchers: () => number,
- *   counts: { reads: number, stats: number, replaces: number } }}
- */
 export function createFakeConfigSource(
   initial,
   { path = "fake-config.json", mtimeMs = 1_000 } = {},

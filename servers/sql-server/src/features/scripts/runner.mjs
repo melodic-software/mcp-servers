@@ -9,38 +9,25 @@ import {
   validateServerTriggerEvents,
 } from "./statement.mjs";
 
-/**
- * The transaction levels the runner keeps under a script beyond its COMMIT words: it opens this
- * many plus one per COMMIT, so no COMMIT the script runs, whichever BEGIN TRAN it skipped, can
- * end the runner's outermost transaction.
- */
 export const RUNNER_LEVELS = 2;
 
-/** Object types a called name may resolve to that hold no SQL definition the module check can read. */
 const UNREADABLE_TYPES = ["PC", "X", "SN", "RF", "FS"];
 
-/** The refusal the pre-check throws before any transaction opens, matched by number and exact text. */
 export const LINKED_SERVER_REFUSAL = Object.freeze({
   number: 51011,
   text: "the server has a linked server, and a script that runs without approval may not run where one could be reached",
 });
 
-/** The pre-check refuses a login that may not read every module definition, since a hidden module escapes the module check. */
 export const VIEW_DEFINITION_REFUSAL = Object.freeze({
   number: 51012,
   text: "the write login lacks VIEW DEFINITION on the database, so the module check cannot read every trigger and procedure",
 });
 
-/**
- * The pre-check refuses a login that may not read the server-level triggers, since one fires on the
- * script's DDL; Azure SQL Database (engine edition 5) has none.
- */
 export const SERVER_TRIGGER_REFUSAL = Object.freeze({
   number: 51013,
   text: "the write login lacks VIEW ANY DEFINITION on the server, so the module check cannot read every server-level trigger",
 });
 
-/** Server-level triggers and their subscribed events, read through sp_executesql so the batch still compiles where the views do not exist. */
 const SERVER_TRIGGERS =
   "IF SERVERPROPERTY('EngineEdition') <> 5 EXEC sys.sp_executesql N'SELECT N''S'', t.name, t.type, m.definition, e.type_desc, e.event_group_type " +
   "FROM sys.server_triggers AS t LEFT JOIN sys.server_sql_modules AS m ON m.object_id = t.object_id LEFT JOIN sys.server_trigger_events AS e ON e.object_id = t.object_id';";
@@ -50,25 +37,9 @@ const DMV_READING =
   "FROM sys.dm_tran_session_transactions AS st JOIN sys.dm_tran_database_transactions AS dt ON dt.transaction_id = st.transaction_id " +
   "WHERE st.session_id = @@SPID;";
 
-/**
- * The request sent before the first script batch and after every one: it sets the session state
- * the runner relies on again (a script's own SET could have changed it), then reads @@TRANCOUNT
- * and this session's log record counts per database.
- * @param {number} lockTimeoutMs
- */
 const probeBatch = (lockTimeoutMs) =>
   `SET XACT_ABORT ON; SET IMPLICIT_TRANSACTIONS OFF; SET LOCK_TIMEOUT ${lockTimeoutMs};\nSELECT @@TRANCOUNT AS trancount;\n${DMV_READING}`;
 
-/**
- * A module-check request: the first request of a run refuses a run without approval while the
- * server has a linked server, refuses a login without VIEW DEFINITION or, where the server has
- * server-level triggers, VIEW ANY DEFINITION, lists every server-level trigger and its subscribed
- * events (kind S), and lists every database trigger (kind T); every request lists each object of
- * a procedure-like type whose name matches one it is given, in any schema (kind C). A definition
- * with no row in sys.sql_modules (CLR, synonym, extended, or encrypted) comes back NULL.
- * @param {number} procedures How many upper-cased names the request takes, as @p0, @p1, ...
- * @param {{ unapproved?: boolean, first?: boolean }} [options]
- */
 export function precheckBatch(procedures, { unapproved = false, first = true } = {}) {
   const { number, text } = LINKED_SERVER_REFUSAL;
   const names = Array.from({ length: procedures }, (_, i) => `@p${i}`);
@@ -213,14 +184,6 @@ function assertNoMissingProcedures(names, found, created) {
   );
 }
 
-/**
- * The module check: reads every trigger and every procedure the script calls, then every
- * procedure those call, until no new name appears, and refuses the run when any holds
- * transaction control, when an unreadable server trigger subscribes to unmodeled events or an
- * event the script or a reachable module could fire, or when a called name is not a SQL module
- * in the database and the script does not create it.
- * @returns {Promise<void>}
- */
 async function checkModules(lease, batches, { unapproved, timeoutMs }) {
   const created = new Set(createdProcedures(batches));
   let names = calledProcedures(batches);
@@ -258,7 +221,6 @@ async function checkModules(lease, batches, { unapproved, timeoutMs }) {
   }
 }
 
-/** A failure once a script batch was sent: whatever happened, whether anything persisted is not known. */
 const unknown = (message, cause) =>
   new OutcomeError(
     `${message}, so whether the script changed anything is not known; read the database before running it again`,
@@ -270,10 +232,6 @@ const unknown = (message, cause) =>
     },
   );
 
-/**
- * A failure before any script batch was sent: the guard's linked-server refusal is `refused`,
- * any other is the session's own outcome or failed-before-send.
- */
 function beforeSend(error) {
   if (
     error?.number === LINKED_SERVER_REFUSAL.number &&
@@ -406,24 +364,7 @@ function classifyScriptError(error, scriptSent) {
   return unknown(`the script failed after a batch was sent: ${cause}`, error);
 }
 
-/**
- * @typedef {{ batchTimeoutMs: number, totalMs: number, lockTimeoutMs: number }} ScriptLimits
- * @typedef {{ text: string }} ScriptBatch
- */
-
-/** @param {import('../../kernel/session/session.mjs').Session} session */
 export const scriptOperations = (session) => ({
-  /**
-   * Runs the script's batches on one connection inside RUNNER_LEVELS transaction levels plus one
-   * per COMMIT word, each batch its own request, with a probe after each one. A dry run always rolls back; a commit
-   * compares its signature with the dry run's and sends COMMIT as its own round trip only when
-   * they match. The connection is discarded at the end, so no transaction outlives the call.
-   *
-   * @param {{ database: string, batches: ScriptBatch[], limits: ScriptLimits, clock: { monotonic: () => number },
-   *   dry?: object, unapproved?: boolean }} run dry: the dry run's signature, for a commit.
-   * @param {{ signal?: AbortSignal, startedAt?: number }} [options]
-   * @returns {Promise<{ outcome: 'rolled-back' | 'committed', signature: object, advisory?: object[] }>}
-   */
   async runScript(
     { database, batches, limits, clock, dry, unapproved = false },
     { signal, startedAt } = {},

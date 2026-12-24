@@ -23,13 +23,8 @@ export const WRITER = {
   password: { env: "W_PASSWORD" },
 };
 
-/** A result's refusal code, or ok. */
 export const code = (result) => (result.isError ? result.structuredContent.code : "ok");
 
-/**
- * main over stdio with an in-memory config at configPath, a fake driver whose statements return
- * one row, and the given project directory and launch flags after the --environment arguments.
- */
 export function startMain({
   config,
   configPath,
@@ -85,7 +80,6 @@ export function startMain({
     fake,
     source,
     call,
-    /** The statements the fake server received, guard batches left out. */
     statements: () =>
       fake.log.filter(({ event, batch }) => event === "request" && !batch).map(({ sql }) => sql),
     listed: async () =>

@@ -3,90 +3,10 @@ import { decide } from "./engine.mjs";
 import { fenceRefusal } from "./project-fence.mjs";
 import { ToolInputError, WRITE_NOT_OPTED_IN } from "./refusals.mjs";
 
-/**
- * The executor runs every call against the database. A tool handler never
- * builds SQL for it beyond passing the agent's checked statement through.
- * Each method takes the request and, second, the call context: { signal, startedAt },
- * plus maxChars on query.
- *
- * @typedef {object} Executor
- * @property {(request: { database: string, sql: string }, context?: object) => Promise<object>} query
- * @property {(request: { database: string }) => Promise<{ names: string[], complete: boolean, reason?: string }>} listDatabases
- *   Every database name the server shows the read login, before the allow-list filters them.
- * @property {(request: { database: string, schemas?: string[] }) => Promise<object>} listObjects
- *   Schemas, tables and views.
- * @property {(request: { database: string, schema?: string, name: string }) => Promise<object>} describeObject
- *   Columns, keys and indexes of one table or view.
- * @property {(request: { database: string, schema?: string, name: string }) => Promise<object>} previewWrite
- *   The triggers and cascading foreign keys a write to one table sets off.
- * @property {(request: { database: string, sql: string, expectedRows: number }) => Promise<object>} [write]
- *   One terminated write statement, committed only when it affects expectedRows rows.
- * @property {() => Promise<void>} [close]
- */
-
-/**
- * One allowed environment as the server serves it.
- *
- * @typedef {object} ServedEnvironment
- * @property {import('../config/registration.mjs').BoundEnvironment} binding
- * @property {Executor} executor The read principal's executor.
- * @property {Executor} [writeExecutor] The write principal's executor, only when the environment is bound with --write.
- * @property {import('../ports/ports.mjs').AuditSink} [audit] The audit sink of the config in force, when it names one.
- */
-
-/**
- * @typedef {object} ServerState
- * @property {string} [failure] Why no config is in force; every call but a config one refuses with it.
- * @property {string} [invalid] Why the config file on disk is not valid while an earlier one stays in force; write calls refuse with it.
- * @property {boolean} [write] Whether the registration was started with --write.
- * @property {ReadonlyMap<string, ServedEnvironment>} environments
- * @property {ReadonlyMap<string, string>} [closed] The allow-list names a config change closed until the next start, each
- *   with its reason; every call naming one refuses.
- * @property {ReadonlyMap<string, import('./project-fence.mjs').Fence>} [fences] Each fenced environment of the config in
- *   force, its allowedProjectRoots resolved when that config was loaded.
- * @property {{ fingerprint: () => string | undefined, apply: (args: object) => object }} [config] The config file this
- *   state was read from, when the server reads one: what a config tool works on.
- */
-
-/**
- * @typedef {object} ToolCall
- * @property {Executor} executor The read principal's executor.
- * @property {Executor} [writeExecutor] The write principal's executor, only on an environment bound with --write.
- * @property {import('../config/registration.mjs').BoundEnvironment} binding The environment the call runs in.
- * @property {string} database The allow-listed database the call runs in.
- * @property {Record<string, unknown>} args The arguments, checked against the tool's input schema.
- * @property {AbortSignal} [signal] Aborted when the client cancels the call.
- * @property {number} [startedAt] When the call arrived, on the server clock's monotonic scale: its budget starts here.
- * @property {string} [client] The name the client reports for itself: a heuristic, never a control.
- * @property {import('../ports/ports.mjs').AuditSink} [audit] The audit sink of the config the call runs on.
- * @property {import('../ports/ports.mjs').Clock} [clock] The server clock.
- */
-
-/**
- * @typedef {object} CallContext
- * @property {AbortSignal} [signal]
- * @property {number} [startedAt]
- * @property {string} [client]
- * @property {import('../ports/ports.mjs').Clock} [clock]
- * @property {(fields: object) => void} [stats] Hears one record per call; best effort.
- * @property {import('./project-fence.mjs').ProjectInside} [fence] Whether the session's project directory, resolved
- *   on this call, lies inside one of the resolved roots. Without it, an environment that lists roots refuses.
- */
-
-/**
- * @typedef {object} ToolEntry
- * @property {object} definition What tools/list returns for the tool.
- * @property {'read' | 'write' | 'registration' | 'config'} statementClass A write tool is refused before any other check unless
- *   the registration opted in to writes; a registration tool reads the allow-list and reaches no database; a config
- *   tool changes the config file, runs while the file is invalid, and reaches no database.
- * @property {(call: ToolCall | { environments: ReadonlyMap<string, ServedEnvironment>, closed?: ReadonlyMap<string, string> } | { args: object, config: object }) => Promise<object>} handler
- */
-
 export const REQUIRES_USER_INTERACTION = "anthropic/requiresUserInteraction";
 
-/** Raises the result size Claude Code keeps inline: https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool */
+// https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool
 export const MAX_RESULT_SIZE_CHARS = "anthropic/maxResultSizeChars";
-/** The default bound on a query result's JSON text, so a result within it stays inline; fixed, never from config. */
 export const RESULT_SIZE_CHARS_LIMIT = MAX_RESULT_CHARS;
 
 const STATEMENT_CLASSES = Object.freeze(["read", "write", "registration", "config"]);
@@ -113,12 +33,6 @@ function checkMutatingAnnotations(name, statementClass, { annotations, _meta }, 
   }
 }
 
-/**
- * Annotations are hints a client may ignore, so the approval flag stays the write control. A tool
- * that reaches no write says so, and a write or config tool declares itself destructive, never
- * claims to be read-only or safe to repeat, and carries the approval flag. Only a valid --no-approval
- * opt-out lets a write tool go without the flag; nothing removes it from a config tool.
- */
 function checkAnnotations(name, statementClass, definition, { approvalOptOut }) {
   const { annotations } = definition;
   if (typeof annotations !== "object" || annotations === null || Array.isArray(annotations)) {
@@ -214,15 +128,6 @@ function policyDecision(state, statementClass, args) {
   }
 }
 
-/**
- * Why the session's project directory may not reach the environment (allowedProjectRoots), or
- * undefined when it may, against the roots as they resolved when the config in force was loaded.
- * A binding that lists roots with no resolved fence in the state refuses.
- *
- * @param {import('../config/registration.mjs').BoundEnvironment} binding
- * @param {ServerState} state
- * @param {CallContext} context
- */
 function projectRefusal(binding, state, context) {
   const roots = binding.allowedProjectRoots;
   if (roots === undefined) return undefined;
@@ -234,14 +139,12 @@ function projectRefusal(binding, state, context) {
   return fenceRefusal(binding.environment, fence, context.fence);
 }
 
-/** A write definition without the approval flag, for a registration whose --no-approval opt-out is valid. */
 function withoutApprovalFlag(definition) {
   const { [REQUIRES_USER_INTERACTION]: _flag, ...meta } = definition._meta ?? {};
   const { _meta, ...rest } = definition;
   return Object.keys(meta).length === 0 ? rest : { ...rest, _meta: meta };
 }
 
-/** The stats fields of a call's result: its outcome, and its row count and truncation when it has them. */
 function resultStats(data) {
   const rows = data?.rowCount ?? (Array.isArray(data?.rows) ? data.rows.length : undefined);
   return {
@@ -251,7 +154,6 @@ function resultStats(data) {
   };
 }
 
-/** Hands context.stats one record; a stats failure never fails or delays the call it counts. */
 function recordStats(context, fields) {
   if (typeof context.stats !== "function") return;
   try {
@@ -330,11 +232,6 @@ function recordErrorStats(context, fields, error) {
   }
 }
 
-/**
- * @param {readonly ToolEntry[]} entries In tools/list order.
- * @param {{ approvalOptOut?: boolean }} [options] approvalOptOut: the registration's --no-approval opt-out is
- *   valid, so write tools are listed without the approval flag; config tools keep it.
- */
 export function createToolRegistry(entries, { approvalOptOut = false } = {}) {
   const byName = new Map();
   for (const { definition: given, statementClass, handler } of entries) {
@@ -355,7 +252,6 @@ export function createToolRegistry(entries, { approvalOptOut = false } = {}) {
   }
   const tools = Object.freeze([...byName.values()].map((entry) => entry.definition));
 
-  /** @param {ServerState} state @param {CallContext} context @param {{ environment?: string }} fields */
   async function run(entry, state, args, context, fields) {
     if (entry.statementClass === "config") return runConfigTool(entry, state, args, context);
     if (state.failure !== undefined)
@@ -399,12 +295,6 @@ export function createToolRegistry(entries, { approvalOptOut = false } = {}) {
   return Object.freeze({
     tools,
     has: (name) => byName.has(name),
-    /**
-     * Runs one call and hands context.stats one record of it, whatever it ends with.
-     *
-     * @param {ServerState} state
-     * @param {CallContext} [context]
-     */
     async call(state, name, args, context = {}) {
       const entry = byName.get(name);
       if (!entry) throw new ToolInputError(`unknown tool ${name}`);

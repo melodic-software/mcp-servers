@@ -46,7 +46,7 @@ export function registerBulkTools(server: McpServer, api: MiroApi): void {
       const created: Array<{ id: string; content: string; color: string }> = [];
 
       for (const note of sticky_notes) {
-        // Sequential to respect Miro API rate limits.
+        // Rate limits: https://developers.miro.com/reference/rate-limiting
         const sticky = await board.createStickyNoteItem(
           buildStickyNotePayload({ ...note, parentId: parent_id }),
         );

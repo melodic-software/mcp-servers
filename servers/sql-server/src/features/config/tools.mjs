@@ -1,11 +1,5 @@
 import { nonEmptyString, REQUIRES_USER_INTERACTION } from "../../kernel/policy/tool-registry.mjs";
 
-/**
- * Setup's apply step: the only path the server offers for writing its own config, and it carries
- * the approval flag on every registration, --no-approval included.
- *
- * @type {import('../../kernel/policy/tool-registry.mjs').ToolEntry}
- */
 export const APPLY_CONFIG = {
   definition: {
     name: "apply_config",

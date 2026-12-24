@@ -1,9 +1,3 @@
-/**
- * What differs between the SQL Server targets, keyed by SERVERPROPERTY('EngineEdition').
- * Data only. basis names the claim ids of research/e1-t18-target-profile (and a page read
- * where a row rests on one outside it).
- */
-
 const AZURE_TRANSIENT = Object.freeze([
   4060, 4221, 10928, 10929, 40020, 40143, 40166, 40197, 40501, 40540, 40613, 49918,
 ]);
@@ -74,12 +68,10 @@ export const TARGET_PROFILES = Object.freeze({
   }),
 });
 
-/** The transient error numbers of every row, for a connection whose edition is not read yet. */
 export const ALL_TRANSIENT_ERRORS = Object.freeze(
   [...new Set(Object.values(TARGET_PROFILES).flatMap((row) => row.transientErrors))].sort(
     (a, b) => a - b,
   ),
 );
 
-/** @param {number | undefined} engineEdition */
 export const targetProfile = (engineEdition) => TARGET_PROFILES[engineEdition];

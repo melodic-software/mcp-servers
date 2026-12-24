@@ -7,22 +7,15 @@ import {
   separateLoginNote,
 } from "./merge.mjs";
 
-/** The largest expectedRows the write tool accepts, so the largest write.maxRows that means anything. */
 export const WRITE_MAX_ROWS_CEILING = 2_147_483_647;
 
 const OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
 const LOOPBACK_HOST = new RegExp(`^(localhost|127(\\.${OCTET}){3}|::1)$`, "iu");
 
-/**
- * True when the server names this machine's loopback interface, read as written with no DNS
- * lookup: localhost, 127.0.0.0/8 or ::1. An instance name after a backslash does not count.
- */
 export const isLoopback = (server) => LOOPBACK_HOST.test(server.split("\\")[0]);
 
-/** A POSIX absolute path, a drive-qualified Windows path, or a UNC path; never one resolved against a directory. */
 const ABSOLUTE_PATH = /^(\/|[A-Za-z]:[\\/]|\\\\)/u;
 
-/** Each command secret reference of an auth block whose program is not named by an absolute path. */
 function relativeCommands(auth, at) {
   if (auth?.type !== "sql-login") return [];
   return ["user", "password"]
@@ -160,14 +153,6 @@ function validateEnvironment(defaults, name, entry, errors) {
   validateScripts(entry, merged.scripts, at, errors);
 }
 
-/**
- * Rules that span keys, checked after the schema passes. Each message is a JSON
- * pointer of property names and the rule it breaks, never a property value.
- * A write block without write.mode keeps the checks configs had before write.mode existed.
- *
- * @param {object} config A config the schema accepted.
- * @returns {string[]}
- */
 export function validateSemantics(config) {
   const errors = [];
   for (const [name, entry] of Object.entries(config.environments)) {
@@ -180,16 +165,11 @@ export function validateSemantics(config) {
   return errors;
 }
 
-/** An environment's own value is checked at its own pointer and a default once at the defaults pointer. */
 const maxRowsAbove = (maxRows, at) =>
   maxRows !== undefined && maxRows > WRITE_MAX_ROWS_CEILING
     ? [`${at}: must be at most ${WRITE_MAX_ROWS_CEILING}`]
     : [];
 
-/**
- * The read timeout rules on the write tier's limits, checked only where a write key takes part,
- * since a broken read value is reported at its own pointer.
- */
 function timeoutRules(limits, own, at) {
   const effective = withDefaultLimits(limits);
   const takesPart = (key) => own[key] !== undefined || own.requestTimeoutMs !== undefined;

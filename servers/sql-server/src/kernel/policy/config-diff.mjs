@@ -11,19 +11,9 @@ import {
 import { mergeDefaults, tierDefaultReaches } from "../config/merge.mjs";
 import { compileAllowList, isPattern } from "./patterns.mjs";
 
-/**
- * @typedef {{ readonly pointer: string, readonly kind: 'added' | 'removed' | 'changed', readonly rule: string }} Change
- * @typedef {{ readonly narrowing: readonly Change[], readonly widening: readonly Change[] }} ConfigDiff
- * @typedef {['narrowing' | 'widening', string]} OneDirection
- * @typedef {OneDirection | OneDirection[] | undefined} Direction A list when one pointer is a narrowing part and a widening part.
- * @typedef {{ previous: object, next: object, segments: string[] }} DiffContext
- * @typedef {(before: unknown, after: unknown, context: DiffContext) => Direction} DirectionRule
- */
-
 const NARROWING = "narrowing";
 const WIDENING = "widening";
 
-/** A container row: the block adds no Change of its own and its members are compared even when it is absent on one side. */
 const LEAVES = Object.freeze({ leaves: true });
 
 const LIMIT_KEYS = [
@@ -38,14 +28,12 @@ const isObject = (value) => typeof value === "object" && value !== null && !Arra
 const ceiling = (value) => value ?? Number.POSITIVE_INFINITY;
 const escapeSegment = (key) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
-/** @returns {DirectionRule} */
 const widening = (rule) => () => [WIDENING, rule];
 const BY_DEFAULT = widening("widening-default");
 const AUTH = widening("auth-changed");
 const ENDPOINT = widening("endpoint-changed");
 const READ_MODE = widening("read-mode-changed");
 
-/** @returns {DirectionRule} An object row that is one Change when it is present on only one side. */
 const block = (added, removed) => (before, after) => {
   if (before === undefined) return added;
   if (after === undefined) return removed;
@@ -56,17 +44,11 @@ const merged = (config, name) => mergeDefaults(config.defaults, config.environme
 const sharedEnvironments = ({ previous, next }) =>
   Object.keys(next.environments).filter((name) => Object.hasOwn(previous.environments, name));
 
-/** The limits a call gets, the server's defaults filled in: an absent wallClockMs is requestTimeoutMs plus connectTimeoutMs. */
 const effectiveLimits = (config, name) => {
   const { limits, connection } = merged(config, name);
   return effectiveSettings({ limits, connection }).limits;
 };
 
-/**
- * The environments on both sides that a limit pointer reaches on either side: its own, or each
- * that takes `key` from the defaults, where a limit written straight under defaults yields to
- * defaults.limits.
- */
 function fed({ previous, next, segments }, key) {
   const shared = sharedEnvironments({ previous, next });
   if (segments[0] === "environments") return shared.filter((name) => name === segments[1]);
@@ -78,20 +60,11 @@ function fed({ previous, next, segments }, key) {
 
 const WRITE_LIMIT_KEYS = ["requestTimeoutMs", "lockTimeoutMs", "wallClockMs"];
 
-/** The limits an environment's writes get, or undefined when it has no write block. */
 const writeLimits = (config, name) => {
   const entry = merged(config, name);
   return entry.write === undefined ? undefined : writeSettings(entry).limits;
 };
 
-/**
- * A limit is a ceiling. A pointer that feeds limit `key` narrows only when no environment it
- * feeds gets a higher effective value, so one environment's raise never holds another's lowering.
- * The write limits take each unset key from the read ones, so a timeout key also widens when an
- * environment it feeds with a write block on both sides gets a higher write value.
- *
- * @returns {DirectionRule}
- */
 const limit = (key) => (_before, _after, context) => {
   const readRises = (name) =>
     ceiling(effectiveLimits(context.next, name)[key]) >
@@ -107,12 +80,6 @@ const limit = (key) => (_before, _after, context) => {
   return rises ? [WIDENING, "limit-raised"] : [NARROWING, "limit-lowered"];
 };
 
-/**
- * A write limit is a ceiling, judged like limit on the write limits each reached environment
- * gets: write.limits over its read limits, the server's defaults filling the rest.
- *
- * @returns {DirectionRule}
- */
 const writeLimit = (key) => (_before, _after, context) => {
   const { segments } = context;
   const shared = sharedEnvironments(context);
@@ -130,15 +97,6 @@ const resolvedDefault = (entry) =>
 
 const REMOVED = [NARROWING, "database-removed"];
 
-/**
- * Pattern subsumption is never inferred: any item not already listed is a new database. Removed
- * items narrow even when the resolved default moves or one name is left, since the binding keeps
- * the default and the named-write rule in force until the next start (bindReload); a list that
- * adds and removes is one narrowing part and one widening part. A reorder alone that moves the
- * resolved default, read from `next` or from the previous entry with only this list changed, widens.
- *
- * @type {DirectionRule}
- */
 function databases(before, after, { previous, next, segments }) {
   const added = after.some((item) => !before.includes(item));
   if (before.some((item) => !after.includes(item)))
@@ -155,12 +113,6 @@ function databases(before, after, { previous, next, segments }) {
   return REMOVED;
 }
 
-/**
- * A defaultDatabase whose value in force the new list no longer allows has to change with the
- * removal, which the binding turns into no default until the next start; any other change widens.
- *
- * @type {DirectionRule}
- */
 function defaultDatabase(_before, _after, { previous, next, segments }) {
   const kept = resolvedDefault(previous.environments[segments[1]]);
   const list = next.environments[segments[1]].databases;
@@ -171,12 +123,6 @@ function defaultDatabase(_before, _after, { previous, next, segments }) {
 
 const trusts = (config, name) => Boolean(merged(config, name).connection.trustServerCertificate);
 
-/**
- * Compared on what each environment gets after the defaults merge, an absent value being false,
- * so an environment's false removed under a defaults true loosens it.
- *
- * @type {DirectionRule}
- */
 function trustServerCertificate(_before, _after, context) {
   const shared = sharedEnvironments(context);
   if (shared.some((name) => !trusts(context.previous, name) && trusts(context.next, name)))
@@ -186,17 +132,9 @@ function trustServerCertificate(_before, _after, context) {
   return undefined;
 }
 
-/** The roots an environment's project fence takes: its own list, else the top-level one; undefined is no fence. */
 const projectRoots = (config, name) =>
   config.environments[name].allowedProjectRoots ?? config.allowedProjectRoots;
 
-/**
- * Compared on each shared environment's roots in force, as written: a root no list held before,
- * or a fence removed, widens; otherwise a root dropped, or a fence added, narrows. A list that adds
- * one root and drops another widens, so it waits whole.
- *
- * @type {DirectionRule}
- */
 function allowedProjectRoots(_before, _after, context) {
   const shared = sharedEnvironments(context);
   const widens = (name) => {
@@ -222,16 +160,6 @@ function allowedProjectRoots(_before, _after, context) {
   return undefined;
 }
 
-/**
- * A rule over one value each shared environment gets after the defaults merge: a change into a
- * loosened value, or any change not out of one, widens; a change only out of a loosened value
- * narrows, so an environment leaving a local-only relaxation loses it on the next call.
- *
- * @param {(config: object, name: string) => unknown} readValue
- * @param {(value: unknown) => boolean} loosened
- * @param {[string, string]} rules The widening rule and the narrowing rule.
- * @returns {DirectionRule}
- */
 const leavesLoosened =
   (readValue, loosened, [widened, narrowed]) =>
   (_before, _after, context) => {
@@ -242,58 +170,48 @@ const leavesLoosened =
     return changes.length === 0 ? undefined : [NARROWING, narrowed];
   };
 
-/** read.validate false skips the reject list; absent is true. */
 const READ_VALIDATE = leavesLoosened(
   (config, name) => Boolean(merged(config, name).read.validate ?? true),
   (checked) => !checked,
   ["read-validate-changed", "read-validate-on"],
 );
-/** encrypt optional sends the login without TLS; absent is the server default. */
 const ENCRYPT_RULE = leavesLoosened(
   (config, name) => merged(config, name).connection.encrypt ?? ENCRYPT,
   (encrypt) => encrypt === "optional",
   ["encrypt-changed", "tls-tightened"],
 );
 
-/** local true leaving narrows: the environment loses every local-only relaxation on the next call. */
 function local(before, after) {
   if (after) return [WIDENING, "local-changed"];
   return before ? [NARROWING, "local-removed"] : undefined;
 }
 
-/** @type {DirectionRule} */
 const writeMode = (_before, after) =>
   after === "off" ? [NARROWING, "write-mode-off"] : [WIDENING, "write-mode-loosened"];
 
-/** An absent maxRows is no cap. @type {DirectionRule} */
 const maxRows = (before, after) =>
   ceiling(after) < ceiling(before)
     ? [NARROWING, "max-rows-lowered"]
     : [WIDENING, "max-rows-raised"];
 
-/** An absent confirmAbove asks for no token. @type {DirectionRule} */
 const confirmAbove = (before, after) =>
   ceiling(after) < ceiling(before)
     ? [NARROWING, "confirm-above-lowered"]
     : [WIDENING, "confirm-above-raised"];
 
-/** An absent lifetime is the server default. @type {DirectionRule} */
 const tokenLifetime = (before, after) =>
   (after ?? PREVIEW_TOKEN_LIFETIME_MS) < (before ?? PREVIEW_TOKEN_LIFETIME_MS)
     ? [NARROWING, "token-lifetime-lowered"]
     : [WIDENING, "token-lifetime-raised"];
 
-/** An absent scripts.mode is off. @type {DirectionRule} */
 const scriptsMode = (_before, after) =>
   (after ?? "off") === "off" ? [NARROWING, "scripts-mode-off"] : [WIDENING, "scripts-mode-on"];
 
-/** A bound whose absent value is the server default; only a lower value narrows. @returns {DirectionRule} */
 const lowerNarrows = (fallback, name) => (before, after) =>
   (after ?? fallback) < (before ?? fallback)
     ? [NARROWING, `${name}-lowered`]
     : [WIDENING, `${name}-raised`];
 
-/** An absent list takes every client; a list narrows only by dropping names. @type {DirectionRule} */
 function acceptedClients(before, after) {
   if (after === undefined) return [WIDENING, "accepted-clients-removed"];
   if (before === undefined || after.every((name) => before.includes(name)))
@@ -301,29 +219,11 @@ function acceptedClients(before, after) {
   return [WIDENING, "accepted-clients-added"];
 }
 
-/**
- * Keeping the text widens what an audit line holds; dropping it narrows. An absent keepText is off.
- * Dropping it applies on the next call, which favors confidentiality over tamper evidence: whoever
- * can write the config can cut what later audit lines keep, so the cut itself is audited.
- *
- * @type {DirectionRule}
- */
 function keepText(before, after) {
   if (Boolean(before) === Boolean(after)) return undefined;
   return after ? [WIDENING, "audit-text-changed"] : [NARROWING, "audit-text-dropped"];
 }
 
-/**
- * A value an environment may take from the defaults (write, scripts, acceptedClients, audit),
- * judged by `direction` on what each environment it reaches gets after the defaults merge. An
- * environment pointer reaches its own environment. A defaults pointer reaches each shared
- * environment the default reaches on both sides (tierDefaultReaches), since adding or removing
- * the tier block is judged on its own, and that takes the value from the defaults on either side.
- * Any reached environment widened widens the pointer; otherwise a change narrows.
- *
- * @param {DirectionRule} direction
- * @returns {DirectionRule}
- */
 const inherited = (direction) => (_before, _after, context) => {
   const { previous, next, segments } = context;
   const fromDefaults = segments[0] === "defaults";
@@ -375,7 +275,6 @@ const limitRows = (prefix) => ({
   ...Object.fromEntries(LIMIT_KEYS.map((key) => [`${prefix}/${key}`, limit(key)])),
   ...Object.fromEntries(OTHER_LIMIT_KEYS.map((key) => [`${prefix}/${key}`, BY_DEFAULT])),
 });
-/** Any change to an auth block, a secret reference or a command argv widens (S75). */
 const authRows = (prefix) =>
   Object.fromEntries(
     [
@@ -389,7 +288,6 @@ const authRows = (prefix) =>
       ]),
     ].map((suffix) => [`${prefix}${suffix}`, AUTH]),
   );
-/** A block whose members are compared one by one, each widening unless a row says otherwise. */
 const blockRows = (prefix, keys) => ({
   [prefix]: LEAVES,
   ...Object.fromEntries(keys.map((key) => [`${prefix}/${key}`, BY_DEFAULT])),
@@ -403,7 +301,6 @@ const retryRows = (prefix) => blockRows(prefix, ["maxRetries", "baseDelayMs", "m
 const breakerRows = (prefix) =>
   blockRows(prefix, ["enabled", "failureThreshold", "breakMs", "maxBreakMs"]);
 
-/** The keys an environment may take from the defaults, at the same paths under both. */
 const tierRows = (prefix) => ({
   [`${prefix}/write/maxRows`]: inherited(maxRows),
   [`${prefix}/write/confirmAbove`]: inherited(confirmAbove),
@@ -428,7 +325,6 @@ const tierRows = (prefix) => ({
   ),
 });
 
-/** Widening rules a pointer may still apply alone: judged per environment, one held key can be what raises an environment. */
 const TRIED_ALONE = new Set([
   "limit-raised",
   "write-limit-raised",
@@ -444,11 +340,6 @@ const TRIED_ALONE = new Set([
 
 const ENVIRONMENT = "/environments/*";
 
-/**
- * One row per schema path, `*` standing for any environment name. A config pointer whose path
- * has no row is widening, on purpose: a missing row only delays a change until the next start,
- * while a key wrongly read as narrowing would widen access with no restart.
- */
 export const CONFIG_KEY_CLASSES = Object.freeze({
   "/$schema": BY_DEFAULT,
   "/schemaVersion": BY_DEFAULT,
@@ -563,14 +454,6 @@ const holdAll = (kind, rule) =>
 const FIRST_VALID_CONFIG = holdAll("added", "first-valid-config");
 const CLASSIFIER_ERROR = holdAll("changed", "classifier-error");
 
-/**
- * Classifies each change between two configs as narrowing or widening; planReload decides what
- * applies. A Change names where and why, never a value. Any failure holds the whole diff.
- *
- * @param {object | undefined} previous The config in force, or undefined when none is valid.
- * @param {object} next A config the parser accepted.
- * @returns {ConfigDiff}
- */
 export function classifyConfigDiff(previous, next) {
   try {
     if (previous === undefined) return FIRST_VALID_CONFIG;
@@ -602,7 +485,6 @@ const valueAt = (config, segments) =>
     config,
   );
 
-/** A removal that would leave nothing to serve applies by closing its environment until the next start. */
 const CLOSE = Symbol("close the environment");
 
 const LIST_REPLACED =
@@ -610,12 +492,6 @@ const LIST_REPLACED =
 const ENVIRONMENTS_REPLACED =
   "a config reload names no environment already served, so removing the old ones would leave none";
 
-/**
- * The narrowing part of a change whose pointer may also widen, from the file's value, the object it
- * lands in and `next`: a list keeps only the items already listed, a defaultDatabase the list there
- * does not allow is dropped, and a list that keeps none, or an environment removed when `next`
- * keeps none in force, closes its environment.
- */
 const NARROWING_PART = {
   "database-removed": (list, entry) => {
     const kept = list.filter((item) => entry.databases.includes(item));
@@ -629,11 +505,6 @@ const NARROWING_PART = {
       : CLOSE,
 };
 
-/**
- * A copy of `config` holding what `next` holds at the change's pointer, or the narrowing part of
- * it; CLOSE when the change closes its environment instead. A missing container on the way is
- * created; one a removal empties goes too when `next` lacks it.
- */
 function withChange(config, next, { pointer, rule }) {
   const copy = structuredClone(config);
   const segments = segmentsOf(pointer);
@@ -667,36 +538,6 @@ const NEEDS_HELD_WIDENING =
   "applied without the widening keys held with them, each would widen access";
 const NONE = Object.freeze([]);
 
-/**
- * @typedef {object} ReloadPlan
- * @property {object | undefined} config The config to put in force: `next` when nothing is held, `previous` when nothing applies.
- * @property {readonly Change[]} applied The narrowing changes that apply on the next call.
- * @property {readonly Change[]} widening The widening changes held until the next server start.
- * @property {readonly Change[]} held The narrowing changes held with them.
- * @property {readonly { environment: string, reason: string }[]} closed The environments whose every call refuses until the next start.
- * @property {string} [reason] Why `held` is not empty; a pointer and a rule, never a value.
- */
-
-/**
- * What a valid change puts in force (S75): every narrowing key applies on
- * the next call and every widening key waits for the next server start. The config built is the
- * config in force with each narrowing pointer set from `next`, one at a time, and a pointer is
- * kept only while the result still widens nothing against `previous`; a narrowing that widens
- * once a held key is left out is held with it. A widening a default can feed (TRIED_ALONE) is
- * tried the same way, since it may raise only an environment whose own held value still overrides
- * it, or that newly takes the default only because its own value's removal is held. A removal that would
- * leave nothing to serve (a databases list that keeps no name already listed, or every
- * environment replaced) applies by closing its environment: the config keeps its value in force
- * there, and the environment is named in `closed` with an `environment-closed` change. When the
- * result fails `validate`, or nothing can apply, the whole change is held. The result is never
- * wider than `previous`; it holds `next`'s value, or its narrowing part, at each applied pointer
- * and the value in force at each held or closing one.
- *
- * @param {object | undefined} previous The config in force, or undefined when none is valid.
- * @param {object} next A config the parser and the reload rules accepted.
- * @param {(config: object) => string | undefined} validate The first problem of a built config, or undefined.
- * @returns {ReloadPlan}
- */
 export function planReload(previous, next, validate) {
   const diff = classifyConfigDiff(previous, next);
   if (diff.widening.length === 0)

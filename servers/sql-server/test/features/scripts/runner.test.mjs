@@ -18,12 +18,6 @@ const RDS_SERVER_TRIGGERS_FIXTURE = JSON.parse(
   readFileSync(new URL("../../fixtures/rds-server-triggers.json", import.meta.url), "utf8"),
 );
 
-/**
- * A session whose one lease answers each request from the script: the transaction count moves
- * with BEGIN, COMMIT and ROLLBACK, and every probe reads the log record count the batches built.
- * onBatch(text, state) answers a script batch: an Error to fail with, or nothing. definitions are
- * the triggers' definitions; modules maps an upper-cased called name to its [type, definition].
- */
 function fakeSession(options = {}) {
   const {
     onBatch = () => {},

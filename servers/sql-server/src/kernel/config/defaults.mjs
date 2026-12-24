@@ -28,7 +28,6 @@ export const SCRIPT_TOTAL_MS = 60_000;
 export const SCRIPT_LOCK_TIMEOUT_MS = 3_000;
 export const BEFORE_IMAGE_RETENTION_DAYS = 30;
 
-/** An unset lockTimeoutMs stays below a short requestTimeoutMs (half of it), so a lock wait can still end as lock-timeout. */
 export const withDefaultLimits = (limits) => {
   const merged = { ...DEFAULT_LIMITS, ...limits };
   if (limits?.lockTimeoutMs === undefined) {
@@ -40,12 +39,6 @@ export const withDefaultLimits = (limits) => {
   return merged;
 };
 
-/**
- * A bound environment's script settings, its own values over the server defaults; mode is off
- * when the environment sets no scripts block.
- *
- * @param {import('./registration.mjs').BoundEnvironment} binding
- */
 export function scriptSettings(binding) {
   const scripts = binding.scripts ?? {};
   return Object.freeze({
@@ -60,21 +53,9 @@ export function scriptSettings(binding) {
   });
 }
 
-/**
- * The per-call settings of a bound environment's write tier: write.limits over its read limits,
- * the server defaults filling the rest, so an unset write limit is the read one.
- *
- * @param {import('./registration.mjs').BoundEnvironment} binding
- */
 export const writeSettings = (binding) =>
   effectiveSettings({ ...binding, limits: { ...binding.limits, ...binding.write?.limits } });
 
-/**
- * Every per-call setting of a bound environment, its own values over the server defaults.
- * Filled at use, never written into the binding.
- *
- * @param {import('./registration.mjs').BoundEnvironment} binding
- */
 export function effectiveSettings(binding) {
   const connection = {
     encrypt: ENCRYPT,

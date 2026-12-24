@@ -81,7 +81,6 @@ describe("the command secret provider: the child it starts", () => {
   });
 });
 
-/** The tree the adapter must end: an intermediate that is not Node, holding a long-lived grandchild. */
 const TREE = WIN
   ? [process.env.ComSpec, "/d", "/c", "ping -n 30 127.0.0.1"]
   : ["/bin/sh", "-c", "sleep 30 & wait"];
@@ -90,7 +89,6 @@ const WMI_SCRIPT =
   "([wmisearcher]'SELECT ProcessId,ParentProcessId,Name FROM Win32_Process').Get() | " +
   "ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.Name }";
 
-/** @returns {Promise<{ pid: number, name: string }[]>} every live descendant of `root` */
 async function descendants(root) {
   if (WIN) {
     const env = Object.fromEntries(
@@ -147,7 +145,6 @@ async function descendants(root) {
   return found;
 }
 
-/** Polls until the long-lived grandchild exists, so every PID is known before the kill. */
 async function treeOf(child) {
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const found = await descendants(child.pid);
@@ -175,7 +172,6 @@ const reap = (pids) => {
   }
 };
 
-/** A provider whose spawn records the direct child it starts. */
 function recordingProvider(overrides) {
   const children = [];
   const spawn = (file, args, options) => {

@@ -1,10 +1,5 @@
 import { principalKey } from "../../kernel/config/merge.mjs";
 
-/**
- * @param {object} [authentication] What every connection signs in with.
- * @param {{ hang?: boolean, fail?: Error }} [options] hang: authFor never settles; fail: it rejects with this error.
- * @returns {import('../../kernel/ports/ports.mjs').IdentityProvider & { calls: object[] }}
- */
 export function createFakeIdentity(
   authentication = { type: "default", options: { userName: "fake", password: "fake" } },
   { hang = false, fail } = {},

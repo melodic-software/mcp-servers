@@ -29,10 +29,6 @@ JOIN sys.trigger_events AS te ON te.object_id = tr.object_id
 WHERE tr.parent_id IN (SELECT object_id FROM reached)
 ORDER BY [table], [name], [event];`;
 
-/**
- * The errors the write batch's guards throw before BEGIN TRANSACTION, by number and exact text: a
- * trigger could throw the same number, so only both together say the statement never ran.
- */
 export const GUARD_REFUSALS = Object.freeze({
   insteadOf: Object.freeze({
     number: 51010,
@@ -44,7 +40,6 @@ export const GUARD_REFUSALS = Object.freeze({
   }),
 });
 
-/** The trigger events each statement kind can fire. */
 const EVENTS = Object.freeze({
   INSERT: ["INSERT"],
   UPDATE: ["UPDATE"],
@@ -54,19 +49,6 @@ const EVENTS = Object.freeze({
 
 const guard = (condition, { number, text }) => [condition, `  THROW ${number}, N'${text}', 1;`];
 
-/**
- * The write batch: refuses while any enabled INSTEAD OF trigger in the database answers the
- * statement's action (one could run in place of the statement, so the row bound and the count
- * would not describe what changed), and for a write that runs without approval while the server
- * has any linked server (a four-part name, a synonym or a remote query could reach it), then runs
- * the bounded statement in a transaction it leaves open only when the statement affected exactly
- * expectedRows rows. Its last row is the verdict.
- *
- * @param {string} statement A prepared, terminated write.
- * @param {number} expectedRows
- * @param {'INSERT' | 'UPDATE' | 'DELETE' | 'MERGE'} kind
- * @param {{ unapproved?: boolean }} [options]
- */
 export function writeBatch(statement, expectedRows, kind, { unapproved = false } = {}) {
   if (
     !Number.isInteger(expectedRows) ||
@@ -97,19 +79,14 @@ export function writeBatch(statement, expectedRows, kind, { unapproved = false }
   ].join("\n");
 }
 
-/** Table variable holding pre-write rows inside the write batch. */
 export const BEFORE_IMAGE_VAR = "@__sql_server_before";
 
-/** Leading marker column identifying the before-image capture result set inside a multi-set write batch. */
 export const BEFORE_IMAGE_MARKER_BASE = "__sql_server_before_image";
 
-/** Trailing marker column identifying the write-batch verdict result set when triggers may emit rows. */
 export const VERDICT_MARKER_COLUMN = "__sql_server_verdict";
 
-/** Upper bound on columns returned by DESCRIBE_TARGET_COLUMNS (SQL Server wide-table maximum). */
 export const MAX_DESCRIBE_COLUMNS = 30_000;
 
-/** Resolves the target's exact columns and SQL types before BEGIN TRANSACTION without executing DML. */
 export const DESCRIBE_TARGET_COLUMNS =
   "SELECT column_ordinal AS [ordinal], name AS [name], system_type_name AS [systemType], " +
   "user_type_schema AS [userTypeSchema], user_type_name AS [userTypeName], " +
@@ -147,14 +124,6 @@ function resolveColumnSqlType(name, systemType, userTypeSchema, userTypeName) {
   };
 }
 
-/**
- * Maps rows from DESCRIBE_TARGET_COLUMNS to nullable table-variable column declarations:
- * timestamp/rowversion becomes varbinary(8), sysname becomes nvarchar(128), CLR types use their
- * schema-qualified name, and identity/computed attributes are omitted so OUTPUT deleted.* INTO succeeds.
- *
- * @param {readonly (readonly unknown[])[]} rows
- * @returns {{ ok: true, columns: readonly { name: string, sqlType: string }[] } | { ok: false, outcome: 'server-error' | 'refused', reason: string }}
- */
 export function beforeImageColumns(rows) {
   if (!Array.isArray(rows) || rows.length === 0) {
     return {
@@ -184,7 +153,6 @@ export function beforeImageColumns(rows) {
   return { ok: true, columns: Object.freeze(columns) };
 }
 
-/** Picks a column name that does not collide with any target column. */
 function uniqueColumnName(columns, base) {
   const taken = new Set(columns.map(({ name }) => name.toLowerCase()));
   let candidate = base;
@@ -192,22 +160,9 @@ function uniqueColumnName(columns, base) {
   return candidate;
 }
 
-/** Picks the leading marker column name for the before-image capture result set. */
 export const beforeImageMarkerColumn = (columns) =>
   uniqueColumnName(columns, BEFORE_IMAGE_MARKER_BASE);
 
-/**
- * The write batch with before-image capture into a batch-scoped table variable. Returns the
- * captured before-image rows only when `@affected = expectedRows` (for MERGE, only UPDATE and
- * DELETE rows), tagged with a leading marker column so preceding trigger result sets cannot be
- * mistaken for the capture set, followed by the tagged verdict result set.
- *
- * @param {string} statement A prepared, terminated write with OUTPUT ... INTO @__sql_server_before.
- * @param {number} expectedRows
- * @param {'UPDATE' | 'DELETE' | 'MERGE'} kind
- * @param {readonly { name: string, sqlType: string }[]} columns
- * @param {{ unapproved?: boolean }} [options]
- */
 export function writeBatchWithBeforeImage(
   statement,
   expectedRows,
@@ -259,10 +214,8 @@ export function writeBatchWithBeforeImage(
   ].join("\n");
 }
 
-/** The COMMIT round trip: commits the transaction the write batch left open, and says whether there was one. */
 export const COMMIT_BATCH =
   "IF @@TRANCOUNT > 0 BEGIN COMMIT TRANSACTION; SELECT CAST(1 AS bit) AS [committed]; END ELSE SELECT CAST(0 AS bit) AS [committed];";
 
-/** The ROLLBACK round trip: rolls back an open transaction when persisting the before-image failed. */
 export const ROLLBACK_BATCH =
   "IF @@TRANCOUNT > 0 BEGIN ROLLBACK TRANSACTION; SELECT CAST(1 AS bit) AS [rolledBack]; END ELSE SELECT CAST(0 AS bit) AS [rolledBack];";

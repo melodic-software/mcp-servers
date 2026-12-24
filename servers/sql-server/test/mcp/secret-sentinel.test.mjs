@@ -26,7 +26,6 @@ after(() => {
   rmSync(projectDir, { recursive: true, force: true });
 });
 
-/** A helper that prints the value to stderr and stdout, then ends as the script says. */
 const helper = (tail = "") => ({
   command: [
     process.execPath,

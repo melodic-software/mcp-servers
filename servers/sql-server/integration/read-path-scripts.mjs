@@ -5,13 +5,6 @@ export const SCRIPTS_A = "scripts-a";
 export const SCRIPTS_B = "scripts-b";
 export const SCRIPT_LIMITS = { batchTimeoutMs: 1500, totalMs: 4000, lockTimeoutMs: 500 };
 
-/**
- * The script tier on the local container (S100, S101, S102, P10 sanity, D26), on one server
- * serving SCRIPTS_A and SCRIPTS_B with --write.
- *
- * @param {{ admin: object, tedious: object, call: Function, startClient: Function, stopClient: Function,
- *   checkNoOpenTransaction: Function, failures: Record<string, string[]>, passes: Record<string, string>, scriptRegistration: object }} ctx
- */
 export async function scriptCases({
   admin,
   tedious,
@@ -37,7 +30,6 @@ export async function scriptCases({
     failures.S101.push(
       "Service Broker is off in the script database, so the SEND cases prove nothing",
     );
-  /** A dry run, with the script database's state read as sa before and after it. */
   const dryUnchanged = async (problems, label, scriptText) => {
     const before = await state();
     const result = await call("script_dry_run", a(scriptText));

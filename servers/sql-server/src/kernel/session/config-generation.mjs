@@ -8,7 +8,6 @@ import { configFingerprint, fileFingerprint } from "./config-fingerprint.mjs";
 import { authOf, compareConnectionIdentity } from "./pool-registry.mjs";
 import { formatEvent } from "./session.mjs";
 
-/** A read this close to the file's mtime is repeated on the next call: a second write in the same mtime tick leaves the markers equal (S77). */
 const SAME_TICK_MS = 2_000;
 
 const NO_ENVIRONMENTS = Object.freeze(new Map());
@@ -137,41 +136,6 @@ function assertNotWidening(currentConfig, nextConfig) {
   );
 }
 
-/**
- * @typedef {object} Generation
- * @property {number} number Counts each config applied, from 1 at start.
- * @property {object} config The parsed config in force.
- * @property {string} fingerprint The fileFingerprint of the bytes it was read from, or the configFingerprint of
- *   a config built from the narrowing keys of a change.
- * @property {import('../policy/tool-registry.mjs').ServerState} state
- */
-
-/**
- * The config generations one server process runs on. Each call takes the generation in force
- * when it starts and finishes on it. Before each call the file's markers are compared; on a
- * change its bytes are read, and only bytes with a new fingerprint are parsed and validated.
- * A valid change is planned against the generation in force (planReload): its narrowing keys
- * apply on that call and its widening keys are held as pending until the next server start, each
- * named. An environment a change closes refuses every call until the next start, whatever later
- * changes say. A first valid config after an invalid start is widening. An invalid file keeps the
- * generation in force for reads and refuses writes. Each reload attempt writes one stderr line.
- *
- * @param {object} options
- * @param {import('../ports/ports.mjs').ConfigSource} options.source
- * @param {(bytes: Uint8Array, source: string) => object} options.parse Bytes to a parsed config; throws a ConfigError.
- * @param {{ environments: readonly string[], write: boolean }} options.launch The launch allow-list.
- * @param {(bound: ReadonlyMap<string, object>, context: { config: object }) => Map<string, object>} options.serve
- *   The executors for a set of bindings; reaches no database.
- * @param {(event: { environment: string, role: 'read' | 'write', auth: object, removed: boolean }) => void} options.retire
- *   An applied change removed an environment or role, or changed its connection identity: its pooled
- *   connections and remembered secrets must not serve another call.
- * @param {import('../ports/ports.mjs').Clock} options.clock
- * @param {import('../policy/project-fence.mjs').ResolveRoot} [options.resolveRoot] Resolves each allowedProjectRoots entry
- *   once per config in force; without it, every fenced environment refuses.
- * @param {(line: string) => void} [options.log]
- * @param {(state: { fingerprint?: string, pending: string[], narrowingHeld?: string[], closed?: string[], since: string } | undefined) => void} [options.publish]
- *   Hears the held keys and closed environments after each reload attempt, undefined when none is held or closed.
- */
 export function createConfigGenerations({
   source,
   parse,
@@ -183,19 +147,12 @@ export function createConfigGenerations({
   log = () => {},
   publish = () => {},
 }) {
-  /** @type {Generation | undefined} */
   let inForce;
   let startFailure;
-  /** @type {{ error: string, fingerprint?: string } | undefined} */
   let invalid;
-  /** The widening keys and the narrowing keys held with them, from the file whose fingerprint is named. */
-  /** @type {{ keys: string[], held: string[], reason?: string, fingerprint: string, since: string } | undefined} */
   let pending;
-  /** The environments closed until the next start, each with its reason; a later reload never reopens one. */
-  /** @type {Map<string, string>} */
   const closed = new Map();
   let closedSince;
-  /** The markers and time of the last read, and the fingerprint of the last bytes judged. */
   let seen;
   let judged;
   let dirty = false;
@@ -257,7 +214,6 @@ export function createConfigGenerations({
     seen = { markers, readAt: clock.now() };
   }
 
-  /** Retires each environment and role the change removed or whose connection identity it changed. */
   function retireChanged(previous, bound) {
     for (const [name, old] of previous) {
       const next = bound.get(name);
@@ -267,10 +223,6 @@ export function createConfigGenerations({
     }
   }
 
-  /**
-   * One audit line per audit text flag the change in force turned off for a served environment, so
-   * a cut to what later lines keep is itself recorded; a line it cannot write is one stderr line.
-   */
   function recordTextDropped(previous, served, configFingerprint) {
     let written = Promise.resolve();
     for (const [environment, { binding, audit }] of served) {
@@ -372,7 +324,6 @@ export function createConfigGenerations({
     announce();
   }
 
-  /** The first problem of a config built from a change's narrowing keys, under every check a file gets; undefined when none. */
   function problemOf(config) {
     try {
       parse(encoder.encode(JSON.stringify(config)), `--config ${source.path}`);
@@ -384,7 +335,6 @@ export function createConfigGenerations({
     }
   }
 
-  /** Reads the file when its markers moved, a watcher marked it, or the last read fell inside its mtime tick. */
   function refresh() {
     const markers = statOrUndefined();
     const sameTick =
@@ -478,20 +428,7 @@ export function createConfigGenerations({
   }
 
   const handle = Object.freeze({
-    /** The fingerprint of the file the generation in force was read from. */
     fingerprint: () => inForce?.fingerprint,
-    /**
-     * apply_config: writes configText over the config file when the file's fingerprint is
-     * expectedFingerprint and the text is a valid config, then reloads it under the same plan as
-     * any reload. Refused (config-widening) when any key of the change from the config in force
-     * widens, and with no config in force, since a first valid config widens.
-     * A widening change is refused even though a person approves the call: one approved prompt could
-     * otherwise point an existing credential at another server at the next start. Refused
-     * (project-not-allowed) while any environment of the config in force fences the session's project, or, with none in force, any environment of configText does. Returns
-     * what applied and what is held by pointer and rule, never a value.
-     *
-     * @param {{ configText: string, expectedFingerprint: string, inside?: import('../policy/project-fence.mjs').ProjectInside }} change
-     */
     apply({ configText, expectedFingerprint, inside }) {
       const fenced =
         inForce === undefined ? undefined : anyFenceRefusal(inForce.state.fences, inside);
@@ -513,7 +450,6 @@ export function createConfigGenerations({
     },
   });
 
-  /** The state in force without a freshness check. */
   function peek() {
     if (inForce === undefined)
       return Object.freeze({
@@ -536,15 +472,12 @@ export function createConfigGenerations({
   });
 
   return Object.freeze({
-    /** The state a call runs on, after a freshness check of the file. */
     current() {
       refresh();
       return peek();
     },
     peek,
-    /** The notes every result carries while a widening is held or the file is invalid; empty otherwise. */
     notes,
-    /** The generation number in force, 0 before any valid config. */
     generation: () => inForce?.number ?? 0,
     close: () => stopWatching(),
   });

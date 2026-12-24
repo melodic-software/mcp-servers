@@ -51,16 +51,6 @@ function validateEnvironments(raw) {
   return environments;
 }
 
-/**
- * @returns {{
- *   configPath: string,
- *   environments: string[],
- *   write: boolean,
- *   approvalOptOut?: true,
- *   stateDir?: string,
- *   projectDir?: string,
- * }}
- */
 export function parseRegistrationArgs(argv) {
   const values = parseRawArgs(argv);
   if (typeof values.config !== "string" || values.config === "") {

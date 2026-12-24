@@ -4,13 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import { mergeDefaults } from "#src/kernel/config/merge.mjs";
 
-/**
- * Where each settings scope lives (https://code.claude.com/docs/en/settings#settings-files): user
- * under CLAUDE_CONFIG_DIR or ~/.claude, project and local under the project's .claude, managed at
- * the per-OS system path.
- *
- * @param {{ env?: Record<string, string | undefined>, projectDir: string, platform?: string, home?: string }} input
- */
+// Settings scopes: https://code.claude.com/docs/en/settings#settings-files
 export function settingsFiles({
   env = process.env,
   projectDir,
@@ -34,7 +28,6 @@ export function settingsFiles({
   ];
 }
 
-/** Each scope's parsed settings; an absent file is skipped and an unreadable one is reported. */
 export function readSettings(files, readFile = (path) => readFileSync(path, "utf8")) {
   return files.flatMap(({ scope, file, root }) => {
     let text;
@@ -72,14 +65,7 @@ const globToRegExp = (glob) =>
       .join("")}$`,
   );
 
-/**
- * Whether an Edit rule pattern covers an absolute path, per the permissions page's anchors
- * (https://code.claude.com/docs/en/permissions#read-and-edit): `//p` from the filesystem root, `~/p`
- * from the home directory, `/p` from the project root of a project or local settings file. A
- * pattern this cannot anchor (a bare relative one, or `/p` in user or managed settings) covers
- * nothing here, so its path reads WARN, never a PASS that may not hold. A pattern covers a path
- * when it matches the path or one of its parent directories.
- */
+// Rule anchors: https://code.claude.com/docs/en/permissions#read-and-edit
 export function ruleCovers(pattern, path, { root, home = homedir(), platform = process.platform }) {
   let anchored;
   if (pattern.startsWith("//")) anchored = pattern.slice(1);
@@ -98,7 +84,6 @@ export function ruleCovers(pattern, path, { root, home = homedir(), platform = p
 
 const EDIT_RULE = /^Edit\((.+)\)$/;
 
-/** Every Edit deny rule in effect, with the scope it comes from. */
 const editDenyRules = (scopes) =>
   scopes.flatMap(({ scope, root, settings }) =>
     (settings?.permissions?.deny ?? []).flatMap((rule) => {
@@ -111,14 +96,6 @@ const refsOf = (auth) => (auth?.type === "sql-login" ? [auth.user, auth.password
 const isFile = (path) =>
   isAbsolute(path) && Boolean(statSync(path, { throwIfNoEntry: false })?.isFile());
 
-/**
- * The paths whose contents control what a registration reaches (S107): the config, .claude.json,
- * each command secret's argv[0] and each later argument that is an existing file, each
- * connection.caFile, and audit.dir with its contents.
- *
- * @param {{ configFile: string, claudeJson: string, config?: object }} input
- * @returns {Array<{ kind: string, path: string }>}
- */
 export function controllingPaths({ configFile, claudeJson, config }) {
   const paths = [
     { kind: "config", path: configFile },
@@ -142,17 +119,11 @@ export function controllingPaths({ configFile, claudeJson, config }) {
 }
 
 const BASH_RULE = /^Bash\((.*)\)$/;
-/** The claude subcommands that store an MCP registration (https://code.claude.com/docs/en/mcp). */
+// https://code.claude.com/docs/en/mcp
 const REGISTERING = ["claude mcp add", "claude mcp add-json", "claude mcp add-from-claude-desktop"];
-/** Settings scopes whose files live in the project, which the agent can edit. */
 const IN_PROJECT = new Set(["project", "local"]);
 
-/**
- * Whether a Bash rule matches every invocation of a command, whatever its arguments: a bare `Bash`;
- * a trailing `:*` or ` *` after the command or a word prefix of it; a bare trailing `*` after any
- * text prefix of it. A rule with no trailing wildcard matches one exact command line, never every
- * argument list. Rule syntax: https://code.claude.com/docs/en/permissions
- */
+// Rule syntax: https://code.claude.com/docs/en/permissions
 export const coversCommand = (rule, command) => {
   if (rule.trim() === "Bash") return true;
   const body = BASH_RULE.exec(rule.trim())?.[1]?.trim();
@@ -168,13 +139,6 @@ export const coversCommand = (rule, command) => {
 const inProjectNote = (scope) =>
   IN_PROJECT.has(scope) ? `; ${scope} settings live in the project, which the agent can edit` : "";
 
-/**
- * The deny-set rows (S107): PASS per controlling path an Edit deny rule covers, naming the rule and
- * scope; WARN per path none covers; WARN when no deny or ask rule reaches `claude mcp add` through
- * Bash; INFO on the sandbox; INFO naming the Edit rule to keep on the config (S142), not verified.
- *
- * @param {{ paths: Array<{ kind: string, path: string }>, scopes: ReturnType<typeof readSettings>, configFile: string, platform?: string, home?: string }} input
- */
 export function denySetRows({
   paths,
   scopes,

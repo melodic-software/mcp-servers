@@ -351,7 +351,6 @@ const GRANT_SAMPLE = `SELECT g.session_id, g.dop, g.requested_memory_kb, g.grant
   OUTER APPLY sys.dm_exec_query_statistics_xml(g.session_id) AS x
   WHERE s.program_name = N'${APP_NAME}';`;
 
-/** A parallel sort whose grant runs past the hinted cap; the alias makes each arm and run its own statement text. */
 const grantQuery = (
   alias,
 ) => `SELECT COUNT(*) AS ${alias} FROM (SELECT ROW_NUMBER() OVER (ORDER BY a.payload DESC, a.id, v.n) AS rn
@@ -359,7 +358,6 @@ const grantQuery = (
 
 const grantCap = (poolMaxKb) => Math.ceil((HINTS.maxGrantPercent / 100) * poolMaxKb);
 
-/** Every in-flight memory grant of the agent sessions while one query call runs through a server process. */
 async function grantsDuring(lab, { work, reader }, { limits, sql }) {
   const { cwd, config } = writeConfig(lab, work, ["local"], limits);
   const connection = await lab.connect({ appName: "measure-grants" });
@@ -419,7 +417,6 @@ const pastHints = (s) => s.dop > 1 && s.requested > grantCap(s.poolMaxKb);
 
 const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
-/** S137 live arms: SELECT 1 through the old executor and through the new server's tools/call, each on its own pooled connection. */
 async function overheadArms(lab, old) {
   const sql = "SELECT 1 AS one;";
   const driver = await trustingDriver();
@@ -482,7 +479,6 @@ async function overheadArms(lab, old) {
   };
 }
 
-/** S137 pure-module arm: each tree's tools/call path over an executor that does no I/O, in microseconds per call. */
 async function microbenchmark(old) {
   const { createServer: createMcpServer } = await import("../src/main.mjs");
   const { bindAllowList } = await import("../src/kernel/config/registration.mjs");

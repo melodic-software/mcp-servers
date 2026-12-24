@@ -163,7 +163,6 @@ describe("the JSONL stats sink", () => {
     assert.equal(linesOf(fileIn(dir)).length, 3);
   });
 
-  /** Records one call and returns what onError saw and which files the directory holds afterwards. */
   async function recordOnce(dir, options) {
     const errors = [];
     const sink = sinkFor(dir, { ...options, onError: (error) => errors.push(error) });

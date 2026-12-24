@@ -1,23 +1,7 @@
 import { tokenize } from "../policy/statement.mjs";
 
-/**
- * The records an AuditSink writes, shared by row writes and scripts. A record holds only the
- * allow-listed fields below; the sink stamps `time`, `pid` and the pending `id`, and stores the
- * digest of `statementShape(statementText)` in place of the text unless `keepText` is true.
- *
- * `expectedRows` and `actualRows` describe the statement's own target rows: the server's
- * `TOP (expectedRows + 1)` bounds only those. Rows a trigger or a cascading foreign key writes are
- * not bounded by it; the write path accounts for them through a catalog read of the target's
- * enabled triggers and cascading foreign keys before the write, which is not built here.
- */
-
 const LITERAL_PLACEHOLDERS = { string: "?string", number: "?number" };
 
-/**
- * The statement with every string, number and binary literal replaced by a fixed placeholder and
- * comments and spacing dropped, so its digest identifies the shape and cannot be searched back to
- * a literal value. Text the lexer cannot read becomes one fixed marker.
- */
 export function statementShape(text) {
   let tokens;
   try {
@@ -127,13 +111,10 @@ function build(kind, schema, fields) {
   return Object.freeze(record);
 }
 
-/** The record written and synced before a statement is sent. */
 export const pendingRecord = (fields) => build("pending", PENDING_FIELDS, fields);
 
-/** The record that closes a pending record; `outcome` is a kebab-case outcome code. */
 export const outcomeRecord = (fields) => build("outcome", OUTCOME_FIELDS, fields);
 
-/** The pre-write rows captured for an UPDATE, DELETE or MERGE, linked to its pending record. */
 export function beforeImageRecord(fields) {
   const record = build("before-image", BEFORE_IMAGE_FIELDS, fields);
   if (record.actions !== undefined && record.actions.length !== record.rows.length) {
@@ -151,20 +132,9 @@ const TEXT_DROPPED_FIELDS = {
   },
 };
 
-/** A config change in force that turned one of an environment's audit text flags off. */
 export const textDroppedRecord = (fields) => build("text-dropped", TEXT_DROPPED_FIELDS, fields);
 
-/**
- * The audit sink cannot record; the message names the cause class and the directory, never a
- * record value. `pendingId` is set when a pending line was written before the failure, so the
- * caller can close it with an outcome.
- */
 export class AuditUnavailableError extends Error {
-  /**
-   * @param {'missing directory' | 'unresolvable path' | 'inside a refused root' | 'symbolic link' | 'protect failed' | 'write failed' | 'fsync failed' | 'read failed'} causeClass
-   * @param {string} dir
-   * @param {{ cause?: unknown, pendingId?: string }} [options]
-   */
   constructor(causeClass, dir, { cause, pendingId } = {}) {
     super(
       `the audit directory ${dir} cannot record: ${causeClass}`,

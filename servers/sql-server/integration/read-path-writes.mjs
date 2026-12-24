@@ -17,14 +17,6 @@ import { WRITE_BOUND_DATABASE, WRITE_BOUND_STATE } from "./target.mjs";
 
 const WRITER = "mcp_writer";
 
-/**
- * The write tier (S4, S98, and on the local container S88/S99): the approval flag on tools/list,
- * the opt-in refusal without --write, a committed and a rolled-back write, their audit lines, and
- * the write bounds on triggers, cascades, MERGE, an INSTEAD OF trigger, a killed session and a
- * --no-approval registration.
- *
- * @param {object} ctx The run's shared state: the admin connection, the client helpers, the registrations and the result tables.
- */
 export async function writeCases(ctx) {
   const {
     admin,
@@ -182,7 +174,6 @@ export async function writeCases(ctx) {
   if (local) await writeBoundCases(ctx);
 }
 
-/** S88/S99: the write bounds on the local container's write-bound database. */
 async function writeBoundCases({
   admin,
   tedious,

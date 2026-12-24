@@ -16,7 +16,6 @@ const decode = (value) => {
   return value;
 };
 
-/** A tedious-shaped module answering every statement with the given columns and rows. */
 function snapshotTedious({ columns, rows }) {
   const state = { cancels: 0 };
   class Request extends EventEmitter {

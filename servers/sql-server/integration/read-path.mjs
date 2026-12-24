@@ -71,7 +71,6 @@ const LAB_ENVIRONMENT = "lab";
 
 const SECOND_READER = "mcp_reader_beta";
 
-/** A command secret reference: the helper echoes the password to its stderr, then prints it on stdout. */
 const SECOND_READER_PASSWORD_HELPER = {
   command: [
     process.execPath,

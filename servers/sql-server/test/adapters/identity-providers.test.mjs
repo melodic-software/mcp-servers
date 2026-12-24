@@ -189,7 +189,6 @@ describe("sql-login over the SecretProvider port", () => {
     });
   });
 
-  /** A provider failing as the command provider does: only its timer sets timedOut, on a clean or an unclean kill. */
   const failing = (code, { soft, timedOut = false }) => ({
     async resolve(_ref, { label }) {
       const error = new SecretCommandError(code, { label, timedOut });
@@ -265,7 +264,6 @@ describe("sql-login over the SecretProvider port", () => {
   });
 });
 
-/** Routes env refs to the env provider and command refs to a real command provider. */
 function routing(env) {
   const byEnv = createEnvSecretProvider(env);
   const byCommand = commandProvider(env);

@@ -18,14 +18,12 @@ const outside = join(base, "outside");
 const sibling = join(base, "allowed-sibling");
 for (const dir of [project, join(project, "sub"), outside, sibling])
   mkdirSync(dir, { recursive: true });
-/** A directory link: a junction on Windows, which needs no privilege, a symlink elsewhere. */
 const link = (target, path) => symlinkSync(target, path, WINDOWS ? "junction" : "dir");
 const linkedOut = join(root, "link-out");
 link(outside, linkedOut);
 const linkedIn = join(outside, "link-in");
 link(project, linkedIn);
 
-/** Whether an environment listing the roots, resolved as a config load resolves them, takes a call from the project. */
 const allowed = (projectDir, roots) => {
   const fence = resolveFences(
     { environments: { e: { allowedProjectRoots: roots } } },

@@ -25,7 +25,6 @@ const env = {
   HEALTHY_PASSWORD: "healthy-password-1",
 };
 
-/** Rows for each read connect mode sends; the guard batch answers with the engine edition. */
 const answer = (sql) => {
   if (sql.includes("@@SERVERNAME AS serverName")) return [["healthy-host", "h", 16]];
   if (sql.includes("HAS_DBACCESS")) return [["master"], ["app"], ["other"]];

@@ -4,12 +4,10 @@ import path from "node:path";
 
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
-/** The exit code a helper uses for a temporary failure (EX_TEMPFAIL in sysexits). */
 export const SOFT_EXIT_CODE = 75;
 
 const SOFT = new Set(["secret-command-timeout", "secret-command-soft-exit"]);
 
-/** Every code a SecretCommandError can carry. */
 export const SECRET_COMMAND_CODES = Object.freeze([
   "secret-command-invalid",
   "secret-command-relative",
@@ -54,15 +52,7 @@ const BASE_ENV_NAMES = [
   "LANG",
 ];
 
-/**
- * A secret command failure. The message and every property name the reference, the code, the
- * exit code or signal and the timeout flag only: never an argv element or any helper output.
- */
 export class SecretCommandError extends Error {
-  /**
-   * @param {string} code one of SECRET_COMMAND_CODES
-   * @param {{ label?: string, exitCode?: number | null, signal?: string | null, timedOut?: boolean }} [details]
-   */
   constructor(code, { label, exitCode = null, signal = null, timedOut = false } = {}) {
     const reference = typeof label === "string" && label !== "" ? label : "an unnamed reference";
     const facts = `exit code ${exitCode ?? "none"}, signal ${signal ?? "none"}, timed out ${timedOut ? "yes" : "no"}`;
@@ -83,21 +73,10 @@ const required = (value, name, valid) => {
   return value;
 };
 
-/**
- * A batch target, or any NTFS stream suffix (a `:` past the drive or UNC root), since
- * `x.cmd::$DATA` runs the batch file it names.
- *
- * @param {string} target
- */
 const isBatch = (target) =>
   target.slice(path.win32.parse(target).root.length).includes(":") ||
   /\.(bat|cmd)$/i.test(target.replace(/[. ]+$/, ""));
 
-/**
- * @param {unknown} command
- * @param {string} platform
- * @returns {string | undefined} the refusal code, if any
- */
 function argvRefusal(command, platform) {
   if (!Array.isArray(command) || command.length === 0) return "secret-command-invalid";
   if (!command.every((element) => typeof element === "string" && element !== ""))
@@ -112,15 +91,9 @@ function argvRefusal(command, platform) {
   return path.posix.isAbsolute(target) ? undefined : "secret-command-relative";
 }
 
-/**
- * @param {Record<string, string | undefined>} env
- * @param {string[]} allowedEnv
- * @param {string} platform
- */
 function childEnvironment(env, allowedEnv, platform) {
   const fold = platform === "win32" ? (name) => name.toUpperCase() : (name) => name;
   const allowed = new Set([...BASE_ENV_NAMES, ...allowedEnv].map(fold));
-  /** @type {Record<string, string>} */
   const childEnv = {};
   for (const [name, value] of Object.entries(env)) {
     if (typeof value === "string" && allowed.has(fold(name))) childEnv[name] = value;
@@ -128,17 +101,6 @@ function childEnvironment(env, allowedEnv, platform) {
   return childEnv;
 }
 
-/**
- * What a reference's listed names contribute to its last-known-good key: the names, sorted, and a
- * SHA-256 of the values a helper receives for them (read as the helper's environment is built;
- * unset as null), so a helper whose input changed misses the entry an earlier input wrote. The
- * values themselves never join the key.
- *
- * @param {Record<string, string | undefined>} env
- * @param {string[]} allowedEnv
- * @param {string} platform
- * @returns {[string[], string]}
- */
 export function allowedEnvTag(env, allowedEnv, platform) {
   const childEnv = childEnvironment(env, allowedEnv, platform);
   const fold = platform === "win32" ? (name) => name.toUpperCase() : (name) => name;
@@ -149,10 +111,6 @@ export function allowedEnvTag(env, allowedEnv, platform) {
   return [names, sha256(JSON.stringify(values))];
 }
 
-/**
- * @param {Record<string, string | undefined>} env
- * @returns {string | undefined}
- */
 function taskkillPath(env) {
   const name = Object.keys(env).find((key) => key.toUpperCase() === "SYSTEMROOT");
   const root = name === undefined ? undefined : env[name];
@@ -161,11 +119,6 @@ function taskkillPath(env) {
   return path.win32.join(root, "System32", "taskkill.exe");
 }
 
-/**
- * A command reference by program shape only; runs nothing and needs no provider.
- *
- * @param {{ command?: unknown, cacheLastKnownGood?: boolean }} ref
- */
 export function describeCommandRef(ref) {
   const command = Array.isArray(ref?.command) ? ref.command : [];
   return {
@@ -192,49 +145,20 @@ function parseHelperOutput(chunks, exitCode, signal) {
   return { ok: true, value: text };
 }
 
-/**
- * The `command` secret provider: runs a configured helper with no shell, a minimal environment, its
- * own timeout that ends the whole process tree and a stdout cap, under the exit-code contract.
- * One fetch per key is in flight at a time, and a settled value is kept for the process.
- *
- * Residual risk on both systems: a descendant that leaves the tree escapes the kill. On POSIX one
- * that calls setsid or setpgid leaves the process group; on Windows one that breaks away from the
- * job or is orphaned before taskkill walks the tree is not found. When the kill cannot reach the
- * tree at all, the streams are destroyed and a timeout ends as the hard
- * `secret-command-timeout-unclean`, which the cache never serves.
- *
- * @param {{
- *   spawn?: typeof nodeSpawn,
- *   execFile?: typeof nodeExecFile,
- *   kill?: (pid: number, signal: string) => void,
- *   platform?: string,
- *   env?: Record<string, string | undefined>,
- *   allowedEnv?: string[],
- *   cwd: string,
- *   timeoutMs: number,
- *   maxStdoutBytes: number,
- *   clock: import('../../kernel/ports/ports.mjs').Clock,
- *   cache?: { read: (key: string) => Promise<{ hit: boolean, value?: string }>, write: (key: string, value: string) => Promise<void>, remove: (key: string) => Promise<void> },
- *   log?: (fields: object) => void,
- * }} options
- *   log: hears an entry the provider could not delete, by the SHA-256 of its key only.
- */
-export function createCommandSecretProvider(
-  {
-    spawn = nodeSpawn,
-    execFile = nodeExecFile,
-    kill = defaultKill,
-    platform = process.platform,
-    env = process.env,
-    allowedEnv = [],
-    cwd,
-    timeoutMs,
-    maxStdoutBytes,
-    clock,
-    cache,
-    log = noop,
-  } = /** @type {any} */ ({}),
-) {
+export function createCommandSecretProvider({
+  spawn = nodeSpawn,
+  execFile = nodeExecFile,
+  kill = defaultKill,
+  platform = process.platform,
+  env = process.env,
+  allowedEnv = [],
+  cwd,
+  timeoutMs,
+  maxStdoutBytes,
+  clock,
+  cache,
+  log = noop,
+} = {}) {
   required(
     cwd,
     "cwd, a working directory outside the project, or a function preparing one",
@@ -262,27 +186,13 @@ export function createCommandSecretProvider(
   );
 
   const childEnv = childEnvironment(env, allowedEnv, platform);
-  /** @type {Map<string, string>} */
   const memo = new Map();
-  /** @type {Map<string, { promise: Promise<string>, stop: () => void }>} */
   const inFlight = new Map();
-  /** @type {Set<Promise<void>>} */
   const pendingWrites = new Set();
-  /** @type {Map<string, string>} each key's last-known-good entry */
   const cacheKeys = new Map();
-  /** @type {Set<string>} entries whose value the server refused, never served again by this process */
   const rejected = new Set();
   let closed = false;
 
-  /**
-   * Ends the child's whole tree. Resolves true only when the kill reached it: the POSIX group
-   * signal was delivered, or taskkill /T succeeded before the child's 'exit'. After 'exit' a
-   * Windows PID may name another process, so no taskkill runs and a descendant still holding
-   * stdout makes the timeout unclean. A POSIX group id is not reused while a member lives.
-   *
-   * @param {() => boolean} exited
-   * @returns {Promise<boolean>}
-   */
   function treeKill(child, exited) {
     const pid = child?.pid;
     if (!Number.isSafeInteger(pid) || pid <= 0) return Promise.resolve(false);
@@ -321,13 +231,6 @@ export function createCommandSecretProvider(
     });
   }
 
-  /**
-   * Runs the helper once the working directory is ready: at once for a fixed directory, after
-   * the preparing function settles otherwise. A directory that cannot be prepared fails as a spawn.
-   *
-   * @param {string[]} command
-   * @param {string} label
-   */
   function start(command, label) {
     if (typeof cwd === "string") return run(command, label, cwd);
     let stopped = false;
@@ -356,11 +259,6 @@ export function createCommandSecretProvider(
     };
   }
 
-  /**
-   * @param {string[]} command
-   * @param {string} label
-   * @param {string} dir
-   */
   function run(command, label, dir) {
     let stop = () => {};
     const promise = new Promise((resolve, reject) => {
@@ -416,7 +314,6 @@ export function createCommandSecretProvider(
         timeoutMs,
       );
 
-      /** @type {Buffer[]} */
       const chunks = [];
       let bytes = 0;
       child.stdout?.on("data", (chunk) => {
@@ -446,22 +343,12 @@ export function createCommandSecretProvider(
     return { promise, stop: () => stop() };
   }
 
-  /** @param {Promise<unknown>} work kept until it settles, so close waits for it */
   function track(work) {
     const settled = work.catch(() => {}).finally(() => pendingWrites.delete(settled));
     pendingWrites.add(settled);
     return settled;
   }
 
-  /**
-   * A value the helper printed is kept for the process; one served from the cache is not, so the
-   * next resolve runs the helper again and an age limit keeps applying.
-   *
-   * @param {{ command: string[], cacheLastKnownGood?: boolean }} ref
-   * @param {string} key
-   * @param {string} label
-   * @param {string} cacheKey
-   */
   function fetch(ref, key, label, cacheKey) {
     const attempt = start(ref.command, label);
     const useCache = Boolean(ref.cacheLastKnownGood) && cache !== undefined;
@@ -493,11 +380,6 @@ export function createCommandSecretProvider(
     return entry;
   }
 
-  /**
-   * @param {Promise<string>} promise
-   * @param {AbortSignal | undefined} signal
-   * @param {string} label
-   */
   function waitFor(promise, signal, label) {
     if (signal === undefined) return promise;
     return new Promise((resolve, reject) => {
@@ -517,30 +399,19 @@ export function createCommandSecretProvider(
   }
 
   return {
-    /**
-     * @param {{ command: string[], cacheLastKnownGood?: boolean }} ref
-     * @param {{ key: string, label: string, signal?: AbortSignal, cacheKey?: string }} options
-     *   key: the memo and single-flight key. cacheKey: names the last-known-good entry; key when unset.
-     */
-    async resolve(ref, { key, label, signal, cacheKey = key } = /** @type {any} */ ({})) {
+    async resolve(ref, { key, label, signal, cacheKey = key } = {}) {
       if (closed) throw new SecretCommandError("secret-command-closed", { label });
       const refusal = argvRefusal(ref?.command, platform);
       if (refusal !== undefined) throw new SecretCommandError(refusal, { label });
       if (typeof key !== "string" || key === "") throw new TypeError("resolve needs a key");
       if (signal?.aborted) throw new SecretCommandError("secret-command-abandoned", { label });
-      if (memo.has(key)) return /** @type {string} */ (memo.get(key));
+      if (memo.has(key)) return memo.get(key);
       const entry = inFlight.get(key) ?? fetch(ref, key, label, cacheKey);
       return waitFor(entry.promise, signal, label);
     },
 
     describe: describeCommandRef,
 
-    /**
-     * After a refused sign-in: drops a settled value so the next resolve fetches again (a no-op
-     * while that key is in flight). This process serves the key's last-known-good entry no more
-     * until a fresh value replaces it, and the entry is deleted once the writes already started
-     * settle, so a later process does not serve it either.
-     */
     invalidate(key) {
       if (!inFlight.has(key)) memo.delete(key);
       const entryKey = cacheKeys.get(key);
@@ -560,7 +431,6 @@ export function createCommandSecretProvider(
       );
     },
 
-    /** Ends every in-flight process tree, forgets every value and waits for pending cache writes. */
     async close() {
       closed = true;
       for (const entry of inFlight.values()) entry.stop();

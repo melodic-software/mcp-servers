@@ -1,11 +1,5 @@
 import { effectiveSettings, scriptSettings, writeSettings } from "./defaults.mjs";
 
-/**
- * What describe_environments reports for one bound environment, and what setup's `check --effective`
- * prints: the config after the defaults merge, with caFile as set or not and no secret reference.
- *
- * @param {import('./registration.mjs').BoundEnvironment} binding
- */
 export const describeEnvironment = (binding) => ({
   environment: binding.environment,
   databases: [...binding.databases],
@@ -33,19 +27,16 @@ export const describeEnvironment = (binding) => ({
   ...describeSettings(effectiveSettings(binding)),
 });
 
-/** The timeouts a write runs under: write.limits over the read limits. */
 function writeLimits(binding) {
   const { requestTimeoutMs, lockTimeoutMs, wallClockMs } = writeSettings(binding).limits;
   return { requestTimeoutMs, lockTimeoutMs, wallClockMs };
 }
 
-/** The script mode in force, with the size cap and limits a script run gets when it is on. */
 function describeScripts(binding) {
   const { mode, maxBytes, limits } = scriptSettings(binding);
   return mode === "approve" ? { mode, maxBytes, limits: { ...limits } } : { mode };
 }
 
-/** The limits and connection settings in force; caFile is reported as set or not, never as a path. */
 function describeSettings({ limits, connection }) {
   return {
     limits: {

@@ -36,7 +36,6 @@ function setup() {
   return { request };
 }
 
-/** Sends each message as one stdio line and returns the responses keyed by id. */
 async function overStdio(messages) {
   const server = createServer({ state: { environments: new Map() }, skills });
   const input = new PassThrough();

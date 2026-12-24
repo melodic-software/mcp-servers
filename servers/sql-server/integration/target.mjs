@@ -56,7 +56,6 @@ export function fixtureBatches(target, { reader, readerPassword, writer, writerP
   ];
 }
 
-/** A third database that a registration serves as a second environment, through a second login. */
 export const SECOND_ENVIRONMENT_DATABASE = "beta";
 
 export function secondEnvironmentBatches({ secondReader, secondReaderPassword }) {
@@ -72,7 +71,6 @@ export function secondEnvironmentBatches({ secondReader, secondReaderPassword })
   ];
 }
 
-/** A database for the write-bound checks, whose tables carry an AFTER trigger, a cascade and a slow trigger. */
 export const WRITE_BOUND_DATABASE = "bounds";
 
 export function writeBoundBatches({ reader, writer }) {
@@ -115,7 +113,6 @@ export function writeBoundBatches({ reader, writer }) {
   ];
 }
 
-/** The write-bound tables as they stand, read as the admin login. */
 export const WRITE_BOUND_STATE = `SELECT
   (SELECT COUNT(*) FROM ${WRITE_BOUND_DATABASE}.dbo.parent) AS parentRows,
   (SELECT COUNT(*) FROM ${WRITE_BOUND_DATABASE}.dbo.child) AS childRows,
@@ -127,13 +124,6 @@ export const WRITE_BOUND_STATE = `SELECT
   (SELECT COUNT(*) FROM ${WRITE_BOUND_DATABASE}.dbo.guarded) AS guardedRows,
   (SELECT name FROM ${WRITE_BOUND_DATABASE}.dbo.slow WHERE id = 1) AS slowName;`;
 
-/**
- * A database for the script-tier checks: a table with an AFTER trigger, a parent whose foreign
- * key cascades, a LOB table, and a Service Broker queue and service with one committed dialog, so
- * a SEND a dry run lets through would show in the queue. The writer gets DDL rights here, RECEIVE
- * on the queue (SEND needs it on the sending service's queue), the server permission the script
- * signature reads the transaction views with, and VIEW ANY DEFINITION for the server triggers.
- */
 export const SCRIPTS_DATABASE = "scripts";
 export function scriptBatches({ reader, writer }) {
   return [
@@ -179,7 +169,6 @@ export function scriptBatches({ reader, writer }) {
   ];
 }
 
-/** The script database's schema and data as they stand, the queue and the transmission queue included, read as the admin login. */
 export const SCRIPTS_STATE = `SELECT
   (SELECT COUNT(*) FROM ${SCRIPTS_DATABASE}.sys.objects WHERE is_ms_shipped = 0) AS objects,
   (SELECT COUNT(*) FROM ${SCRIPTS_DATABASE}.sys.columns AS c JOIN ${SCRIPTS_DATABASE}.sys.objects AS o ON o.object_id = c.object_id WHERE o.is_ms_shipped = 0) AS columns,
@@ -196,7 +185,6 @@ export const SCRIPTS_STATE = `SELECT
   (SELECT COUNT(*) FROM ${SCRIPTS_DATABASE}.sys.transmission_queue) AS transmissionRows,
   (SELECT CAST(is_broker_enabled AS int) FROM sys.databases WHERE name = N'${SCRIPTS_DATABASE}') AS brokerEnabled;`;
 
-/** A database user with no login, in app's db_datareader alone, for reads run under EXECUTE AS USER. */
 export function impersonatedReaderBatches({ labReader }) {
   return [
     "USE [app];",
@@ -206,7 +194,6 @@ export function impersonatedReaderBatches({ labReader }) {
   ];
 }
 
-/** Every login the server accepted since it started; the counter named Logins/sec is cumulative. */
 export const LOGIN_COUNT = `SELECT cntr_value FROM sys.dm_os_performance_counters
 WHERE counter_name = N'Logins/sec' AND object_name LIKE N'%General Statistics%';`;
 

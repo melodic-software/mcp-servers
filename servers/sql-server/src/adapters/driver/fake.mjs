@@ -67,24 +67,6 @@ function deliverStatementReply(reply, request, onColumns, onRow) {
   request.finish(request.canceled ? canceledError() : undefined);
 }
 
-/**
- * A Driver for tests, at the port. Every statement answers with rows (or what answer returns),
- * every batch with none except the @@TRANCOUNT probe, which reports trancount.
- *
- * - hang: a statement waits until it is cancelled.
- * - connectHang: open never finishes until aborted; closing the half-open connection reports
- *   its end only when closeEnds is true.
- * - connectError(attempt, target): a DriverError (or its { kind, number, transient } fields) to fail open with.
- * - answer(sql, context): rows, an Error to fail with, or 'hang', for a statement or a batch.
- * - lossAfterSend(sql): true ends the connection once the statement is sent.
- * - openThrows, closeThrows: an error open or close throws synchronously.
- *
- * log holds every open, request, cancel, reset and close in order; connects() counts opens
- * that reached the server, sends() counts statements sent.
- * load() gives the same behavior as a tedious-shaped module, for createTediousExecutor.
- *
- * @param {object} [options]
- */
 export function createFakeDriver({
   rows = [],
   hang = false,
@@ -174,7 +156,6 @@ export function createFakeDriver({
         log.push({ event: "request", id, batch: !statement, sql, parameters: params });
         if (ended) return Promise.reject(closedRequestError());
         return new Promise((resolve, reject) => {
-          /** @type {{ resolve: () => void, reject: (error: Error) => void, canceled: boolean, finish?: (error?: Error) => void }} */
           const request = { resolve, reject, canceled: false };
           current = request;
           request.finish = (error) => {
@@ -250,7 +231,6 @@ export function createFakeDriver({
   };
 }
 
-/** The same fake behind a tedious-shaped module, so createTediousExecutor can drive it. */
 function tediousShaped(openCore) {
   class Request extends EventEmitter {
     constructor(sql, callback) {

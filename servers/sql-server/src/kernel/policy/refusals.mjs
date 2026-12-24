@@ -1,4 +1,3 @@
-/** Each refusal code a tool call can return, with the next step it suggests. */
 export const REFUSALS = Object.freeze({
   "config-invalid":
     "fix the config file the message names; the fix's narrowing keys apply on the next call and its widening keys wait for the next server start, and a first valid config after an invalid start waits whole",
@@ -46,12 +45,7 @@ export const REFUSALS = Object.freeze({
   "policy-error": "the policy check failed, so the call was refused; report the message",
 });
 
-/** A call refused before it reached a database. */
 export class ToolInputError extends Error {
-  /**
-   * @param {string} message
-   * @param {{ code?: keyof typeof REFUSALS, environment?: string }} [details]
-   */
   constructor(message, { code = "invalid-arguments", environment } = {}) {
     super(message);
     this.name = "ToolInputError";
@@ -60,7 +54,6 @@ export class ToolInputError extends Error {
     this.environment = environment;
   }
 
-  /** What an isError result carries beside the message text. */
   get refusal() {
     return {
       code: this.code,

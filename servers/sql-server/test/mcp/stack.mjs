@@ -17,7 +17,6 @@ export const ENV = {
   ALPHA_WRITE_PASSWORD: "writer-password",
 };
 
-/** The stats key of alpha's read pool. */
 export const ALPHA_READ = poolKey(
   "alpha",
   principalKey({ type: "sql-login", user: { env: "ALPHA_USER" } }),
@@ -38,10 +37,6 @@ const environment = (name, fields) => ({
   ...fields,
 });
 
-/**
- * The server over the fake driver, one PoolRegistry for every environment, the system clock, and
- * an in-memory audit sink (audit: null serves none). lines holds every stderr line.
- */
 export function stack({
   driver = {},
   environments = { alpha: {} },
@@ -95,18 +90,12 @@ export function stack({
   return { fake, lines, registry, server, served };
 }
 
-/** An environment that takes scripts, local so it needs no audit sink. */
 export const SCRIPTS_ON = Object.freeze({
   local: true,
   expect: { serverName: "ALPHA" },
   scripts: { mode: "approve" },
 });
 
-/**
- * The stack over a fake server that runs scripts: BEGIN, COMMIT and ROLLBACK move @@TRANCOUNT,
- * every probe reads the log records the batches built in database 5, and onBatch(text, server)
- * answers each script batch (an Error fails it; server.records counts log records).
- */
 export function scriptStack({
   onBatch = (_text, server) => {
     server.records += 3;
@@ -152,7 +141,6 @@ export const cancel = (requestId) => ({
   params: { requestId, reason: "the user stopped it" },
 });
 
-/** serveStdio over in-memory streams: send(message) writes a line; messages() parses what was written. */
 export function stdio(server) {
   const input = new PassThrough();
   const output = new PassThrough();

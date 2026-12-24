@@ -20,7 +20,6 @@ const parseConfig = createConfigParser(
   JSON.parse(readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8")),
 );
 
-/** How long the watcher waits after the last event before it reports a change, and how often the poll fallback stats the file. */
 const WATCH_DEBOUNCE_MS = 100;
 const WATCH_POLL_MS = 2_000;
 const STATE_APP_DIR = "sql-server-mcp";
@@ -43,7 +42,6 @@ function realpath(path, failure) {
   }
 }
 
-/** The config's real path, refused when it resolves inside the project directory the agent can write. */
 function resolveConfig(configPath, projectDir) {
   if (typeof configPath !== "string" || configPath === "") {
     throw new ConfigError("--config <path> is required");
@@ -58,23 +56,9 @@ function resolveConfig(configPath, projectDir) {
   return file;
 }
 
-/**
- * Config bytes to a parsed config: text decoding, the literal-secret scan, the schema and the
- * cross-key rules, each failure a ConfigError that quotes no value.
- *
- * @param {Uint8Array} bytes
- * @param {string} source How a message names the text.
- */
 export const parseConfigBytes = (bytes, source) =>
   parseConfig(parseConfigText(Buffer.from(bytes).toString("utf8"), source));
 
-/**
- * The project directory the config may not lie inside, the same for the server and setup:
- * explicit --project-dir when set, else the working directory.
- *
- * @param {string | undefined} [projectDir]
- * @param {string} [cwd]
- */
 export const projectDirOf = (projectDir, cwd = process.cwd()) =>
   typeof projectDir === "string" && projectDir !== "" ? projectDir : cwd;
 
@@ -89,22 +73,6 @@ function absoluteOrUndefined(value) {
   return typeof value === "string" && value !== "" && isAbsolute(value) ? value : undefined;
 }
 
-/**
- * Resolves the server's state directory (used for reload-state.json and last-known-good secret cache):
- * 1. Explicit `stateDir` (`--state-dir`) when it is an absolute path.
- * 2. On Windows: `%LOCALAPPDATA%\sql-server-mcp`, else `%USERPROFILE%\AppData\Local\sql-server-mcp`.
- * 3. On POSIX: `$XDG_STATE_HOME/sql-server-mcp`, else `$HOME/.local/state/sql-server-mcp`.
- * 4. When `env` is `process.env` (or `home` is provided), falls back to `os.homedir()`.
- * Returns `undefined` when no absolute state directory can be resolved.
- *
- * @param {{
- *   stateDir?: string,
- *   env?: Record<string, string | undefined>,
- *   platform?: string,
- *   home?: string,
- * }} [options]
- * @returns {string | undefined}
- */
 export function resolveStateDir({
   stateDir,
   env = process.env,
@@ -142,30 +110,12 @@ const realOrUndefined = (path) => {
   }
 };
 
-/**
- * An allowedProjectRoots entry as a config in force compares it, read once per config: its real
- * path through links, junctions and short names, or, when it does not resolve, its normalized
- * text (real: false), so a directory created there later holds what lies under that text.
- * Undefined when it is relative.
- *
- * @param {string} root
- * @returns {{ path: string, real: boolean } | undefined}
- */
 export function resolveProjectRoot(root) {
   if (!isAbsolute(root)) return undefined;
   const real = realOrUndefined(root);
   return real === undefined ? { path: resolve(root), real: false } : { path: real, real: true };
 }
 
-/**
- * Whether the project directory, resolved through its links on this call, lies inside one of the
- * root paths resolveProjectRoot returned, without regard to case on Windows. A project directory
- * that does not resolve is outside every root.
- *
- * @param {string} projectDir
- * @param {readonly string[]} roots
- * @returns {{ allowed: boolean, projectDir: string }} projectDir: the resolved path, or the given one when it does not resolve.
- */
 export function projectInsideRoots(projectDir, roots) {
   const project = realOrUndefined(projectDir);
   if (project === undefined) return { allowed: false, projectDir };
@@ -183,18 +133,6 @@ export function loadConfig(configPath, { projectDir = projectDirOf() } = {}) {
   return parseConfig(parseConfigText(text, `--config ${configPath}`));
 }
 
-/**
- * The config file as a ConfigSource. Every read re-resolves the real path and repeats the
- * outside-the-project check. The watcher watches the file's directory (an atomic-rename save
- * replaces the file's inode) with a debounce, and a poll compares the file's markers for paths
- * where directory events do not arrive; both only call onChange, so a missed event costs nothing
- * beyond the stat each call makes. replace writes a temporary file beside the real file, then
- * renames it over, keeping the file's mode.
- *
- * @param {string} configPath The --config value.
- * @param {{ projectDir?: string }} [options]
- * @returns {import('../../kernel/ports/ports.mjs').ConfigSource}
- */
 export function createFileConfigSource(configPath, { projectDir = projectDirOf() } = {}) {
   const markers = (path) => {
     const stat = statSync(path);
@@ -261,17 +199,8 @@ export function createFileConfigSource(configPath, { projectDir = projectDirOf()
   };
 }
 
-/** The file another process reads to learn the running server's held widening and closed environments (G3). */
 export const RELOAD_STATE_FILE = "reload-state.json";
 
-/**
- * Writes the held-widening and closed-environment state under dir by temporary file and rename,
- * owner-only on POSIX, or removes it when state is undefined. It names config pointers, environment
- * names and fingerprints, never a value.
- *
- * @param {string} dir An absolute state directory.
- * @param {{ fingerprint?: string, pending: string[], narrowingHeld?: string[], closed?: string[], since: string } | undefined} state
- */
 export function writeReloadState(dir, state) {
   const file = join(dir, RELOAD_STATE_FILE);
   if (state === undefined) {

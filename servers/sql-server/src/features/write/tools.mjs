@@ -36,12 +36,10 @@ const expectedRowsProperty = (description) => ({
   description,
 });
 
-/** The process's preview tokens: preview_write issues them and write takes them. */
 const PREVIEW_TOKENS = createPreviewTokens();
 
 const nowOf = (clock) => clock?.now() ?? Date.now();
 
-/** The checked statement with the server's row bound, or the refusal. */
 function prepared(binding, sql, expectedRows) {
   const verdict = prepareWrite(sql, { expectedRows });
   if (!verdict.ok) {
@@ -53,11 +51,9 @@ function prepared(binding, sql, expectedRows) {
   return verdict;
 }
 
-/** Whether a write of expectedRows rows needs a preview token on this binding. */
 const needsToken = (binding, expectedRows) =>
   binding.write?.confirmAbove !== undefined && expectedRows > binding.write.confirmAbove;
 
-/** acceptedClients is a heuristic: the client reports its own name. */
 function acceptClient({ environment, acceptedClients }, client) {
   if (acceptedClients === undefined || (client !== undefined && acceptedClients.includes(client)))
     return;
@@ -67,7 +63,6 @@ function acceptClient({ environment, acceptedClients }, client) {
   );
 }
 
-/** Refuses a write that needs a preview token and names none; spends nothing. */
 function requireToken(binding, args) {
   if (!needsToken(binding, args.expectedRows) || args.previewToken !== undefined) return;
   throw new ToolInputError(
@@ -79,7 +74,6 @@ function requireToken(binding, args) {
   );
 }
 
-/** Spends the preview token; run only once every check before send has passed, so a refused write keeps it. */
 function takeToken(binding, database, args, now) {
   const { environment } = binding;
   if (!needsToken(binding, args.expectedRows)) return;
@@ -104,11 +98,9 @@ function takeToken(binding, database, args, now) {
   }
 }
 
-/** Reads a property from a caught error value without assuming it is a non-null object. */
 const errorField = (error, key) =>
   typeof error === "object" && error !== null ? error[key] : undefined;
 
-/** Writes the pending record before anything is sent; a sink that cannot record refuses the write. */
 async function openRecord(audit, fields) {
   try {
     return (await audit.pending(fields)).id;
@@ -199,7 +191,6 @@ async function finalizeWriteOutcome({ audit, pendingId, result }) {
   throw result.error;
 }
 
-/** @returns {Promise<boolean>} false when the sink could not record the outcome. */
 async function closeRecord(audit, pendingId, fields) {
   if (audit === undefined) return true;
   try {
@@ -210,7 +201,6 @@ async function closeRecord(audit, pendingId, fields) {
   }
 }
 
-/** @type {import('../../kernel/policy/tool-registry.mjs').ToolEntry[]} */
 export const WRITE_TOOLS = [
   {
     definition: {
@@ -377,7 +367,6 @@ const toObjects = ({ columns, rows }) =>
 const NO_ROWS = Object.freeze({ columns: [], rows: [], truncated: false });
 const displayName = (schema, name) => (schema === undefined ? name : `${schema}.${name}`);
 
-/** @param {import('../../kernel/session/session.mjs').Session} session */
 export const previewOperations = (session) => ({
   async previewWrite({ database, schema, name }, { signal, startedAt } = {}) {
     const params = { schema, name };
@@ -423,7 +412,6 @@ const isVerdictColumns = (columns) =>
   columns[1] === "affected" &&
   columns[2] === VERDICT_MARKER_COLUMN;
 
-/** What each guard refusal tells the caller; the guards throw before BEGIN TRANSACTION, so nothing changed. */
 const REFUSED = new Map([
   [
     GUARD_REFUSALS.insteadOf,
@@ -435,7 +423,6 @@ const REFUSED = new Map([
   ],
 ]);
 
-/** The guard refusal a write batch error is, matched by number and exact text, or undefined. */
 const guardRefusal = (error, writeStatementIndex = 0) =>
   [...REFUSED].find(
     ([{ number, text }]) =>
@@ -445,11 +432,6 @@ const guardRefusal = (error, writeStatementIndex = 0) =>
       error.message === text,
   )?.[1];
 
-/**
- * The outcome of a write that did not commit, from where it stopped: before the write batch was
- * sent, at one of the write batch's guards (refused), or anywhere after (unknown). A server error
- * inside the write batch stays unknown: a trigger can commit before the error ends the batch.
- */
 function failed(error, { writeStatementIndex = 0, saved } = {}) {
   const imageFields =
     saved === undefined ? {} : { beforeImage: saved.file, beforeImageRows: saved.rowCount };
@@ -476,7 +458,6 @@ function failed(error, { writeStatementIndex = 0, saved } = {}) {
   };
 }
 
-/** Extracts target columns, rows, and optional MERGE actions from the marker-tagged before-image set. */
 function extractCapturedRows(capturedSet, fallbackColumns, withAction) {
   const unmarkedColumns = capturedSet.columns.slice(1);
   const unmarkedRows = capturedSet.rows.map((row) => row.slice(1));
@@ -676,9 +657,7 @@ async function runBeforeImageWrite(session, request, options) {
   const state = {
     describedColumns: [],
     markerCol: "",
-    /** @type {{ file: string, rowCount: number } | undefined} */
     saved: undefined,
-    /** @type {unknown} */
     saveError: undefined,
     rolledBackForSave: false,
     captureMissing: false,
@@ -712,15 +691,7 @@ async function runBeforeImageWrite(session, request, options) {
   return interpretBeforeImageOutcome(sets, state, expectedRows);
 }
 
-/** @param {import('../../kernel/session/session.mjs').Session} session */
 export const writeOperations = (session) => ({
-  /**
-   * Sends the write batch, then COMMIT as its own round trip, on one connection. When `beforeImage`
-   * is supplied, describes the target columns first, captures pre-write rows into a table variable
-   * inside the write batch, persists and fsyncs the before-image before COMMIT, and rolls back if
-   * persistence fails. Resolves with the outcome, an OutcomeError beside every outcome but
-   * committed; rejects only for a cancel before send.
-   */
   async write(
     { database, sql, expectedRows, kind, unapproved = false, beforeImage },
     { signal, startedAt } = {},

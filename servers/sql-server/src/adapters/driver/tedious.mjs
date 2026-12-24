@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { DriverError } from "../../kernel/session/driver-error.mjs";
 import { LOGIN_FAILED } from "../../kernel/session/pool-registry.mjs";
 
-/** How long close() and reset() wait for the driver before giving up on the connection. */
 const ADAPTER_DEADLINE_MS = 5_000;
 
 const ENCRYPT = Object.freeze({ strict: "strict", mandatory: true, optional: false });
@@ -20,10 +19,6 @@ const UNREACHABLE_CODE = new Set([
   "EPIPE",
 ]);
 
-/**
- * Picks the server error number for a failed sign-in, preferring a specific error (such as 4060
- * or 40613) over the generic 18456 wrapper regardless of TDS errorMessage event order.
- */
 export function selectLoginErrorNumber(current, incoming) {
   if (typeof incoming !== "number") return current;
   if (current === undefined) return incoming;
@@ -38,10 +33,6 @@ const causeCodes = (error) => {
   return cause.code === undefined ? [] : [cause.code];
 };
 
-/**
- * The connection error classified. loginNumber is the server error number the driver reported
- * during sign-in, since the sign-in error itself carries none.
- */
 export function classifyConnectError(error, loginNumber) {
   const codes = causeCodes(error);
   const message = error?.message ?? "the connection failed";
@@ -81,7 +72,6 @@ const LOST_CODE = new Set([
   ...UNREACHABLE_CODE,
 ]);
 
-/** A socket, TLS or Node system error reaching a request, as against an error the server returned. */
 const isConnectionLoss = (error) =>
   typeof error?.code === "string" &&
   (LOST_CODE.has(error.code) || TLS_CODE.test(error.code) || typeof error.syscall === "string");
@@ -97,13 +87,6 @@ export function classifyRequestError(error) {
   return new DriverError(message, { kind: "server", number: error?.number, code: error?.code });
 }
 
-/**
- * The tedious connection config for one target. caFile is read here, at each open, into a
- * fresh CA list that replaces the default one.
- *
- * @param {import('../../kernel/ports/ports.mjs').DriverTarget} target
- * @param {{ readFile?: (path: string) => Buffer }} [io]
- */
 export function tediousConfig(target, { readFile = readFileSync } = {}) {
   const { tls } = target;
   let ca;
@@ -154,7 +137,6 @@ function deadline(promise, ms, onExpire) {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Watches a connection from construction, so an end the driver reports during connect is not missed. */
 function track(connection) {
   const state = { broken: false };
   state.ended = new Promise((resolve) =>
@@ -222,13 +204,6 @@ function wrap(module, connection, state) {
   };
 }
 
-/**
- * The Driver port over a tedious-shaped module: { Connection, Request, TYPES }.
- *
- * @param {{ load?: () => Promise<object>, readFile?: (path: string) => Buffer }} [options]
- *   load defaults to importing tedious on the first open.
- * @returns {import('../../kernel/ports/ports.mjs').Driver}
- */
 export function createTediousDriver({ load = loadTedious, readFile } = {}) {
   let loaded;
   const module = () => {
