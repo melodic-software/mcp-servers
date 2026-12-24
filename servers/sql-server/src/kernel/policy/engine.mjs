@@ -70,35 +70,27 @@ function resolveDatabase(binding, statementClass, requested) {
   return requested;
 }
 
-export function decide(state, statementClass, args) {
-  if (state.failure !== undefined)
-    throw new ToolInputError(state.failure, { code: "config-invalid" });
-  const environment = resolveEnvironment(state, args.environment);
-  const binding = state.environments.get(environment);
-  if (statementClass === "write" && binding.write === undefined) {
+function assertWriteAllowed(state, environment, binding, args) {
+  if (binding.write === undefined) {
     const message = state.write
       ? `environment ${environment} has no write block naming a write login, so it takes no writes even on a registration started with --write`
       : WRITE_NOT_OPTED_IN;
     throw new ToolInputError(message, { code: "write-not-opted-in", environment });
   }
-  if (statementClass === "write" && binding.write.mode === "off") {
+  if (binding.write.mode === "off") {
     throw new ToolInputError(
       `environment ${environment} has write.mode off, so it takes no writes`,
       { code: "write-not-opted-in", environment },
     );
   }
-  if (
-    statementClass === "write" &&
-    args.scriptText !== undefined &&
-    binding.scripts?.mode !== "approve"
-  ) {
+  if (args.scriptText !== undefined && binding.scripts?.mode !== "approve") {
     throw new ToolInputError(
       `environment ${environment} does not set scripts.mode approve, so it takes no scripts`,
       { code: "scripts-not-opted-in", environment },
     );
   }
-  const { maxRows } = binding.write ?? {};
-  if (statementClass === "write" && maxRows !== undefined && args.expectedRows > maxRows) {
+  const { maxRows } = binding.write;
+  if (maxRows !== undefined && args.expectedRows > maxRows) {
     throw new ToolInputError(
       `environment ${environment} allows a write to expect at most ${maxRows} rows (write.maxRows)`,
       {
@@ -107,5 +99,13 @@ export function decide(state, statementClass, args) {
       },
     );
   }
+}
+
+export function decide(state, statementClass, args) {
+  if (state.failure !== undefined)
+    throw new ToolInputError(state.failure, { code: "config-invalid" });
+  const environment = resolveEnvironment(state, args.environment);
+  const binding = state.environments.get(environment);
+  if (statementClass === "write") assertWriteAllowed(state, environment, binding, args);
   return { environment, database: resolveDatabase(binding, statementClass, args.database) };
 }

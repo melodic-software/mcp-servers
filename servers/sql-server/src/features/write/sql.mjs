@@ -1,4 +1,5 @@
-import { WRITE_MAX_ROWS_CEILING } from "../../kernel/config/semantics.mjs";
+import { assertExpectedRows } from "../../kernel/config/semantics.mjs";
+import { quoteIdent } from "../../kernel/policy/tokens.mjs";
 
 const OBJECT_SCHEMA = "COALESCE(@schema, SCHEMA_NAME())";
 
@@ -49,17 +50,19 @@ const EVENTS = Object.freeze({
 
 const guard = (condition, { number, text }) => [condition, `  THROW ${number}, N'${text}', 1;`];
 
-export function writeBatch(statement, expectedRows, kind, { unapproved = false } = {}) {
-  if (
-    !Number.isInteger(expectedRows) ||
-    expectedRows < 0 ||
-    expectedRows > WRITE_MAX_ROWS_CEILING
-  ) {
-    throw new RangeError(`expectedRows must be an integer from 0 to ${WRITE_MAX_ROWS_CEILING}`);
-  }
+function guardedBatch({
+  statement,
+  expectedRows,
+  kind,
+  unapproved,
+  declarations = [],
+  captured = [],
+  verdictColumns = "",
+}) {
   const events = EVENTS[kind].map((event) => `N'${event}'`).join(", ");
   return [
     "DECLARE @affected bigint;",
+    ...declarations,
     ...(unapproved
       ? guard(
           "IF EXISTS (SELECT 1 FROM sys.servers WHERE server_id <> 0)",
@@ -75,8 +78,14 @@ export function writeBatch(statement, expectedRows, kind, { unapproved = false }
     statement,
     "SET @affected = ROWCOUNT_BIG();",
     `IF @affected <> ${expectedRows} ROLLBACK TRANSACTION;`,
-    `SELECT CAST(CASE WHEN @affected = ${expectedRows} THEN 1 ELSE 0 END AS bit) AS [matched], @affected AS [affected];`,
+    ...captured,
+    `SELECT CAST(CASE WHEN @affected = ${expectedRows} THEN 1 ELSE 0 END AS bit) AS [matched], @affected AS [affected]${verdictColumns};`,
   ].join("\n");
+}
+
+export function writeBatch(statement, expectedRows, kind, { unapproved = false } = {}) {
+  assertExpectedRows(expectedRows);
+  return guardedBatch({ statement, expectedRows, kind, unapproved });
 }
 
 export const BEFORE_IMAGE_VAR = "@__sql_server_before";
@@ -94,7 +103,6 @@ export const DESCRIBE_TARGET_COLUMNS =
   "FROM sys.dm_exec_describe_first_result_set(@tsql, NULL, 0) ORDER BY column_ordinal;";
 
 const UNSUPPORTED_OUTPUT_TYPES = new Set(["text", "ntext", "image"]);
-const quoteIdent = (name) => `[${String(name).replaceAll("]", "]]")}]`;
 
 function resolveColumnSqlType(name, systemType, userTypeSchema, userTypeName) {
   const lower = typeof systemType === "string" ? systemType.toLowerCase() : "";
@@ -170,13 +178,7 @@ export function writeBatchWithBeforeImage(
   columns,
   { unapproved = false } = {},
 ) {
-  if (
-    !Number.isInteger(expectedRows) ||
-    expectedRows < 0 ||
-    expectedRows > WRITE_MAX_ROWS_CEILING
-  ) {
-    throw new RangeError(`expectedRows must be an integer from 0 to ${WRITE_MAX_ROWS_CEILING}`);
-  }
+  assertExpectedRows(expectedRows);
   const withAction = kind === "MERGE";
   const actionCol = withAction ? uniqueColumnName(columns, "__sql_server_action") : undefined;
   const markerCol = beforeImageMarkerColumn(columns);
@@ -190,28 +192,17 @@ export function writeBatchWithBeforeImage(
     ...columns.map(({ name }) => quoteIdent(name)),
   ].join(", ");
   const whereAction = withAction ? ` WHERE ${quoteIdent(actionCol)} IN (N'UPDATE', N'DELETE')` : "";
-  const events = EVENTS[kind].map((event) => `N'${event}'`).join(", ");
-  return [
-    "DECLARE @affected bigint;",
-    `DECLARE ${BEFORE_IMAGE_VAR} TABLE (${defs.join(", ")});`,
-    ...(unapproved
-      ? guard(
-          "IF EXISTS (SELECT 1 FROM sys.servers WHERE server_id <> 0)",
-          GUARD_REFUSALS.linkedServer,
-        )
-      : []),
-    "IF EXISTS (SELECT 1 FROM sys.triggers AS tr JOIN sys.trigger_events AS te ON te.object_id = tr.object_id",
-    ...guard(
-      `  WHERE tr.is_instead_of_trigger = 1 AND tr.is_disabled = 0 AND te.type_desc IN (${events}))`,
-      GUARD_REFUSALS.insteadOf,
-    ),
-    "BEGIN TRANSACTION;",
+  return guardedBatch({
     statement,
-    "SET @affected = ROWCOUNT_BIG();",
-    `IF @affected <> ${expectedRows} ROLLBACK TRANSACTION;`,
-    `IF @affected = ${expectedRows} SELECT ${selectCols} FROM ${BEFORE_IMAGE_VAR}${whereAction};`,
-    `SELECT CAST(CASE WHEN @affected = ${expectedRows} THEN 1 ELSE 0 END AS bit) AS [matched], @affected AS [affected], CAST(1 AS bit) AS ${quoteIdent(VERDICT_MARKER_COLUMN)};`,
-  ].join("\n");
+    expectedRows,
+    kind,
+    unapproved,
+    declarations: [`DECLARE ${BEFORE_IMAGE_VAR} TABLE (${defs.join(", ")});`],
+    captured: [
+      `IF @affected = ${expectedRows} SELECT ${selectCols} FROM ${BEFORE_IMAGE_VAR}${whereAction};`,
+    ],
+    verdictColumns: `, CAST(1 AS bit) AS ${quoteIdent(VERDICT_MARKER_COLUMN)}`,
+  });
 }
 
 export const COMMIT_BATCH =

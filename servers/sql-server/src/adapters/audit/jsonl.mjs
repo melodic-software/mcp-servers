@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 
 import { BEFORE_IMAGE_RETENTION_DAYS } from "../../kernel/config/defaults.mjs";
 import { redactBeforeImageRows } from "../../kernel/policy/redactor.mjs";
+import { compareCodeUnits } from "../../kernel/policy/values.mjs";
 import {
   AuditUnavailableError,
   beforeImageRecord,
@@ -30,7 +31,6 @@ export const AUDIT_HOME = "sql-server";
 export const BEFORE_IMAGES_DIR = "before-images";
 
 const isString = (value) => typeof value === "string";
-const compareStrings = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function parseLine(line) {
   try {
@@ -145,12 +145,10 @@ export function createJsonlAuditSink({
     { protect, textFor, pendingId, unlinkOnFailure = false },
   ) {
     let handle;
-    let opened = false;
     let written = false;
     let causeClass = "write failed";
     try {
       handle = await fs.open(file, flags, OWNER_ONLY);
-      opened = true;
       causeClass = "protect failed";
       await protect?.(file);
       causeClass = "write failed";
@@ -163,10 +161,9 @@ export function createJsonlAuditSink({
       await handle.sync();
       causeClass = "write failed";
       await handle.close();
-      handle = undefined;
     } catch (error) {
       await handle?.close().catch(() => undefined);
-      if (opened && unlinkOnFailure) await fs.unlink(file).catch(() => undefined);
+      if (handle !== undefined && unlinkOnFailure) await fs.unlink(file).catch(() => undefined);
       throw new AuditUnavailableError(causeClass, dir, {
         cause: error,
         pendingId: written ? pendingId : undefined,
@@ -324,7 +321,7 @@ export function createJsonlAuditSink({
       const pending = new Map();
       const closed = new Set();
       let corruptLines = 0;
-      const auditFiles = names.filter((n) => AUDIT_FILE.test(n)).sort(compareStrings);
+      const auditFiles = names.filter((n) => AUDIT_FILE.test(n)).sort(compareCodeUnits);
       for (const name of auditFiles) {
         const text = await fs.readFile(join(home, name), "utf8").catch(readFailed);
         for (const line of text.split("\n")) {

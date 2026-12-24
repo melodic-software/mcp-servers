@@ -1,7 +1,6 @@
 const MARK = "[redacted]";
 const ESCAPE_LEVELS = 3;
 const MIN_BASE64_RUN = 8;
-const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 export const MIN_SUBSTRING_LENGTH = 4;
 
@@ -68,6 +67,9 @@ const markValue = (value, bareQuote = "") => {
     : `${bareQuote}${MARK}${bareQuote}`;
 };
 
+const maskPair = (_match, key, separator) => `${key}${separator}${MARK}`;
+const maskPairValue = (_match, key, separator, value) => `${key}${separator}${markValue(value)}`;
+
 const escapeForJson = (value) => JSON.stringify(value).slice(1, -1);
 
 const escapeNonAscii = (value, upper) =>
@@ -76,18 +78,7 @@ const escapeNonAscii = (value, upper) =>
     return `\\u${upper ? hex.toUpperCase() : hex}`;
   });
 
-function toBase64(bytes) {
-  let out = "";
-  for (let index = 0; index < bytes.length; index += 3) {
-    const [a, b = 0, c = 0] = [bytes[index], bytes[index + 1], bytes[index + 2]];
-    const chunk = (a << 16) | (b << 8) | c;
-    out += BASE64[(chunk >> 18) & 63] + BASE64[(chunk >> 12) & 63];
-    out += index + 1 < bytes.length ? BASE64[(chunk >> 6) & 63] : "=";
-    out += index + 2 < bytes.length ? BASE64[chunk & 63] : "=";
-  }
-  return out;
-}
-
+const toBase64 = (bytes) => Buffer.from(bytes).toString("base64");
 const toBase64Url = (text) => text.replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 
 function base64Forms(value) {
@@ -155,12 +146,14 @@ function quotedForms(value) {
   return forms;
 }
 
-function replaceVariants(text, variants) {
+function replaceVariants(text, variantsByUnit) {
   let out = "";
   let last = 0;
   let index = 0;
   while (index < text.length) {
-    const hit = variants.find(([variant]) => text.startsWith(variant, index));
+    const hit = variantsByUnit
+      .get(text.charCodeAt(index))
+      ?.find(([variant]) => text.startsWith(variant, index));
     if (hit === undefined) {
       index += 1;
     } else {
@@ -175,10 +168,10 @@ function replaceVariants(text, variants) {
 export function createRedactor() {
   const registered = new Map();
   const whole = new Set();
-  let variants = [];
+  let variantsByUnit = new Map();
   const redactValues = (text) => {
     if (whole.has(text)) return MARK;
-    return variants.length === 0 ? text : replaceVariants(text, variants);
+    return variantsByUnit.size === 0 ? text : replaceVariants(text, variantsByUnit);
   };
   return {
     register(value) {
@@ -189,39 +182,26 @@ export function createRedactor() {
       } else {
         for (const variant of variantsOf(value)) registered.set(variant, MARK);
       }
-      variants = [...registered].sort(([a], [b]) => b.length - a.length);
+      variantsByUnit = Map.groupBy(
+        [...registered].sort(([a], [b]) => b.length - a.length),
+        ([variant]) => variant.charCodeAt(0),
+      );
     },
     redactValues,
     redact(text) {
       return redactValues(text)
         .replace(JSON_PASSWORD, (_match, key) => `${key}"${MARK}"`)
         .replace(URL_USERINFO, (_match, prefix) => `${prefix}${MARK}`)
-        .replace(PASSWORD_PAIR, (_match, key, separator) => `${key}${separator}${MARK}`)
-        .replace(PASSWORD_LINE, (_match, key, separator) => `${key}${separator}${MARK}`)
-        .replace(
-          PASSWORD_COLON,
-          (_match, key, separator, value) => `${key}${separator}${markValue(value)}`,
-        )
+        .replace(PASSWORD_PAIR, maskPair)
+        .replace(PASSWORD_LINE, maskPair)
+        .replace(PASSWORD_COLON, maskPairValue)
         .replace(
           QUOTED_KEY,
           (_match, key, quote, separator, value) => `${key}${separator}${markValue(value, quote)}`,
         )
-        .replace(
-          DASH_FLAG,
-          (_match, key, separator, value) => `${key}${separator}${markValue(value)}`,
-        )
-        .replace(SQL_CLIENT_LINE, (line) =>
-          line.replace(
-            SQL_CLIENT_FLAG,
-            (_match, flag, separator, value) => `${flag}${separator}${markValue(value)}`,
-          ),
-        )
-        .replace(MYSQL_CLIENT_LINE, (line) =>
-          line.replace(
-            MYSQL_CLIENT_FLAG,
-            (_match, flag, separator, value) => `${flag}${separator}${markValue(value)}`,
-          ),
-        );
+        .replace(DASH_FLAG, maskPairValue)
+        .replace(SQL_CLIENT_LINE, (line) => line.replace(SQL_CLIENT_FLAG, maskPairValue))
+        .replace(MYSQL_CLIENT_LINE, (line) => line.replace(MYSQL_CLIENT_FLAG, maskPairValue));
     },
   };
 }

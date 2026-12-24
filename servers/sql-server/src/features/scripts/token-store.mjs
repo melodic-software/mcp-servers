@@ -63,7 +63,6 @@ export function createTokenStore(options) {
         binding: { digest, environment, database, serverIdentity, principalKey, configFingerprint },
         expiresAt,
         consumed: false,
-        dryRunCompleted: false,
         signature: undefined,
       });
       return { token, expiresAt };
@@ -74,9 +73,8 @@ export function createTokenStore(options) {
         throw new TypeError("complete needs the dry-run signature as an object");
       const { entry, refusal } = live(token);
       if (refusal) return refusal;
-      if (entry.dryRunCompleted) return { ok: false, kind: "already-completed" };
+      if (entry.signature !== undefined) return { ok: false, kind: "already-completed" };
       entry.signature = structuredClone(signature);
-      entry.dryRunCompleted = true;
       return { ok: true };
     },
 
@@ -85,7 +83,7 @@ export function createTokenStore(options) {
       const { entry, refusal } = live(token);
       if (refusal) return refusal;
       entry.consumed = true;
-      if (!entry.dryRunCompleted) return { ok: false, kind: "incomplete" };
+      if (entry.signature === undefined) return { ok: false, kind: "incomplete" };
       const field = BINDING_FIELDS.find((name) => entry.binding[name] !== binding[name]);
       return field === undefined
         ? { ok: true, signature: structuredClone(entry.signature) }

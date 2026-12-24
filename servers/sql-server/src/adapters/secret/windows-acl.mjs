@@ -1,6 +1,8 @@
 import { execFile as nodeExecFile } from "node:child_process";
 import path from "node:path";
 
+import { system32Path } from "../../kernel/session/path-guard.mjs";
+
 const SYSTEM_SID = "S-1-5-18";
 const SID = /^S-1-\d+(?:-\d+)+$/;
 const SDDL = /^O:(S-1-\d+(?:-\d+)+|[A-Z]{2})D:((?:P|AI|AR)*)((?:\([^()]*\))*)$/;
@@ -63,12 +65,9 @@ export function parseVerifyOutput(text) {
 export function createWindowsAcl({ execFile = nodeExecFile, env = process.env, timeoutMs } = {}) {
   if (typeof timeoutMs !== "number" || timeoutMs <= 0)
     throw new TypeError("createWindowsAcl needs timeoutMs, a positive number");
-  const rootName = Object.keys(env).find((name) => name.toUpperCase() === "SYSTEMROOT");
-  const root = rootName === undefined ? undefined : env[rootName];
-  if (typeof root !== "string" || !path.win32.isAbsolute(root) || /^[\\/](?![\\/])/.test(root)) {
+  const system32 = system32Path(env);
+  if (system32 === undefined)
     throw new TypeError("createWindowsAcl needs SystemRoot, an absolute path, in env");
-  }
-  const system32 = path.win32.join(root, "System32");
   const icacls = path.win32.join(system32, "icacls.exe");
   const whoami = path.win32.join(system32, "whoami.exe");
   const powershell = path.win32.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
