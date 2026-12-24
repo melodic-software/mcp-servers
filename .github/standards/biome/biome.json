@@ -24,7 +24,7 @@
         "useThrowOnlyError": "error"
       },
       "suspicious": {
-        "noConsole": "error",
+        "noConsole": { "level": "error", "options": { "allow": ["error", "warn"] } },
         "noSkippedTests": "error",
         "useArraySortCompare": "error"
       }
@@ -78,6 +78,12 @@
       "bracketSpacing": true
     }
   },
+  "overrides": [
+    {
+      "includes": ["**/packages.lock.json"],
+      "formatter": { "enabled": false }
+    }
+  ],
   "assist": {
     "enabled": true,
     "actions": {
