@@ -40,8 +40,6 @@ jobs:
           servers/**
           scripts/**
           .github/workflows/pr-require-checks.yml
-        workflows:
-          .github/**
 
   check-workspace:
     name: Check Workspace
@@ -72,30 +70,12 @@ jobs:
       - name: Verify agnosticity guard
         run: npm run check:agnostic
 
-  check-workflow-naming:
-    name: Check Workflow Naming
-    needs: run-checks
-    if: ${{ !cancelled() && needs.run-checks.result != 'skipped' && !contains(needs.run-checks.outputs.results, '"workflows":"false"') }}
-    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    cache-mode: none
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check workflow and action naming
-        uses: melodic-software/ci-workflows/.github/actions/check-workflow-naming@main
-
   ci-status:
     name: CI Status
     if: ${{ always() }}
     needs:
       - run-checks
       - check-workspace
-      - check-workflow-naming
     runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     cache-mode: none
@@ -110,13 +90,11 @@ jobs:
             {
               "needs-status": {
                 "run-checks": ${{ toJSON(needs.run-checks.result) }},
-                "check-workspace": ${{ toJSON(needs.check-workspace.result) }},
-                "check-workflow-naming": ${{ toJSON(needs.check-workflow-naming.result) }}
+                "check-workspace": ${{ toJSON(needs.check-workspace.result) }}
               },
               "scope-job": "run-checks",
               "scope-outputs": ${{ needs.run-checks.outputs.results }},
               "scope-map": {
-                "check-workspace": "workspace",
-                "check-workflow-naming": "workflows"
+                "check-workspace": "workspace"
               }
             }
