@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { serverProcess } from "../scripts/measure-read-safety-topology.mjs";
 import { POOL_MAX } from "../src/kernel/config/defaults.mjs";
 
 const script = fileURLToPath(new URL("../scripts/measure-read-safety.mjs", import.meta.url));
@@ -78,6 +79,14 @@ describe("scripts/measure-read-safety.mjs", () => {
     assert.match(run.stderr, /Command failed: npm ci/);
     assert.ok(run.stderr.includes(diagnostic), run.stderr);
     assert.equal(run.stdout, "");
+  });
+
+  it("fails a measured server that exits before it answers", { timeout: 30_000 }, async () => {
+    const children = [];
+    const config = join(tmpdir(), "no-such-config.json");
+    const measured = serverProcess({ config, reader: "r", calls: 1, sql: "SELECT 1", children });
+    children[0].kill();
+    await assert.rejects(measured, /the server exited before it answered/);
   });
 
   it("the committed doc carries exactly one results marker pair, start first", () => {

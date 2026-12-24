@@ -459,7 +459,7 @@ describe("commit-coupled before-image capture in writeOperations", () => {
     ]);
   });
 
-  it("saves an empty before-image when expectedRows is 0 or MERGE inserts only", async () => {
+  it("saves an empty before-image when MERGE inserts only", async () => {
     const audit = createFakeAuditSink({ beforeImages: true });
     const s = stack({
       driver: writeDriver({
@@ -482,6 +482,32 @@ describe("commit-coupled before-image capture in writeOperations", () => {
     assert.deepEqual(img.columns, ["id", "name", "password"]);
     assert.deepEqual(img.actions, []);
     assert.deepEqual(img.rows, []);
+  });
+
+  it("saves an empty before-image when expectedRows is 0", async () => {
+    const audit = createFakeAuditSink({ beforeImages: true });
+    const s = stack({
+      driver: writeDriver({
+        capturedSets: [
+          { columns: [BEFORE_IMAGE_MARKER_BASE, "id", "name", "password"], rows: [] },
+          verdictRow(true, 0),
+        ],
+      }),
+      audit,
+    });
+    const result = await resultOf(s, "write", { ...DELETE_USER, expectedRows: 0 });
+    assert.deepEqual(dataOf(result), { committed: true, outcome: "committed", rowCount: 0 });
+    const img = beforeImageOf(audit);
+    assert.deepEqual(img.columns, ["id", "name", "password"]);
+    assert.deepEqual(img.rows, []);
+  });
+
+  it("flags auditFailed when neither the before-image nor the outcome record can be saved", async () => {
+    const audit = createFakeAuditSink({ beforeImageFault: true, outcomeFault: true });
+    const s = stack({ driver: writeDriver(), audit });
+    const result = await resultOf(s, "write", DELETE_USER);
+    assert.equal(result.structuredContent.code, "audit-unavailable");
+    assert.equal(result.structuredContent.auditFailed, true);
   });
 
   it("rolls back and refuses audit-unavailable when persisting the before-image fails", async () => {

@@ -106,7 +106,10 @@ for (const file of files) {
     );
     process.exit(2);
   }
-  const imports = moduleRequests.map(({ specifier }) => {
+  const dynamic = [...text.matchAll(/\bimport\s*\(\s*(['"])([^'"]+)\1/g)].map(
+    ([, , specifier]) => ({ specifier }),
+  );
+  const imports = [...moduleRequests, ...dynamic].map(({ specifier }) => {
     if (specifier.startsWith("#src/")) return { specifier, file: specifier.slice("#src/".length) };
     if (specifier.startsWith(".")) {
       return { specifier, file: keyOf(posix.join(posix.dirname(packagePath(file)), specifier)) };
@@ -130,15 +133,6 @@ for (const file of files) {
   if (/\brequire\s*\(/.test(text)) violations.push(`${file}: calls require`);
   if (/\bimport\s*\(\s*[^'"\s]/.test(text)) {
     violations.push(`${file}: imports a module named by a value`);
-  }
-  for (const [, , specifier] of text.matchAll(/\bimport\s*\(\s*(['"])([^'"]+)\1/g)) {
-    if (
-      !specifier.startsWith(".") &&
-      !specifier.startsWith("#src/") &&
-      packageViolation(file, specifier)
-    ) {
-      violations.push(`${file}: imports ${specifier} at run time outside an adapter`);
-    }
   }
 }
 

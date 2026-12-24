@@ -125,10 +125,10 @@ describe("resolveProjectRoot and projectInsideRoots", () => {
     }));
     assert.equal(refusal?.code, "project-not-allowed");
     const fence = fenceOf(["relative-a", "relative-b"]);
-    assert.equal(
-      fenceRefusal("e", fence, () => ({ allowed: true, projectDir: project }))?.code,
-      "project-not-allowed",
-    );
+    const counted = fenceRefusal("e", fence, () => ({ allowed: true, projectDir: project }));
+    assert.equal(counted?.code, "project-not-allowed");
+    assert.match(counted.message, /^none of the 2 allowedProjectRoots environment e lists/);
+    assert.doesNotMatch(counted.message, /relative-[ab]/);
   });
 
   it("reads a relative project directory against the working directory", () => {

@@ -127,7 +127,7 @@ describe("a four-part name", () => {
     "SELECT * FROM db..t",
     "SELECT x.value('.', 'int') FROM t",
   ]) {
-    it(`is not a three-part or shorter name: ${sql}`, () => {
+    it(`accepts a three-part or shorter name: ${sql}`, () => {
       accepted(sql);
     });
   }

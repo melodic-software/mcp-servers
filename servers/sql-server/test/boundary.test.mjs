@@ -79,6 +79,15 @@ describe("the boundary check refuses", () => {
       reason: "mcp/m.mjs imports ../adapters/clock/system.mjs: only main.mjs imports an adapter",
     },
     {
+      name: "the kernel importing an adapter at run time",
+      files: {
+        "kernel/policy/p.mjs": 'export const load = () => import("../../adapters/x/a.mjs");\n',
+        "adapters/x/a.mjs": "",
+      },
+      reason:
+        "kernel/policy/p.mjs imports ../../adapters/x/a.mjs: only main.mjs imports an adapter",
+    },
+    {
       name: "a pure module reaching a node: built-in through another module",
       files: {
         "kernel/policy/p.mjs": "import './q.mjs';\n",
