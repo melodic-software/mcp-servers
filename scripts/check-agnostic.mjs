@@ -64,10 +64,8 @@ export function scanText(text, file) {
     const lineText = lines[index] ?? "";
     const seen = new Set();
     for (const pattern of BANNED_PATTERNS) {
-      const matcher = new RegExp(pattern.regex.source, pattern.regex.flags);
-      let hit = matcher.exec(lineText);
-      while (hit !== null) {
-        const key = `${index + 1}:${hit.index}:${hit[0]}`;
+      for (const hit of lineText.matchAll(pattern.regex)) {
+        const key = `${hit.index}:${hit[0]}`;
         if (!seen.has(key)) {
           seen.add(key);
           violations.push({
@@ -78,7 +76,6 @@ export function scanText(text, file) {
             message: pattern.message,
           });
         }
-        hit = matcher.exec(lineText);
       }
     }
   }
@@ -86,11 +83,7 @@ export function scanText(text, file) {
 }
 
 function isBinaryBuffer(bytes) {
-  const sampleLength = Math.min(bytes.length, 4096);
-  for (let i = 0; i < sampleLength; i += 1) {
-    if (bytes[i] === 0) return true;
-  }
-  return false;
+  return bytes.subarray(0, 4096).includes(0);
 }
 
 function collectFiles(rootDir, currentDir, results) {

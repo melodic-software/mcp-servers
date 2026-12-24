@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
+import { MAX_PAGE_SIZE } from "./pagination.ts";
 
 const DEFAULT_OVERLAP_THRESHOLD = 195;
 const TRUNCATE_LENGTH = 60;
@@ -40,8 +41,8 @@ export interface OverlapPair {
   dy: number;
 }
 
-function isParentRelative(item: RawOverlapItem): boolean {
-  return item.parentId !== undefined && item.relativeTo !== "canvas_center";
+function relativeParentId(item: RawOverlapItem): string | undefined {
+  return item.relativeTo === "canvas_center" ? undefined : item.parentId;
 }
 
 export function normalizeOverlapItems(
@@ -49,17 +50,18 @@ export function normalizeOverlapItems(
   frames: ReadonlyMap<string, FrameTransform>,
 ): OverlapItem[] {
   return rawItems.map((item) => {
-    if (!isParentRelative(item) || item.parentId === undefined) {
+    const parentId = relativeParentId(item);
+    if (parentId === undefined) {
       return { id: item.id, content: item.content, x: item.x, y: item.y };
     }
-    const frame = frames.get(item.parentId);
+    const frame = frames.get(parentId);
     if (frame === undefined) {
       return {
         id: item.id,
         content: item.content,
         x: item.x,
         y: item.y,
-        coordinateSpace: item.parentId,
+        coordinateSpace: parentId,
       };
     }
     return {
@@ -112,7 +114,7 @@ function toRawOverlapItem(item: {
   const pos = item.position as { x?: number; y?: number; relativeTo?: string } | undefined;
   if (pos?.x == null || pos.y == null) return undefined;
   const data = item.data as { content?: string } | undefined;
-  const parent = "parent" in item ? (item.parent as { id?: string } | undefined) : undefined;
+  const parent = item.parent as { id?: string } | undefined;
   return {
     id: item.id ?? "",
     content: data?.content ?? "",
@@ -128,7 +130,7 @@ async function collectRawStickyItems(
   maxItems: number,
 ): Promise<RawOverlapItem[]> {
   const items: RawOverlapItem[] = [];
-  for await (const item of board.getAllItems({ type: "sticky_note" })) {
+  for await (const item of board.getAllItems({ type: "sticky_note", limit: MAX_PAGE_SIZE })) {
     const raw = toRawOverlapItem(item);
     if (raw !== undefined) {
       items.push(raw);
@@ -145,7 +147,7 @@ async function collectFrameTransforms(
   const transforms = new Map<string, FrameTransform>();
   if (neededParentIds.size === 0) return transforms;
 
-  for await (const frame of board.getAllItems({ type: "frame" })) {
+  for await (const frame of board.getAllItems({ type: "frame", limit: MAX_PAGE_SIZE })) {
     const id = frame.id;
     if (id === undefined || !neededParentIds.has(id)) continue;
     const pos = frame.position as { x?: number; y?: number } | undefined;
@@ -188,8 +190,9 @@ export function registerOverlapTools(server: McpServer, api: MiroApi): void {
       const rawItems = await collectRawStickyItems(board, max_items);
       const neededParentIds = new Set<string>();
       for (const item of rawItems) {
-        if (isParentRelative(item) && item.parentId !== undefined) {
-          neededParentIds.add(item.parentId);
+        const parentId = relativeParentId(item);
+        if (parentId !== undefined) {
+          neededParentIds.add(parentId);
         }
       }
       const frameTransforms = await collectFrameTransforms(board, neededParentIds);

@@ -176,16 +176,17 @@ export const builtinDescriptors: BuiltinDescriptorHelpers = Object.freeze<Builti
       });
     },
     miro({ name = "miro", command, args = [], env, url, oauth }) {
+      const common = {
+        name,
+        description:
+          "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
+        capabilities: { eagerContextWarning: true },
+      };
       if (url !== undefined) {
         return createHttpDescriptor({
-          name,
+          ...common,
           url,
           ...(oauth === undefined ? {} : { oauth }),
-          description:
-            "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-          capabilities: {
-            eagerContextWarning: true,
-          },
         });
       }
       if (command === undefined) {
@@ -195,15 +196,10 @@ export const builtinDescriptors: BuiltinDescriptorHelpers = Object.freeze<Builti
         );
       }
       return createStdioDescriptor({
-        name,
+        ...common,
         command,
         args,
         ...(env === undefined ? {} : { env }),
-        description:
-          "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-        capabilities: {
-          eagerContextWarning: true,
-        },
       });
     },
   },

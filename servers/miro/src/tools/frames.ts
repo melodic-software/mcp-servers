@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { errorResponse, jsonResponse } from "../response.ts";
 import { hasCapability } from "./capability.ts";
+import { collectUpTo, MAX_PAGE_SIZE } from "./pagination.ts";
 
 export function registerFrameTools(server: McpServer, api: MiroApi): void {
   server.tool(
@@ -61,15 +62,15 @@ export function registerFrameTools(server: McpServer, api: MiroApi): void {
       if (!hasCapability(frame, "getAllItems")) {
         return errorResponse(`Item ${frame_id} is not a frame. Only frames contain child items.`);
       }
-      const items: Array<Record<string, unknown>> = [];
-      for await (const item of frame.getAllItems()) {
-        items.push({
+      const items = await collectUpTo(
+        frame.getAllItems({ limit: MAX_PAGE_SIZE }),
+        limit,
+        (item) => ({
           id: item.id,
           type: item.type,
           ...(item.position ? { position: item.position } : {}),
-        });
-        if (items.length >= limit) break;
-      }
+        }),
+      );
       return jsonResponse(items);
     },
   );

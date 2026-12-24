@@ -3,13 +3,8 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { TargetConfig } from "../config.ts";
-import {
-  type ExecPort,
-  encodePowerShellCommand,
-  formatExecError,
-  nodeExecPort,
-  runSshProbe,
-} from "../exec.ts";
+import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
+import { execFailed, powerShellCommand, shellSingleQuote } from "./support.ts";
 
 interface GitWorkspaceSummary {
   readonly path: string;
@@ -115,6 +110,31 @@ function parsePorcelainBlock(
   };
 }
 
+interface RepoLocation {
+  readonly path: string;
+  readonly isWorktree: boolean;
+}
+
+function emptySummary(item: RepoLocation, branch: string): GitWorkspaceSummary {
+  return {
+    path: item.path,
+    branch,
+    ahead: 0,
+    behind: 0,
+    dirtyCount: 0,
+    isDetached: false,
+    isWorktree: item.isWorktree,
+  };
+}
+
+function makeErrorSummary(item: RepoLocation, error: string): GitWorkspaceSummary {
+  return { ...emptySummary(item, "(error)"), error };
+}
+
+function makeSkippedSummary(item: RepoLocation): GitWorkspaceSummary {
+  return { ...emptySummary(item, "(skipped)"), skippedReason: FILTER_SKIP_REASON };
+}
+
 function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
   const parts = line.split("\t");
   if (parts.length < 10 || parts[0] !== "===REPO===") return undefined;
@@ -123,29 +143,9 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
 
   const isWorktree = parts[2] === "1";
   const statusKind = parts[3] ?? "ok";
-  if (statusKind === "filter") {
-    return {
-      path: repoPath,
-      branch: "(skipped)",
-      ahead: 0,
-      behind: 0,
-      dirtyCount: 0,
-      isDetached: false,
-      isWorktree,
-      skippedReason: FILTER_SKIP_REASON,
-    };
-  }
+  if (statusKind === "filter") return makeSkippedSummary({ path: repoPath, isWorktree });
   if (statusKind !== "ok") {
-    return {
-      path: repoPath,
-      branch: "(error)",
-      ahead: 0,
-      behind: 0,
-      dirtyCount: 0,
-      isDetached: false,
-      isWorktree,
-      error: `git probe failed (${statusKind})`,
-    };
+    return makeErrorSummary({ path: repoPath, isWorktree }, `git probe failed (${statusKind})`);
   }
 
   const branch = parts[4] || "(unknown)";
@@ -177,17 +177,12 @@ function parseRemoteOutput(stdout: string): {
       if (root !== "") unavailableRoots.push(root);
       continue;
     }
-    if (!line.startsWith("===REPO===\t")) continue;
     const summary = parseSummaryLine(line);
     if (summary !== undefined) {
       workspaces.push(summary);
     }
   }
   return { workspaces, unavailableRoots };
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 function buildPosixWorkspaceScript(maxRepos: number): string {
@@ -220,6 +215,11 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
     'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t\\n", p, w, b, u, a, bh, dc}\'',
   ].join("\n");
 
+  const skipPattern = [...SKIP_DIRS]
+    .filter((name) => name !== ".git")
+    .map((name) => `*/${name}`)
+    .join("|");
+
   return [
     'tmp="$(mktemp)"',
     "trap 'rm -f \"$tmp\"' EXIT",
@@ -239,7 +239,7 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
     '  for child in "$d"/*; do',
     `    [ "$count" -ge ${maxRepos} ] && return`,
     '    [ -d "$child" ] && [ ! -L "$child" ] || continue',
-    '    case "$child" in */node_modules|*/dist|*/bin|*/obj|*/target|*/.work|*/.venv|*/__pycache__) continue ;; esac',
+    `    case "$child" in ${skipPattern}) continue ;; esac`,
     '    walk "$child" $((depth + 1))',
     "  done",
     "}",
@@ -273,11 +273,12 @@ function quotePowerShellLiteral(value: string): string {
 
 function buildWindowsWorkspaceScript(roots: readonly string[], maxRepos: number): string {
   const literalList = roots.map(quotePowerShellLiteral).join(", ");
+  const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
   return `
 $ProgressPreference = 'SilentlyContinue'
 $env:GIT_NO_LAZY_FETCH = '1'
 $roots = @(${literalList})
-$skip = @('node_modules','.git','dist','bin','obj','target','.work','.venv','__pycache__')
+$skip = @(${skipList})
 $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $script:count = 0
 function Inspect-Repo([string]$d, [string]$wt) {
@@ -347,7 +348,7 @@ async function resolveIsWorktree(dir: string, gitEntry: Dirent): Promise<boolean
 
 interface DiscoveryState {
   readonly seen: Set<string>;
-  readonly out: Array<{ readonly path: string; readonly isWorktree: boolean }>;
+  readonly out: RepoLocation[];
   readonly limit: number;
 }
 
@@ -390,24 +391,8 @@ function collectRoots(target: TargetConfig): string[] {
   return roots;
 }
 
-function makeErrorSummary(
-  item: { readonly path: string; readonly isWorktree: boolean },
-  error: string,
-): GitWorkspaceSummary {
-  return {
-    path: item.path,
-    branch: "(error)",
-    ahead: 0,
-    behind: 0,
-    dirtyCount: 0,
-    isDetached: false,
-    isWorktree: item.isWorktree,
-    error,
-  };
-}
-
 async function inspectLocalRepo(
-  item: { readonly path: string; readonly isWorktree: boolean },
+  item: RepoLocation,
   exec: ExecPort,
   timeoutMs: number,
 ): Promise<GitWorkspaceSummary> {
@@ -417,20 +402,11 @@ async function inspectLocalRepo(
     ["--no-optional-locks", "-C", item.path, "config", "--show-scope", "--list", "--includes"],
     { timeoutMs, env: gitEnv },
   );
-  if (cfg.timedOut || cfg.truncated || cfg.exitCode !== 0) {
+  if (execFailed(cfg)) {
     return makeErrorSummary(item, `git config check failed: ${formatExecError(cfg)}`);
   }
   if (REPO_FILTER_HOOK_PATTERN.test(cfg.stdout)) {
-    return {
-      path: item.path,
-      branch: "(skipped)",
-      ahead: 0,
-      behind: 0,
-      dirtyCount: 0,
-      isDetached: false,
-      isWorktree: item.isWorktree,
-      skippedReason: FILTER_SKIP_REASON,
-    };
+    return makeSkippedSummary(item);
   }
 
   const res = await exec.execFile(
@@ -448,7 +424,7 @@ async function inspectLocalRepo(
     ],
     { timeoutMs, env: gitEnv },
   );
-  if (res.timedOut || res.truncated || res.exitCode !== 0) {
+  if (execFailed(res)) {
     return makeErrorSummary(item, formatExecError(res));
   }
   return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/));
@@ -527,14 +503,10 @@ export async function probeGitWorkspaces(
   const includeClean = options.includeClean ?? false;
 
   if (roots.length === 0) {
-    return {
-      target: target.name,
-      online: true,
+    return finalizeWorkspaceResult(target, [], [], {
+      includeClean,
       durationMs: Date.now() - startedAt,
-      scannedCount: 0,
-      failedCount: 0,
-      workspaces: [],
-    };
+    });
   }
 
   if (target.transport === "local") {
@@ -547,25 +519,18 @@ export async function probeGitWorkspaces(
 
   const remoteCmd =
     target.os === "windows"
-      ? `powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodePowerShellCommand(buildWindowsWorkspaceScript(roots, maxRepos))}`
+      ? powerShellCommand(buildWindowsWorkspaceScript(roots, maxRepos))
       : buildPosixWorkspaceCommand(roots, maxRepos, target.os);
 
   const res = await runSshProbe(exec, target, remoteCmd);
   const durationMs = Date.now() - startedAt;
   const parsed = parseRemoteOutput(res.stdout);
 
-  if (res.timedOut || res.truncated || res.exitCode !== 0) {
-    const canReturnPartial =
-      (res.timedOut || res.truncated) &&
-      (parsed.workspaces.length > 0 || parsed.unavailableRoots.length > 0);
-    if (canReturnPartial) {
-      return finalizeWorkspaceResult(
-        target,
-        parsed.workspaces.slice(0, maxRepos),
-        parsed.unavailableRoots,
-        { includeClean, durationMs, partial: true, error: formatExecError(res) },
-      );
-    }
+  const failed = execFailed(res);
+  const canReturnPartial =
+    (res.timedOut || res.truncated) &&
+    (parsed.workspaces.length > 0 || parsed.unavailableRoots.length > 0);
+  if (failed && !canReturnPartial) {
     return {
       target: target.name,
       online: false,
@@ -581,6 +546,10 @@ export async function probeGitWorkspaces(
     target,
     parsed.workspaces.slice(0, maxRepos),
     parsed.unavailableRoots,
-    { includeClean, durationMs },
+    {
+      includeClean,
+      durationMs,
+      ...(failed ? { partial: true, error: formatExecError(res) } : {}),
+    },
   );
 }

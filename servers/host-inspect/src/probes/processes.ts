@@ -2,11 +2,11 @@ import type { TargetConfig } from "../config.ts";
 import {
   type ExecPort,
   type ExecResult,
-  encodePowerShellCommand,
   formatExecError,
   nodeExecPort,
   runSshProbe,
 } from "../exec.ts";
+import { execFailed, powerShellArgs, powerShellCommand } from "./support.ts";
 
 interface RedactedProcess {
   readonly pid: number;
@@ -31,8 +31,12 @@ export interface ProbeProcessesOptions {
   readonly limit?: number | undefined;
 }
 
-const LINUX_PS_COMMAND = "ps -eo pid=,comm=,pcpu=,rss=,etime= --sort=-pcpu";
-const DARWIN_PS_COMMAND = "ps -axo pid=,pcpu=,rss=,etime=,comm=";
+const LINUX_PS_ARGS = ["-eo", "pid=,comm=,pcpu=,rss=,etime=", "--sort=-pcpu"];
+const DARWIN_PS_ARGS = ["-axo", "pid=,pcpu=,rss=,etime=,comm="];
+const LINUX_PS_ROW =
+  /^(?<pid>\d+)\s+(?<name>.+?)\s+(?<cpu>\d+(?:\.\d+)?)\s+(?<rss>\d+)\s+(?<elapsed>\S+)$/;
+const DARWIN_PS_ROW =
+  /^(?<pid>\d+)\s+(?<cpu>\d+(?:\.\d+)?)\s+(?<rss>\d+)\s+(?<elapsed>\S+)\s+(?<name>.+)$/;
 
 const WINDOWS_PS_SCRIPT = `
 $ProgressPreference = 'SilentlyContinue'
@@ -67,50 +71,20 @@ $rows | ConvertTo-Json -Depth 3 -Compress
 
 function sanitizeExecutableName(raw: string): string {
   const trimmed = raw.trim();
-  if (trimmed.startsWith("/")) {
-    const slashIdx = trimmed.lastIndexOf("/");
-    return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
-  }
-  const backslashIdx = trimmed.lastIndexOf("\\");
-  return backslashIdx >= 0 ? trimmed.slice(backslashIdx + 1) : trimmed;
+  const separator = trimmed.startsWith("/") ? "/" : "\\";
+  return trimmed.slice(trimmed.lastIndexOf(separator) + 1);
 }
 
-function parseDarwinPsOutput(stdout: string): RedactedProcess[] {
+function parsePsOutput(stdout: string, rowPattern: RegExp): RedactedProcess[] {
   const processes: RedactedProcess[] = [];
   for (const line of stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed === "") continue;
-    const match = /^(\d+)\s+(\d+(?:\.\d+)?)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(trimmed);
-    if (match === null) continue;
-    const pid = Number(match[1]);
-    const cpuPercent = Number(match[2]);
-    const rssKb = Number(match[3]);
-    const elapsed = match[4] ?? "";
-    const name = sanitizeExecutableName(match[5] ?? "");
-    if (!Number.isFinite(pid) || name === "") continue;
-    processes.push({
-      pid,
-      name,
-      cpuPercent: Number.isFinite(cpuPercent) ? cpuPercent : 0,
-      memoryMb: Number.isFinite(rssKb) ? Math.round((rssKb / 1024) * 10) / 10 : 0,
-      elapsed,
-    });
-  }
-  return processes;
-}
-
-function parsePosixPsOutput(stdout: string): RedactedProcess[] {
-  const processes: RedactedProcess[] = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed === "") continue;
-    const match = /^(\d+)\s+(.+?)\s+(\d+(?:\.\d+)?)\s+(\d+)\s+(\S+)$/.exec(trimmed);
-    if (match === null) continue;
-    const pid = Number(match[1]);
-    const name = sanitizeExecutableName(match[2] ?? "");
-    const cpuPercent = Number(match[3]);
-    const rssKb = Number(match[4]);
-    const elapsed = match[5] ?? "";
+    const row = rowPattern.exec(line.trim())?.groups;
+    if (row === undefined) continue;
+    const { pid: pidText, name: rawName = "", cpu, rss, elapsed = "" } = row;
+    const pid = Number(pidText);
+    const name = sanitizeExecutableName(rawName);
+    const cpuPercent = Number(cpu);
+    const rssKb = Number(rss);
     if (!Number.isFinite(pid) || name === "") continue;
     processes.push({
       pid,
@@ -162,36 +136,19 @@ function filterAndRank(
 
 async function execLocalProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
   if (target.os === "windows" && process.platform === "win32") {
-    return await exec.execFile(
-      "powershell",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-InputFormat",
-        "None",
-        "-EncodedCommand",
-        encodePowerShellCommand(WINDOWS_PS_SCRIPT),
-      ],
-      { timeoutMs: target.timeoutMs },
-    );
-  }
-  if (target.os === "darwin") {
-    return await exec.execFile("ps", ["-axo", "pid=,pcpu=,rss=,etime=,comm="], {
+    return await exec.execFile("powershell", powerShellArgs(WINDOWS_PS_SCRIPT), {
       timeoutMs: target.timeoutMs,
     });
   }
-  return await exec.execFile("ps", ["-eo", "pid=,comm=,pcpu=,rss=,etime=", "--sort=-pcpu"], {
-    timeoutMs: target.timeoutMs,
-  });
+  const args = target.os === "darwin" ? DARWIN_PS_ARGS : LINUX_PS_ARGS;
+  return await exec.execFile("ps", args, { timeoutMs: target.timeoutMs });
 }
 
 async function execRemoteProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
   const remoteCmd =
     target.os === "windows"
-      ? `powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodePowerShellCommand(WINDOWS_PS_SCRIPT)}`
-      : target.os === "darwin"
-        ? DARWIN_PS_COMMAND
-        : LINUX_PS_COMMAND;
+      ? powerShellCommand(WINDOWS_PS_SCRIPT)
+      : ["ps", ...(target.os === "darwin" ? DARWIN_PS_ARGS : LINUX_PS_ARGS)].join(" ");
   return await runSshProbe(exec, target, remoteCmd);
 }
 
@@ -207,7 +164,7 @@ export async function probeActiveProcesses(
       : await execRemoteProcessProbe(target, exec);
 
   const durationMs = Date.now() - startedAt;
-  if (res.timedOut || res.truncated || res.exitCode !== 0) {
+  if (execFailed(res)) {
     return {
       target: target.name,
       online: false,
@@ -221,9 +178,7 @@ export async function probeActiveProcesses(
     const parsed =
       target.os === "windows"
         ? parseWindowsProcessOutput(res.stdout)
-        : target.os === "darwin"
-          ? parseDarwinPsOutput(res.stdout)
-          : parsePosixPsOutput(res.stdout);
+        : parsePsOutput(res.stdout, target.os === "darwin" ? DARWIN_PS_ROW : LINUX_PS_ROW);
     return {
       target: target.name,
       online: true,
