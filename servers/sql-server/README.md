@@ -981,12 +981,12 @@ than whitespace, `;`, `"` and `\`, whatever follows. A dash flag ending in a pas
 by blanks (`--password x`, `--db-password x`, `-pwd x`) loses a value that does not start with
 `-`. Later on the same line as `sqlcmd`, `bcp` or `osql`, `-P x` and `-Px` lose `x`; later on the
 same line as a MySQL or MariaDB client's name, `-pX` loses `X`. A URL loses its password up to the last
-`@` before the next `/`: a raw `@` in the password is covered, but a password with an unescaped `/`
-(`mssql://sa:a/b@host`) stays readable. Prose in an error or a stderr line can match too: "your
-password: open the link" becomes "your password: [redacted] the link", and `pwd: /tmp` loses `/tmp`.
-A login name is never registered, so a `SUSER_SNAME()` result stays readable. The backstop is a
-heuristic: it misses XML elements (`<password>x</password>`), YAML block scalars and any other shape
-not listed here. A registered value is always removed, whatever its shape.
+`@` before the next `/` or blank: a raw `@` in the password is covered, but a password with an unescaped
+`/` or blank (`mssql://sa:a/b@host`) stays readable. Prose in an error or a stderr line can match too:
+"your password: open the link" becomes "your password: [redacted] the link", and `pwd: /tmp` loses
+`/tmp`. A login name is never registered, so a `SUSER_SNAME()` result stays readable. The backstop is a
+heuristic: it misses XML elements (`<password>x</password>`), YAML block scalars and any other shape not
+listed here. A registered value is always removed, whatever its shape.
 
 Residual risks: a descendant that leaves the helper's process tree (on POSIX one that calls
 `setsid` or `setpgid`; on Windows one that breaks away from the job or is orphaned before the kill
