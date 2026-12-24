@@ -71,12 +71,10 @@ export function createFakeDriver({
   rows = [],
   hang = false,
   connectHang = false,
-  closeEnds = true,
   connectError,
   answer,
   lossAfterSend,
   trancount = 0,
-  openThrows,
   closeThrows,
 } = {}) {
   const log = [];
@@ -87,7 +85,6 @@ export function createFakeDriver({
   const state = { trancount, open: 0, maxOpen: 0, connections: [] };
 
   function openCore(target, { signal } = {}) {
-    if (openThrows) throw openThrows;
     attempts += 1;
     const id = ++sequence;
     log.push({ event: "open", id, target });
@@ -114,11 +111,9 @@ export function createFakeDriver({
         later(end);
         throw closeThrows;
       }
-      if (hangs && !closeEnds && !connected) return endedPromise;
       later(end);
       return endedPromise;
     };
-    let connected = false;
     let current = null;
     let broken = false;
 
@@ -213,7 +208,6 @@ export function createFakeDriver({
           return;
         }
         connects += 1;
-        connected = true;
         state.connections.push(connection);
         resolve(connection);
       });

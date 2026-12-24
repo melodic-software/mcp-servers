@@ -189,10 +189,7 @@ async function writeBoundCases({
   unapprovedRegistration,
 }) {
   const problems = failures["S88/S99"];
-  const boundState = async () =>
-    Object.fromEntries(
-      Object.entries(rowObjects(await batch(admin, tedious, WRITE_BOUND_STATE))[0]),
-    );
+  const boundState = async () => rowObjects(await batch(admin, tedious, WRITE_BOUND_STATE))[0];
   await startClient(boundRegistration, `serving ${WRITE_BOUND_DATABASE} with --write`);
   const bounded = async (sql, expectedRows) => call("write", { sql, expectedRows });
   const expectOutcome = (what, outcome, code, rowCount) => {
@@ -379,9 +376,7 @@ async function writeBoundCases({
     );
   if (complexOutcomes.length === 3) {
     const [upd, del, mrg] = complexOutcomes;
-    const updRow = Object.fromEntries(
-      upd.img.columns.map((col, idx) => [col, upd.img.rows[0]?.[idx]]),
-    );
+    const updRow = rowObjects(upd.img)[0] ?? {};
     if (
       updRow.id !== 1 ||
       updRow.name !== "alpha" ||
@@ -396,9 +391,7 @@ async function writeBoundCases({
     if (updRow.password !== "[redacted]" || updRow.notes !== "Server=x;Password=[redacted];") {
       problems.push(`UPDATE before-image did not redact credentials: ${JSON.stringify(updRow)}`);
     }
-    const delRow = Object.fromEntries(
-      del.img.columns.map((col, idx) => [col, del.img.rows[0]?.[idx]]),
-    );
+    const delRow = rowObjects(del.img)[0] ?? {};
     if (
       delRow.id !== 2 ||
       delRow.name !== "beta" ||
