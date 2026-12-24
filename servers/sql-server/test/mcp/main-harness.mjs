@@ -5,6 +5,7 @@ import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
 import { createFakeConfigSource } from "../../src/adapters/config/fake.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { main } from "../../src/main.mjs";
+import { rpcClient } from "../support/json-rpc-client.mjs";
 
 export const ENV = {
   R_USER: "reader",
@@ -34,21 +35,9 @@ export function startMain({
 }) {
   const fake = createFakeDriver({ answer: (_sql, { batch }) => (batch ? undefined : [{ n: 1 }]) });
   const source = createFakeConfigSource(config, { path: configPath });
-  const input = new PassThrough();
-  const output = new PassThrough();
+  const { input, output, call } = rpcClient();
   const stderr = new PassThrough();
   stderr.resume();
-  const waiting = new Map();
-  let buffer = "";
-  output.on("data", (chunk) => {
-    buffer += chunk;
-    for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-      const message = JSON.parse(buffer.slice(0, at));
-      buffer = buffer.slice(at + 1);
-      waiting.get(message.id)?.(message);
-      waiting.delete(message.id);
-    }
-  });
   const argv = [
     "--config",
     source.path,
@@ -67,15 +56,6 @@ export function startMain({
     projectDir,
     ownerOnly: { protectDirectory: async () => {}, protectFile: async () => {} },
   });
-  let id = 0;
-  const call = (name, args = {}) =>
-    new Promise((resolve) => {
-      id += 1;
-      waiting.set(id, (message) => resolve(message.result));
-      input.write(
-        `${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } })}\n`,
-      );
-    });
   return {
     fake,
     source,

@@ -10,6 +10,7 @@ import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
 import { createFakeConfigSource } from "../../src/adapters/config/fake.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { createTediousExecutor, main } from "../../src/main.mjs";
+import { rpcClient } from "../support/json-rpc-client.mjs";
 
 const projectDir = mkdtempSync(join(tmpdir(), "sql-server-project-"));
 export const scratch = mkdtempSync(join(tmpdir(), "sql-server-reload-"));
@@ -39,6 +40,12 @@ const WRITER = {
   password: { env: "ALPHA_WRITE_PASSWORD" },
 };
 export const ROWS_PAST_THE_CAP = [1, 2, 3, 4, 5].map((n) => ({ n }));
+export const WRITE_ARGS = {
+  sql: "DELETE FROM t WHERE id = 1",
+  expectedRows: 1,
+  environment: "alpha",
+  database: "app",
+};
 
 export const base = () => ({
   schemaVersion: 1,
@@ -68,6 +75,7 @@ export const edited = (edit, from = base()) => {
   edit(copy);
   return copy;
 };
+export const capRows = (n) => (c) => (c.environments.alpha.limits.rowCap = n);
 export const dropSales = (c) => (c.environments.alpha.databases = ["app", "reporting"]);
 
 export const widen = (c) => {
@@ -151,11 +159,9 @@ export function start({
       },
     },
   );
-  const input = new PassThrough();
-  const output = new PassThrough();
+  const { input, output, text, send, call } = rpcClient();
   const stderr = new PassThrough();
   const lines = [];
-  const text = { out: "" };
   stderr.on("data", (chunk) =>
     lines.push(
       ...String(chunk)
@@ -163,18 +169,6 @@ export function start({
         .filter((line) => line !== ""),
     ),
   );
-  const waiting = new Map();
-  let buffer = "";
-  output.on("data", (chunk) => {
-    text.out += chunk;
-    buffer += chunk;
-    for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-      const message = JSON.parse(buffer.slice(0, at));
-      buffer = buffer.slice(at + 1);
-      waiting.get(message.id)?.(message);
-      waiting.delete(message.id);
-    }
-  });
   const launch = [
     "--config",
     configSource.path,
@@ -195,13 +189,6 @@ export function start({
     projectDir,
     ownerOnly: { protectDirectory: async () => {}, protectFile: async () => {} },
   });
-  let id = 0;
-  const send = (method, params) =>
-    new Promise((resolve) => {
-      id += 1;
-      waiting.set(id, resolve);
-      input.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    });
   return {
     fake,
     clock,
@@ -210,7 +197,14 @@ export function start({
     text,
     executors: () => live.size,
     source: configSource,
-    call: async (name, args = {}) => (await send("tools/call", { name, arguments: args })).result,
+    call,
+    describe: async () => dataOf(await call("describe_environments")),
+    read: (environment = "alpha", database) =>
+      call("query", {
+        sql: "SELECT n FROM t",
+        environment,
+        ...(database === undefined ? {} : { database }),
+      }),
     list: async () => (await send("tools/list", {})).result.tools,
     stop: async () => {
       input.end();

@@ -8,11 +8,8 @@ import {
 } from "../../src/kernel/policy/tool-registry.mjs";
 import { createServer } from "../../src/main.mjs";
 import { LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../src/mcp/server.mjs";
+import { modernMeta } from "./server-harness.mjs";
 
-const modernMeta = {
-  "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-  "io.modelcontextprotocol/clientCapabilities": {},
-};
 // The hard ceiling Claude Code applies to the value: https://code.claude.com/docs/en/mcp#raise-the-limit-for-a-specific-tool
 const RESULT_SIZE_CEILING = 500_000;
 const LARGE_RESULT_TOOLS = ["query", "list_objects", "describe_object"];

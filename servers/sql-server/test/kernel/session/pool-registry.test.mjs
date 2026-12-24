@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { createFakeIdentity } from "#src/adapters/identity/fake.mjs";
 import { effectiveSettings } from "#src/kernel/config/defaults.mjs";
 import { DriverError } from "#src/kernel/session/driver-error.mjs";
 import { compareConnectionIdentity } from "#src/kernel/session/pool-registry.mjs";
+import { createSession } from "#src/kernel/session/session.mjs";
 
 import { byCodeUnit } from "../../support/by-code-unit.mjs";
 import {
   bind,
+  checkoutOn,
+  closed,
+  firstAttempt,
   flush,
+  HANG_STATEMENTS,
   harness,
+  LOGIN_FAILED,
+  logged,
+  ONE_SECOND_BUDGET,
   opens,
   poolOf,
   READER,
@@ -52,10 +61,10 @@ describe("isolation between environments in one process", () => {
     });
     const alpha = bind("alpha", {
       connection: { poolMax: 1 },
-      limits: { requestTimeoutMs: 1_000, wallClockMs: 1_000, lockTimeoutMs: 100 },
+      limits: ONE_SECOND_BUDGET,
     });
     const beta = bind("beta", {
-      limits: { requestTimeoutMs: 1_000, wallClockMs: 1_000, lockTimeoutMs: 100 },
+      limits: ONE_SECOND_BUDGET,
     });
     const hungConnect = track(h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]));
     const queued = track(h.session(alpha).run("app", [{ sql: "SELECT 2 AS n" }]));
@@ -82,8 +91,6 @@ describe("isolation between environments in one process", () => {
       auth: { type: "sql-login", user: { env: "HANG_USER" }, password: { env: "HANG_PASSWORD" } },
     });
     const beta = bind("beta");
-    const { createSession } = await import("#src/kernel/session/session.mjs");
-    const { createFakeIdentity } = await import("#src/adapters/identity/fake.mjs");
     const hanging = createSession(alpha, {
       registry: h.registry,
       identity: createFakeIdentity(undefined, { hang: true }),
@@ -119,33 +126,17 @@ describe("isolation between environments in one process", () => {
     const beta = bind("beta");
     await h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]);
     await h.session(beta).run("app", [{ sql: "SELECT 1 AS n" }]);
-    const settings = effectiveSettings(alpha);
-    const inUse = await h.registry.checkout({
-      binding: alpha,
-      role: "read",
-      settings,
-      identity: h.identity,
-      auth: alpha.auth,
-      database: "reporting",
-      appName: "test",
-      deadline: 1e9,
-    });
+    const inUse = await checkoutOn(h, alpha, { database: "reporting" });
     await h.registry.retire("alpha", "read");
     await flush();
-    const closedIds = h.driver.log
-      .filter((entry) => entry.event === "closed")
-      .map((entry) => entry.id);
     assert.deepEqual(
-      closedIds,
+      closed(h.driver),
       [1],
       "the idle alpha connection closed; the in-use one and beta stay open",
     );
     inUse.release({ reusable: true });
     await flush();
-    assert.deepEqual(
-      h.driver.log.filter((entry) => entry.event === "closed").map((entry) => entry.id),
-      [1, 3],
-    );
+    assert.deepEqual(closed(h.driver), [1, 3]);
     await assert.rejects(h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]), {
       code: "config-invalid",
       environment: "alpha",
@@ -157,49 +148,16 @@ describe("isolation between environments in one process", () => {
   it("RETIRE the connection-identity comparison names what changed", () => {
     const before = bind("alpha");
     const after = bind("alpha", { port: 14333, connection: { encrypt: "strict" } });
-    const same = compareConnectionIdentity(
-      before,
-      bind("alpha"),
-      "read",
-      effectiveSettings(before),
-      effectiveSettings(bind("alpha")),
-    );
-    assert.deepEqual(same, { same: true, changed: [] });
-    const moved = compareConnectionIdentity(
-      before,
-      after,
-      "read",
-      effectiveSettings(before),
-      effectiveSettings(after),
-    );
-    assert.deepEqual(moved, { same: false, changed: ["port", "tls"] });
+    const compare = (a, b) =>
+      compareConnectionIdentity(a, b, "read", effectiveSettings(a), effectiveSettings(b));
+    assert.deepEqual(compare(before, bind("alpha")), { same: true, changed: [] });
+    assert.deepEqual(compare(before, after), { same: false, changed: ["port", "tls"] });
     const other = bind("alpha", {
       auth: { type: "sql-login", user: { env: "OTHER_USER" }, password: { env: "OTHER_PASSWORD" } },
       databases: ["app"],
     });
-    assert.deepEqual(
-      compareConnectionIdentity(
-        before,
-        other,
-        "read",
-        effectiveSettings(before),
-        effectiveSettings(other),
-      ).changed,
-      ["database", "role"],
-    );
+    assert.deepEqual(compare(before, other).changed, ["database", "role"]);
   });
-
-  const checkoutOn = (h, binding) =>
-    h.registry.checkout({
-      binding,
-      role: "read",
-      settings: effectiveSettings(binding),
-      identity: h.identity,
-      auth: binding.auth,
-      database: "app",
-      appName: "test",
-      deadline: 1e9,
-    });
 
   it("RETIRE after a TLS-tightening replace, a pool an earlier call re-creates with the old settings lends its idle connection to no call with the new ones", async () => {
     const h = harness();
@@ -230,25 +188,16 @@ describe("isolation between environments in one process", () => {
   it("RETIRE removing the write role of a principal the read role shares refuses writes and keeps reads working on a fresh pool", async () => {
     const h = harness();
     const alpha = bind("alpha", { write: { auth: READER } });
-    const request = (role) => ({
-      binding: alpha,
-      role,
-      settings: effectiveSettings(alpha),
-      identity: h.identity,
-      auth: READER,
-      database: "app",
-      appName: "test",
-      deadline: 1e9,
-    });
-    (await h.registry.checkout(request("read"))).release({ reusable: true });
-    (await h.registry.checkout(request("write"))).release({ reusable: true });
+    const checkout = (role) => checkoutOn(h, alpha, { role, auth: READER });
+    (await checkout("read")).release({ reusable: true });
+    (await checkout("write")).release({ reusable: true });
     assert.equal(h.driver.connects(), 1, "both roles share one pool");
     await h.registry.retire("alpha", "write");
-    await assert.rejects(h.registry.checkout(request("write")), {
+    await assert.rejects(checkout("write"), {
       code: "config-invalid",
       environment: "alpha",
     });
-    const read = await h.registry.checkout(request("read"));
+    const read = await checkout("read");
     assert.equal(
       read.fresh,
       true,
@@ -281,10 +230,10 @@ describe("isolation between environments in one process", () => {
 
 describe("connection caps", () => {
   it("S92 opens per pool stay at poolMax, an unused environment opens nothing, idle connections close, and a waiter past the cap is busy", async () => {
-    const h = harness({ driver: { answer: (_sql, { batch }) => (batch ? undefined : "hang") } });
+    const h = harness({ driver: HANG_STATEMENTS });
     const alpha = bind("alpha", {
       connection: { poolMax: 2, idleTimeoutMs: 5_000 },
-      limits: { requestTimeoutMs: 1_000, wallClockMs: 1_000, lockTimeoutMs: 100 },
+      limits: ONE_SECOND_BUDGET,
     });
     h.session(bind("gamma"));
     const calls = [1, 2, 3, 4].map((n) =>
@@ -335,11 +284,11 @@ describe("connection caps", () => {
   it("S92 limits.maxInFlightPerHost queues a call to a busy host until its budget, without opening", async () => {
     const h = harness({
       limits: { maxInFlightPerHost: 1 },
-      driver: { answer: (_sql, { batch }) => (batch ? undefined : "hang") },
+      driver: HANG_STATEMENTS,
     });
     const shared = {
       server: "shared-db.example.test",
-      limits: { requestTimeoutMs: 1_000, wallClockMs: 1_000, lockTimeoutMs: 100 },
+      limits: ONE_SECOND_BUDGET,
     };
     const first = track(h.session(bind("alpha", shared)).run("app", [{ sql: "SELECT 1 AS n" }]));
     const second = track(h.session(bind("beta", shared)).run("app", [{ sql: "SELECT 1 AS n" }]));
@@ -352,12 +301,10 @@ describe("connection caps", () => {
   });
 
   it("S92 an environment's limits.maxInFlight overrides limits.maxInFlightPerHost for its calls, above or below it", async () => {
-    const hang = { answer: (_sql, { batch }) => (batch ? undefined : "hang") };
-    const budget = { requestTimeoutMs: 1_000, wallClockMs: 1_000, lockTimeoutMs: 100 };
-    const raised = harness({ limits: { maxInFlightPerHost: 1 }, driver: hang });
+    const raised = harness({ limits: { maxInFlightPerHost: 1 }, driver: HANG_STATEMENTS });
     const roomy = bind("alpha", {
       server: "shared-db.example.test",
-      limits: { ...budget, maxInFlight: 2 },
+      limits: { ...ONE_SECOND_BUDGET, maxInFlight: 2 },
     });
     for (const n of [1, 2]) track(raised.session(roomy).run("app", [{ sql: `SELECT ${n} AS n` }]));
     await flush();
@@ -367,10 +314,10 @@ describe("connection caps", () => {
       "the environment cap of 2 replaced the process-wide 1",
     );
 
-    const lowered = harness({ limits: { maxInFlightPerHost: 8 }, driver: hang });
+    const lowered = harness({ limits: { maxInFlightPerHost: 8 }, driver: HANG_STATEMENTS });
     const tight = bind("alpha", {
       server: "shared-db.example.test",
-      limits: { ...budget, maxInFlight: 1 },
+      limits: { ...ONE_SECOND_BUDGET, maxInFlight: 1 },
     });
     for (const n of [1, 2]) track(lowered.session(tight).run("app", [{ sql: `SELECT ${n} AS n` }]));
     await flush();
@@ -385,12 +332,11 @@ describe("connection caps", () => {
     const h = harness({
       driver: { answer: (sql, { batch }) => (batch || !sql.includes("hang") ? undefined : "hang") },
     });
-    const budget = { requestTimeoutMs: 1_000, wallClockMs: 1_000, lockTimeoutMs: 100 };
     const alpha = bind("alpha", {
       server: "shared-db.example.test",
-      limits: { ...budget, maxInFlight: 1 },
+      limits: { ...ONE_SECOND_BUDGET, maxInFlight: 1 },
     });
-    const beta = bind("beta", { server: "shared-db.example.test", limits: budget });
+    const beta = bind("beta", { server: "shared-db.example.test", limits: ONE_SECOND_BUDGET });
     const first = track(h.session(alpha).run("app", [{ sql: "SELECT 'hang' AS n" }]));
     const second = track(h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]));
     await flush();
@@ -437,6 +383,18 @@ describe("fan-out across databases", () => {
 describe("the breaker", () => {
   const failing = { kind: "unreachable", message: "connect ECONNREFUSED" };
 
+  function refusing({ breaker, database, error, options }) {
+    const h = harness({
+      driver: {
+        connectError: (_attempt, target) => (target.database === database ? error : failing),
+      },
+    });
+    const alpha = bind("alpha", { retry: { maxRetries: 0 }, breaker });
+    const app = () => h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]);
+    const refused = () => h.session(alpha).run(database, [{ sql: "SELECT 1 AS n" }], options);
+    return { h, app, refused };
+  }
+
   it("BREAKER opens after 5 connect failures, fails fast, lets one trial through after the break, doubles it on a failed trial and closes on success", async () => {
     let fail = true;
     const h = harness({
@@ -464,7 +422,7 @@ describe("the breaker", () => {
     await call();
     await call();
     assert.equal(h.clock.pending() > 0, true);
-    assert.ok(h.lines.some((line) => line.includes("event=breaker-open")));
+    assert.ok(logged(h, "breaker-open"));
   });
 
   it("BREAKER doubles the break up to maxBreakMs", async () => {
@@ -495,10 +453,7 @@ describe("the breaker", () => {
         phase: "connect",
       });
     assert.equal(h.driver.attempts(), 10, "every call reached the driver");
-    assert.equal(
-      h.lines.some((line) => line.includes("event=breaker-open")),
-      false,
-    );
+    assert.equal(logged(h, "breaker-open"), false);
   });
 
   it("BREAKER auth, TLS and config failures do not count", async () => {
@@ -531,10 +486,7 @@ describe("the breaker", () => {
         phase: "connect",
       });
     await h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]);
-    assert.equal(
-      h.lines.some((line) => line.includes("event=breaker-open")),
-      false,
-    );
+    assert.equal(logged(h, "breaker-open"), false);
   });
 
   it("BREAKER a throttled sign-in (40501) still opens it and a failed trial doubles the break", async () => {
@@ -560,24 +512,13 @@ describe("the breaker", () => {
   });
 
   it("BREAKER a database-level refusal neither resets the count nor closes a half-open breaker", async () => {
-    const state = { appFails: true };
-    const h = harness({
-      driver: {
-        connectError: (_attempt, target) => {
-          if (target.database === "gone")
-            return { kind: "login", number: 40613, message: "not available" };
-          return state.appFails ? failing : undefined;
-        },
-      },
-    });
-    const alpha = bind("alpha", {
-      retry: { maxRetries: 0 },
+    const { h, app, refused } = refusing({
       breaker: { failureThreshold: 2, breakMs: 100, maxBreakMs: 1_000 },
+      database: "gone",
+      error: { kind: "login", number: 40613, message: "not available" },
     });
-    const app = () => h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]);
-    const gone = () => h.session(alpha).run("gone", [{ sql: "SELECT 1 AS n" }]);
     await assert.rejects(app(), { phase: "connect" });
-    await assert.rejects(gone(), { phase: "connect" });
+    await assert.rejects(refused(), { phase: "connect" });
     await assert.rejects(app(), { phase: "connect" });
     await assert.rejects(
       app(),
@@ -585,11 +526,12 @@ describe("the breaker", () => {
       "the refusal between the two app failures did not reset the count",
     );
     h.clock.advance(100);
-    await assert.rejects(gone(), { phase: "connect" }, "the refused read was the half-open trial");
-    assert.equal(
-      h.lines.some((line) => line.includes("event=breaker-closed")),
-      false,
+    await assert.rejects(
+      refused(),
+      { phase: "connect" },
+      "the refused read was the half-open trial",
     );
+    assert.equal(logged(h, "breaker-closed"), false);
     await assert.rejects(
       app(),
       { phase: "connect" },
@@ -598,28 +540,18 @@ describe("the breaker", () => {
   });
 
   describe("an expected refusal (a read of master on Azure SQL Database)", () => {
-    function refusing(breaker) {
-      const state = { appFails: true };
-      const h = harness({
-        driver: {
-          connectError: (_attempt, target) => {
-            if (target.database === "master")
-              return { kind: "login", number: 4060, message: 'Cannot open database "master".' };
-            return state.appFails ? failing : undefined;
-          },
-        },
+    const refusingMaster = (breaker) =>
+      refusing({
+        breaker,
+        database: "master",
+        error: { kind: "login", number: 4060, message: 'Cannot open database "master".' },
+        options: { refusalExpected: true },
       });
-      const alpha = bind("alpha", { retry: { maxRetries: 0 }, breaker });
-      const app = () => h.session(alpha).run("app", [{ sql: "SELECT 1 AS n" }]);
-      const master = () =>
-        h.session(alpha).run("master", [{ sql: "SELECT 1 AS n" }], { refusalExpected: true });
-      return { h, app, master, state };
-    }
 
     it("leaves the failure count where it was", async () => {
-      const { h, app, master } = refusing({ failureThreshold: 2 });
+      const { h, app, refused } = refusingMaster({ failureThreshold: 2 });
       await assert.rejects(app(), { phase: "connect" });
-      await assert.rejects(master(), { phase: "connect" });
+      await assert.rejects(refused(), { phase: "connect" });
       await assert.rejects(app(), { phase: "connect" });
       const attempts = h.driver.attempts();
       await assert.rejects(
@@ -631,19 +563,19 @@ describe("the breaker", () => {
     });
 
     it("neither closes a half-open breaker nor keeps its trial", async () => {
-      const { h, app, master } = refusing({ failureThreshold: 1, breakMs: 100, maxBreakMs: 1_000 });
+      const { h, app, refused } = refusingMaster({
+        failureThreshold: 1,
+        breakMs: 100,
+        maxBreakMs: 1_000,
+      });
       await assert.rejects(app(), { phase: "connect" });
       h.clock.advance(100);
       await assert.rejects(
-        master(),
+        refused(),
         { phase: "connect" },
         "the refused read was the half-open trial",
       );
-      assert.equal(
-        h.lines.some((line) => line.includes("event=breaker-closed")),
-        false,
-        "the refusal did not close the breaker",
-      );
+      assert.equal(logged(h, "breaker-closed"), false, "the refusal did not close the breaker");
       const attempts = h.driver.attempts();
       await assert.rejects(
         app(),
@@ -660,7 +592,7 @@ describe("connect retry", () => {
   const faults = [
     {
       name: "login failure 18456",
-      error: { kind: "login", number: 18456, message: "Login failed." },
+      error: LOGIN_FAILED,
       retriesRead: false,
     },
     {
@@ -724,8 +656,7 @@ describe("connect retry", () => {
   it("S89 a read whose connect fails with 40613 succeeds on the retry after the 5000 ms delay", async () => {
     const h = harness({
       driver: {
-        connectError: (attempt) =>
-          attempt === 1 ? { kind: "login", number: 40613, message: "not available" } : undefined,
+        connectError: firstAttempt({ kind: "login", number: 40613, message: "not available" }),
       },
     });
     const call = track(h.session(bind("alpha")).run("app", [{ sql: "SELECT 1 AS n" }]));
@@ -794,44 +725,25 @@ describe("connect retry", () => {
       assert.equal(h.driver.attempts(), role === "read" ? 2 : 1);
     }
 
-    const authHarness = harness({
-      driver: { connectError: { kind: "login", number: 18456, message: "Login failed." } },
-    });
-    await assert.rejects(
-      authHarness
-        .session(bind("alpha", { retry: { maxRetries: 0 } }))
-        .run("app", [{ sql: "SELECT 1 AS n" }]),
-      { code: "auth-failed", phase: "connect" },
+    const refusedAs = (connectError, code) =>
+      assert.rejects(
+        harness({ driver: { connectError } })
+          .session(bind("alpha", { retry: { maxRetries: 0 } }))
+          .run("app", [{ sql: "SELECT 1 AS n" }]),
+        { code, phase: "connect" },
+      );
+    await refusedAs(LOGIN_FAILED, "auth-failed");
+    await refusedAs(
+      { kind: "login", number: 40501, message: "Service is currently busy." },
+      "unreachable",
     );
-
-    const throttledHarness = harness({
-      driver: {
-        connectError: { kind: "login", number: 40501, message: "Service is currently busy." },
-      },
-    });
-    await assert.rejects(
-      throttledHarness
-        .session(bind("alpha", { retry: { maxRetries: 0 } }))
-        .run("app", [{ sql: "SELECT 1 AS n" }]),
-      { code: "unreachable", phase: "connect" },
-    );
-
-    const networkHarness = harness({
-      driver: { connectError: { kind: "unreachable", message: "connect ECONNREFUSED" } },
-    });
-    await assert.rejects(
-      networkHarness
-        .session(bind("alpha", { retry: { maxRetries: 0 } }))
-        .run("app", [{ sql: "SELECT 1 AS n" }]),
-      { code: "unreachable", phase: "connect" },
-    );
+    await refusedAs({ kind: "unreachable", message: "connect ECONNREFUSED" }, "unreachable");
   });
 
   it("S89 40501 waits at least 10000 ms before the retry", async () => {
     const h = harness({
       driver: {
-        connectError: (attempt) =>
-          attempt === 1 ? { kind: "login", number: 40501, message: "busy" } : undefined,
+        connectError: firstAttempt({ kind: "login", number: 40501, message: "busy" }),
       },
     });
     const call = track(h.session(bind("alpha")).run("app", [{ sql: "SELECT 1 AS n" }]));

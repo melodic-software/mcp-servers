@@ -6,6 +6,8 @@ import { ALPHA_READ, call, cancel, stack, stdio, until } from "./stack.mjs";
 
 const hangStatements = { answer: (_sql, { batch }) => (batch ? undefined : "hang") };
 const events = (fake, event) => fake.log.filter((entry) => entry.event === event);
+const statementSent = (s) =>
+  until(() => events(s.fake, "request").some((entry) => !entry.batch), "the statement");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("notifications/cancelled", () => {
@@ -16,10 +18,7 @@ describe("notifications/cancelled", () => {
     });
     const io = stdio(s.server);
     io.send(call(1, "query", { sql: "SELECT 1 AS n" }));
-    await until(
-      () => events(s.fake, "request").some((entry) => !entry.batch),
-      "the first statement",
-    );
+    await statementSent(s);
     io.send(call(2, "query", { sql: "SELECT 2 AS n" }));
     await until(
       () => s.registry.stats().pools[ALPHA_READ].waiters === 1,
@@ -42,7 +41,7 @@ describe("notifications/cancelled", () => {
       const s = stack({ driver: hangStatements });
       const controller = new AbortController();
       const answered = s.server.handle(call(1, tool, args), { signal: controller.signal });
-      await until(() => events(s.fake, "request").some((entry) => !entry.batch), "the statement");
+      await statementSent(s);
       controller.abort();
       const cancelledBeforeTick = events(s.fake, "cancel").length;
       await tick();
@@ -89,7 +88,7 @@ describe("notifications/cancelled", () => {
     const s = stack({ driver: hangStatements });
     const io = stdio(s.server);
     io.send(call("read-7", "query", { sql: "SELECT 1 AS n" }));
-    await until(() => events(s.fake, "request").some((entry) => !entry.batch), "the statement");
+    await statementSent(s);
     io.send(cancel("read-7"));
     io.send({ jsonrpc: "2.0", id: 8, method: "ping" });
     await until(() => io.messages().some((message) => message.id === 8), "the ping answer");
@@ -130,7 +129,7 @@ describe("notifications/cancelled", () => {
       "io.modelcontextprotocol/clientCapabilities": {},
     };
     io.send(call(5, "query", { sql: "SELECT 1 AS n" }, { _meta: meta }));
-    await until(() => events(s.fake, "request").some((entry) => !entry.batch), "the statement");
+    await statementSent(s);
     io.send(cancel(5));
     await until(() => events(s.fake, "cancel").length === 1, "the driver cancel");
     io.end();
@@ -142,7 +141,7 @@ describe("notifications/cancelled", () => {
     const s = stack({ driver: hangStatements });
     const io = stdio(s.server);
     io.send(call(1, "query", { sql: "SELECT 1 AS n" }));
-    await until(() => events(s.fake, "request").some((entry) => !entry.batch), "the statement");
+    await statementSent(s);
     const started = performance.now();
     io.end();
     await io.done;

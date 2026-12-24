@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import { systemClock } from "../../src/adapters/clock/system.mjs";
+import { flush } from "../kernel/session/harness.mjs";
 import { byCodeUnit } from "../support/by-code-unit.mjs";
 import {
   base,
+  capRows,
   dataOf,
   dropSales,
   edited,
@@ -21,16 +23,18 @@ import {
   start,
   unchanged,
   WIDENING_KEYS,
+  WRITE_ARGS,
   widen,
 } from "./hot-reload-harness.mjs";
+import { until } from "./stack.mjs";
 
 describe("hot reload", () => {
   it("an invalid file keeps reads on the last valid config with a note, refuses write with config-invalid, and still runs apply_config", async () => {
     const s = start();
-    const fingerprint = dataOf(await s.call("describe_environments")).fingerprint;
+    const fingerprint = (await s.describe()).fingerprint;
     assert.equal(fingerprint, sha256(Buffer.from(JSON.stringify(base()))));
     s.source.set('{ "schemaVersion": 1, ');
-    const read = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const read = await s.read();
     assert.equal(read.isError, false);
     assert.equal(dataOf(read).rows.length, 3);
     assert.deepEqual(dataOf(read).configInvalid, {
@@ -39,12 +43,7 @@ describe("hot reload", () => {
       generation: 1,
       fingerprint: sha256(Buffer.from('{ "schemaVersion": 1, ')),
     });
-    const write = await s.call("write", {
-      sql: "DELETE FROM t WHERE id = 1",
-      expectedRows: 1,
-      environment: "alpha",
-      database: "app",
-    });
+    const write = await s.call("write", WRITE_ARGS);
     assert.equal(write.isError, true);
     assert.equal(write.structuredContent.code, "config-invalid");
     const applied = await s.call("apply_config", {
@@ -53,7 +52,7 @@ describe("hot reload", () => {
     });
     assert.equal(applied.isError, false, applied.content[0].text);
     assert.equal(dataOf(applied).written, true);
-    const after = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const after = await s.read();
     assert.equal(Object.hasOwn(dataOf(after), "configInvalid"), false);
     await s.stop();
   });
@@ -77,11 +76,7 @@ describe("hot reload", () => {
       "/environments/alpha/databases",
       "/environments/gamma",
     ]);
-    const refused = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "shop_west",
-    });
+    const refused = await s.read("alpha", "shop_west");
     assert.equal(refused.structuredContent.code, "database-not-allowed");
     await s.stop();
   });
@@ -89,7 +84,7 @@ describe("hot reload", () => {
   it("holds a first valid config after an invalid start as widening, so every call still refuses until restart", async () => {
     const s = start({ config: '{ "schemaVersion": 1, ' });
     s.source.set(base());
-    const result = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const result = await s.read();
     assert.equal(result.structuredContent.code, "config-invalid");
     assert.deepEqual(result.structuredContent.pendingWidening, [""]);
     assert.equal(s.fake.connects(), 0);
@@ -124,13 +119,9 @@ describe("hot reload", () => {
     const s = start();
     const first = JSON.stringify(await s.list());
     const seen = [];
-    for (const next of [
-      edited((c) => (c.environments.alpha.limits.rowCap = 2)),
-      edited(widen),
-      "{ broken",
-    ]) {
+    for (const next of [edited(capRows(2)), edited(widen), "{ broken"]) {
       s.source.set(next);
-      seen.push(dataOf(await s.call("describe_environments")));
+      seen.push(await s.describe());
       assert.equal(JSON.stringify(await s.list()), first);
     }
     assert.equal(seen[0].environments[0].limits.rowCap, 2, "the narrowing applied");
@@ -143,7 +134,7 @@ describe("hot reload", () => {
 describe("apply_config writes only narrowing changes", () => {
   it("refuses a changed server with config-widening, naming the key and rule and no value, and leaves the file unchanged", async () => {
     const s = start();
-    const fingerprint = dataOf(await s.call("describe_environments")).fingerprint;
+    const fingerprint = (await s.describe()).fingerprint;
     const refused = await refusedAsWidening(
       s,
       edited((c) => (c.environments.alpha.server = "moved-db.example.test")),
@@ -155,34 +146,26 @@ describe("apply_config writes only narrowing changes", () => {
       false,
       "the refusal names no value",
     );
-    assert.equal(
-      dataOf(await s.call("describe_environments")).fingerprint,
-      fingerprint,
-      "the config in force is unchanged",
-    );
+    assert.equal((await s.describe()).fingerprint, fingerprint, "the config in force is unchanged");
     await s.stop();
   });
 
   it("refuses a changed password env reference with config-widening and leaves the file unchanged", async () => {
     const s = start();
-    const fingerprint = dataOf(await s.call("describe_environments")).fingerprint;
+    const fingerprint = (await s.describe()).fingerprint;
     await refusedAsWidening(
       s,
       edited((c) => (c.environments.alpha.auth.password.env = "ALPHA_WRITE_PASSWORD")),
       fingerprint,
       [["/environments/alpha/auth/password/env", "auth-changed"]],
     );
-    assert.equal(
-      dataOf(await s.call("describe_environments")).fingerprint,
-      fingerprint,
-      "the config in force is unchanged",
-    );
+    assert.equal((await s.describe()).fingerprint, fingerprint, "the config in force is unchanged");
     await s.stop();
   });
 
   it("applies a narrowing change that removes a database: the file holds it and the database refuses on the next call", async () => {
     const s = start();
-    const fingerprint = dataOf(await s.call("describe_environments")).fingerprint;
+    const fingerprint = (await s.describe()).fingerprint;
     const next = edited(dropSales);
     const applied = await s.call("apply_config", {
       configText: JSON.stringify(next),
@@ -195,11 +178,7 @@ describe("apply_config writes only narrowing changes", () => {
     );
     assert.deepEqual(dataOf(applied).widening, []);
     assert.equal(s.source.text(), JSON.stringify(next));
-    const refused = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "sales",
-    });
+    const refused = await s.read("alpha", "sales");
     assert.equal(refused.structuredContent.code, "database-not-allowed");
     await s.stop();
   });
@@ -214,8 +193,7 @@ describe("S76 a reload never mixes configs and never leaks", () => {
       },
     });
     const held = s.call("query", { sql: "SELECT 1 AS hold", environment: "alpha" });
-    for (let i = 0; i < 100 && s.fake.sends() < 1; i += 1)
-      await new Promise((resolve) => setImmediate(resolve));
+    await until(() => s.fake.sends() >= 1, "the held statement");
     s.source.set(edited((c) => (c.environments.alpha.limits.requestTimeoutMs = 10_000)));
     await s.call("describe_environments");
     let settled = false;
@@ -223,7 +201,7 @@ describe("S76 a reload never mixes configs and never leaks", () => {
       settled = true;
     });
     s.clock.advance(10_000);
-    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    await flush(20);
     assert.equal(
       settled,
       false,
@@ -234,7 +212,7 @@ describe("S76 a reload never mixes configs and never leaks", () => {
     assert.equal(result.structuredContent.code, "timeout");
     assert.match(result.structuredContent.message, /20000 ms request timeout/);
     const next = s.call("query", { sql: "SELECT 2 AS hold", environment: "alpha" });
-    for (let i = 0; i < 100; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    await flush(100);
     s.clock.advance(10_000);
     const late = await next;
     assert.equal(late.structuredContent.code, "timeout");
@@ -312,9 +290,7 @@ describe("S76 a reload never mixes configs and never leaks", () => {
       3,
       "alpha fetched its secret again and beta's stayed remembered",
     );
-    assert.deepEqual(dataOf(await s.call("describe_environments")).pendingWidening, [
-      "/environments/beta/server",
-    ]);
+    assert.deepEqual((await s.describe()).pendingWidening, ["/environments/beta/server"]);
     await s.stop();
   });
 
@@ -323,14 +299,9 @@ describe("S76 a reload never mixes configs and never leaks", () => {
     await s.call("query", { sql: "SELECT n FROM few", environment: "alpha" });
     const [connects, reads] = [s.fake.connects(), s.counts.passwordReads];
     const seen = [];
-    for (const next of [
-      edited((c) => (c.environments.alpha.limits.rowCap = 2)),
-      edited(widen),
-      "{ broken",
-      base(),
-    ]) {
+    for (const next of [edited(capRows(2)), edited(widen), "{ broken", base()]) {
       s.source.set(next);
-      seen.push(dataOf(await s.call("describe_environments")));
+      seen.push(await s.describe());
     }
     assert.deepEqual([s.fake.connects(), s.counts.passwordReads], [connects, reads]);
     assert.equal(seen[0].environments[0].limits.rowCap, 2, "the first reload applied");
@@ -420,7 +391,7 @@ describe("S76 a reload never mixes configs and never leaks", () => {
   it("a narrowing reload that drops an allowed environment refuses its next call before any connection", async () => {
     const s = start();
     s.source.set(edited((c) => delete c.environments.beta));
-    const result = await s.call("query", { sql: "SELECT n FROM t", environment: "beta" });
+    const result = await s.read("beta");
     assert.equal(result.structuredContent.code, "environment-not-allowed");
     assert.equal(s.fake.connects(), 0);
     await s.stop();
@@ -429,21 +400,15 @@ describe("S76 a reload never mixes configs and never leaks", () => {
 
 describe("S77 a change is seen on the next call", () => {
   async function rowCapIs(s, rowCap) {
-    assert.equal(
-      dataOf(await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" })).rows.length,
-      rowCap,
-    );
+    assert.equal(dataOf(await s.read()).rows.length, rowCap);
   }
 
   it("applies an in-place rewrite and a rename-over rewrite (new ctime only), each on the next call", async () => {
     const s = start();
-    s.source.set(edited((c) => (c.environments.alpha.limits.rowCap = 2)));
+    s.source.set(edited(capRows(2)));
     await rowCapIs(s, 2);
     const { mtimeMs } = s.source.stat();
-    s.source.set(
-      edited((c) => (c.environments.alpha.limits.rowCap = 1)),
-      { mtimeMs, ctimeMs: mtimeMs + 5 },
-    );
+    s.source.set(edited(capRows(1)), { mtimeMs, ctimeMs: mtimeMs + 5 });
     await rowCapIs(s, 1);
     await s.stop();
   });
@@ -451,22 +416,16 @@ describe("S77 a change is seen on the next call", () => {
   it("applies two rewrites with equal markers inside one mtime tick, the second by the same-tick re-read", async () => {
     const s = start();
     const markers = { mtimeMs: s.clock.now(), ctimeMs: s.clock.now() };
-    s.source.set(
-      edited((c) => (c.environments.alpha.limits.rowCap = 2)),
-      markers,
-    );
+    s.source.set(edited(capRows(2)), markers);
     await rowCapIs(s, 2);
-    s.source.set(
-      edited((c) => (c.environments.alpha.limits.rowCap = 1)),
-      markers,
-    );
+    s.source.set(edited(capRows(1)), markers);
     await rowCapIs(s, 1);
     await s.stop();
   });
 
   it("keeps the last valid generation on a torn read and retries on the next call", async () => {
     const s = start();
-    const whole = JSON.stringify(edited((c) => (c.environments.alpha.limits.rowCap = 2)));
+    const whole = JSON.stringify(edited(capRows(2)));
     s.source.set(whole.slice(0, whole.length - 7));
     await rowCapIs(s, 3);
     s.source.set(whole);
@@ -482,10 +441,7 @@ describe("S77 a change is seen on the next call", () => {
     const withLock = (lockTimeoutMs) =>
       JSON.stringify(edited((c) => (c.environments.alpha.limits.lockTimeoutMs = lockTimeoutMs)));
     const lockIs = async (value) =>
-      assert.equal(
-        dataOf(await s.call("describe_environments")).environments[0].limits.lockTimeoutMs,
-        value,
-      );
+      assert.equal((await s.describe()).environments[0].limits.lockTimeoutMs, value);
     writeFileSync(path, withLock(900));
     await lockIs(900);
     writeFileSync(join(dir, "next.json"), withLock(800));
@@ -505,24 +461,19 @@ describe("S77 a change is seen on the next call", () => {
 describe("S79 reload observability", () => {
   it("(1)-(4) one stderr line per reload attempt, a note on every read while invalid, generation N+1 after the fix, and no secret anywhere", async () => {
     const s = start();
-    await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
-    s.source.set(edited((c) => (c.environments.alpha.limits.rowCap = 2)));
+    await s.read();
+    s.source.set(edited(capRows(2)));
     await s.call("describe_environments");
-    s.source.set(edited((c) => (c.environments.alpha.limits.rowCap = "two")));
+    s.source.set(edited(capRows("two")));
     const invalidResults = [
-      await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" }),
+      await s.read(),
       await s.call("list_objects", { environment: "alpha" }),
       await s.call("describe_object", { environment: "alpha", name: "t" }),
       await s.call("preview_write", { environment: "alpha", name: "t" }),
       await s.call("describe_environments"),
-      await s.call("write", {
-        sql: "DELETE FROM t WHERE id = 1",
-        expectedRows: 1,
-        environment: "alpha",
-        database: "app",
-      }),
+      await s.call("write", WRITE_ARGS),
       await s.call("apply_config", {
-        configText: JSON.stringify(edited((c) => (c.environments.alpha.limits.rowCap = 1))),
+        configText: JSON.stringify(edited(capRows(1))),
         expectedFingerprint: `sha256:${"0".repeat(64)}`,
       }),
     ];
@@ -534,7 +485,7 @@ describe("S79 reload observability", () => {
       assert.match(note.error, /\/environments\/alpha\/limits\/rowCap/);
       assert.equal(note.generation, 2);
     }
-    s.source.set(edited((c) => (c.environments.alpha.limits.rowCap = 1)));
+    s.source.set(edited(capRows(1)));
     await s.call("describe_environments");
     const reloads = reloadLines(s.lines);
     assert.equal(reloads.length, 3, reloads.join("\n"));
@@ -553,7 +504,7 @@ describe("S79 reload observability", () => {
     const stateDir = mkdtempSync(join(scratch, "state-"));
     const statePath = join(stateDir, "reload-state.json");
     const s = start({ stateDir });
-    const fingerprint = dataOf(await s.call("describe_environments")).fingerprint;
+    const fingerprint = (await s.describe()).fingerprint;
     s.source.set(edited(widen));
     await s.call("describe_environments");
     const state = JSON.parse(readFileSync(statePath, "utf8"));
@@ -573,11 +524,7 @@ describe("S79 reload observability", () => {
       [["/environments/alpha/databases"], ["alpha"]],
     );
     s.source.set(base());
-    assert.equal(
-      dataOf(await s.call("describe_environments")).configHeld.widening.length,
-      0,
-      "nothing is held",
-    );
+    assert.equal((await s.describe()).configHeld.widening.length, 0, "nothing is held");
     const closedOnly = JSON.parse(readFileSync(statePath, "utf8"));
     assert.deepEqual(Object.keys(closedOnly).sort(byCodeUnit), [
       "closed",

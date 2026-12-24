@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { main } from "../../src/main.mjs";
-import { until } from "./stack.mjs";
+import { call, until } from "./stack.mjs";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), "sql-server-idle-"));
@@ -37,6 +37,21 @@ writeFileSync(
   }),
 );
 const ARGV = ["--config", configPath, "--environment", "alpha", "--environment", "beta"];
+const HANDSHAKE = [
+  {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1" },
+    },
+  },
+  { jsonrpc: "2.0", id: 2, method: "tools/list" },
+]
+  .map((message) => `${JSON.stringify(message)}\n`)
+  .join("");
 
 describe("an idle registration", () => {
   it("S136 opens nothing and builds no credential through start, tools/list and many idle and breaker windows, and closes its connection after idleTimeoutMs", async () => {
@@ -65,10 +80,7 @@ describe("an idle registration", () => {
       stderr: new PassThrough(),
       projectDir,
     });
-    input.write(
-      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } })}\n`,
-    );
-    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+    input.write(HANDSHAKE);
     await until(() => answers.length === 2, "initialize and tools/list");
     for (let i = 0; i < 10; i += 1) clock.advance(300_000);
     await new Promise((resolve) => setImmediate(resolve));
@@ -77,7 +89,7 @@ describe("an idle registration", () => {
     assert.equal(clock.pending(), 0, "no timer waits to run a network action");
 
     input.write(
-      `${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "query", arguments: { sql: "SELECT 1 AS n", environment: "alpha" } } })}\n`,
+      `${JSON.stringify(call(3, "query", { sql: "SELECT 1 AS n", environment: "alpha" }))}\n`,
     );
     await until(() => answers.length === 3, "the query");
     assert.equal(driver.state.open, 1);
@@ -108,10 +120,7 @@ describe("an idle registration", () => {
     child.stdout.on("data", (chunk) => {
       out += chunk;
     });
-    child.stdin.write(
-      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } } })}\n`,
-    );
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" })}\n`);
+    child.stdin.write(HANDSHAKE);
     await until(() => out.trim().split("\n").length === 2, "two answers", 10_000);
     child.stdin.end();
     assert.equal(await new Promise((resolve) => child.on("exit", resolve)), 0);

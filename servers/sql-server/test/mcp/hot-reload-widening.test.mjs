@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 import { configFingerprint } from "../../src/kernel/session/config-fingerprint.mjs";
 import {
   base,
+  capRows,
   dataOf,
   ENVIRONMENTS_REPLACED,
   edited,
@@ -20,6 +20,7 @@ import {
   start,
   unchanged,
   WIDENING_KEYS,
+  WRITE_ARGS,
   widen,
 } from "./hot-reload-harness.mjs";
 
@@ -31,36 +32,18 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       const result = await call();
       return { result, sent: requests(s.fake).slice(mark) };
     };
-    const read = () => s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const read = () => s.read();
     await read();
     const describeBefore = await s.call("describe_environments");
     const before = await sentBy(read);
-    const refusedBefore = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "shop_west",
-    });
-    const writeBefore = await s.call("write", {
-      sql: "DELETE FROM t WHERE id = 1",
-      expectedRows: 1,
-      environment: "alpha",
-      database: "app",
-    });
+    const refusedBefore = await s.read("alpha", "shop_west");
+    const writeBefore = await s.call("write", WRITE_ARGS);
     s.source.set(edited(widen));
     const describeAfter = await s.call("describe_environments");
     const after = await sentBy(read);
     const readAfter = after.result;
-    const refusedAfter = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "shop_west",
-    });
-    const writeAfter = await s.call("write", {
-      sql: "DELETE FROM t WHERE id = 1",
-      expectedRows: 1,
-      environment: "alpha",
-      database: "app",
-    });
+    const refusedAfter = await s.read("alpha", "shop_west");
+    const writeAfter = await s.call("write", WRITE_ARGS);
     assert.deepEqual(unchanged(describeAfter), unchanged(describeBefore));
     assert.deepEqual(unchanged(readAfter), unchanged(before.result));
     assert.ok(before.sent.length > 0);
@@ -83,7 +66,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     const s = start();
     const describeBefore = await s.call("describe_environments");
     s.source.set(mixed);
-    const readAfter = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const readAfter = await s.read();
     const describeAfter = await s.call("describe_environments");
     assert.equal(dataOf(readAfter).rows.length, 2, "the narrowed rowCap applied");
     const expected = unchanged(describeBefore);
@@ -97,7 +80,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     );
     assert.equal(
       actual.fingerprint,
-      configFingerprint(edited((c) => (c.environments.alpha.limits.rowCap = 2))),
+      configFingerprint(edited(capRows(2))),
       "the fingerprint in force is the canonical JSON of the config built",
     );
     delete expected.fingerprint;
@@ -116,7 +99,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     await s.stop();
 
     const t = start();
-    const fingerprint = dataOf(await t.call("describe_environments")).fingerprint;
+    const fingerprint = (await t.describe()).fingerprint;
     const refused = await refusedAsWidening(t, mixed, fingerprint, []);
     for (const key of WIDENING_KEYS)
       assert.ok(refused.structuredContent.message.includes(key), `the refusal names ${key}`);
@@ -137,7 +120,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     );
     await refusedAsWidening(t, sameCommand, fingerprint, []);
     assert.equal(
-      dataOf(await t.call("query", { sql: "SELECT n FROM t", environment: "alpha" })).rows.length,
+      dataOf(await t.read()).rows.length,
       3,
       "the narrowing of a refused change did not apply",
     );
@@ -147,13 +130,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
   it("a mixed edit that revokes writes to an environment and adds a database applies the revocation on the next call and holds the database", async () => {
     const writable = edited((c) => (c.environments.alpha.write.mode = "approve"));
     const s = start({ config: writable });
-    const writeArgs = {
-      sql: "DELETE FROM t WHERE id = 1",
-      expectedRows: 1,
-      environment: "alpha",
-      database: "app",
-    };
-    const before = await s.call("write", writeArgs);
+    const before = await s.call("write", WRITE_ARGS);
     assert.notEqual(
       before.structuredContent?.code,
       "write-not-opted-in",
@@ -165,17 +142,13 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
         c.environments.alpha.databases.push("shop_*");
       }, writable),
     );
-    const after = await s.call("write", writeArgs);
+    const after = await s.call("write", WRITE_ARGS);
     assert.equal(after.structuredContent.code, "write-not-opted-in");
     assert.match(after.content[0].text, /has no write block/);
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     assert.equal(described.environments[0].write.enabled, false);
     assert.deepEqual(described.environments[0].databases, writable.environments.alpha.databases);
-    const refused = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "shop_west",
-    });
+    const refused = await s.read("alpha", "shop_west");
     assert.equal(refused.structuredContent.code, "database-not-allowed");
     for (const result of [after, refused])
       assert.deepEqual(dataOf(result).pendingWidening, ["/environments/alpha/databases"]);
@@ -194,7 +167,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
         c.environments.alpha.connection = { connectTimeoutMs: 5_000 };
       }, timed),
     );
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     assert.equal(described.environments[0].limits.wallClockMs, 30_000);
     assert.equal(described.environments[0].limits.rowCap, 2);
     assert.deepEqual(described.pendingWidening, [
@@ -235,9 +208,9 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     ];
     const s = start({ config: before });
     s.source.set(next);
-    const read = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const read = await s.read();
     assert.equal(dataOf(read).rows.length, 2, "alpha's lowered rowCap applied");
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     const [alpha, beta] = described.environments;
     assert.deepEqual(
       [alpha.limits.requestTimeoutMs, alpha.limits.lockTimeoutMs, beta.limits.lockTimeoutMs],
@@ -249,7 +222,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     await s.stop();
 
     const t = start({ config: before });
-    const fingerprint = dataOf(await t.call("describe_environments")).fingerprint;
+    const fingerprint = (await t.describe()).fingerprint;
     await refusedAsWidening(t, next, fingerprint, [
       ["/environments/beta/limits/lockTimeoutMs", "limit-raised"],
     ]);
@@ -274,7 +247,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     const before = edited((c) => (c.defaults = { write: { maxRows: 50 } }));
     const s = start({ config: before });
     const maxRowsOf = async () =>
-      dataOf(await s.call("describe_environments")).environments.map(({ environment, write }) => [
+      (await s.describe()).environments.map(({ environment, write }) => [
         environment,
         write.maxRows,
       ]);
@@ -282,7 +255,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       ["alpha", 50],
       ["beta", null],
     ]);
-    const fingerprint = dataOf(await s.call("describe_environments")).fingerprint;
+    const fingerprint = (await s.describe()).fingerprint;
     await refusedAsWidening(
       s,
       edited((c) => (c.defaults.write.maxRows = 100), before),
@@ -294,9 +267,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       ["alpha", 50],
       ["beta", null],
     ]);
-    assert.deepEqual(dataOf(await s.call("describe_environments")).pendingWidening, [
-      "/defaults/write/maxRows",
-    ]);
+    assert.deepEqual((await s.describe()).pendingWidening, ["/defaults/write/maxRows"]);
     s.source.set(edited((c) => (c.defaults.write.maxRows = 20), before));
     assert.deepEqual(await maxRowsOf(), [
       ["alpha", 20],
@@ -328,7 +299,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     });
     const s = start({ config: keeping });
     s.source.set(edited((c) => (c.environments.alpha.audit = { keepText: false }), keeping));
-    const { fingerprint } = dataOf(await s.call("describe_environments"));
+    const { fingerprint } = await s.describe();
     const lines = await settled(2);
     assert.deepEqual(
       lines.map(({ type, environment, flag, configFingerprint: inForce }) => ({
@@ -349,7 +320,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     );
     assert.ok(lines.every((line) => !Object.hasOwn(line, "statementText")));
     s.source.set(keeping);
-    assert.deepEqual(dataOf(await s.call("describe_environments")).pendingWidening, [
+    assert.deepEqual((await s.describe()).pendingWidening, [
       "/environments/alpha/audit/keepText",
       "/environments/alpha/audit/scripts/keepText",
     ]);
@@ -370,7 +341,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       /^the narrowing keys applied alone do not make a valid config: .*\/environments\/alpha\/limits\/lockTimeoutMs: must be below requestTimeoutMs/;
     const s = start({ config: before });
     s.source.set(next);
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     assert.deepEqual(
       described.environments.map(({ limits }) => limits.requestTimeoutMs),
       [20_000, 10_000],
@@ -384,7 +355,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     await s.stop();
 
     const t = start({ config: before });
-    const fingerprint = dataOf(await t.call("describe_environments")).fingerprint;
+    const fingerprint = (await t.describe()).fingerprint;
     const refused = await refusedAsWidening(t, next, fingerprint, [
       ["/defaults/limits/requestTimeoutMs", "limit-raised"],
     ]);
@@ -418,7 +389,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
         .code,
       "environment-not-allowed",
     );
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     assert.deepEqual(described.environments, []);
     assert.deepEqual(
       described.closed.map(({ environment }) => environment),
@@ -436,7 +407,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     await s.stop();
 
     const t = start();
-    const fingerprint = dataOf(await t.call("describe_environments")).fingerprint;
+    const fingerprint = (await t.describe()).fingerprint;
     await refusedAsWidening(t, next, fingerprint, [["/environments/gamma", "environment-added"]]);
     await t.stop();
   });
@@ -455,15 +426,9 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       c.environments.beta.databases = ["other"];
     }, writable);
     const BETA = ["/environments/beta/databases"];
-    const writeArgs = {
-      sql: "DELETE FROM t WHERE id = 1",
-      expectedRows: 1,
-      environment: "alpha",
-      database: "app",
-    };
     const s = start({ config: writable });
     assert.notEqual(
-      (await s.call("write", writeArgs)).structuredContent?.code,
+      (await s.call("write", WRITE_ARGS)).structuredContent?.code,
       "write-not-opted-in",
       "writes were open before the edit",
     );
@@ -473,7 +438,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       "beta served before the edit",
     );
     s.source.set(next);
-    const revoked = await s.call("write", writeArgs);
+    const revoked = await s.call("write", WRITE_ARGS);
     assert.equal(revoked.structuredContent.code, "write-not-opted-in");
     const opens = s.fake.connects();
     const tools = (await s.list()).filter(({ inputSchema }) =>
@@ -519,7 +484,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     );
     const kept = await s.call("query", { sql: "SELECT n FROM few", environment: "alpha" });
     assert.equal(kept.isError, false, kept.content[0].text);
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     assert.deepEqual(
       described.environments.map(({ environment }) => environment),
       ["alpha"],
@@ -540,7 +505,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     await s.stop();
 
     const t = start({ config: writable });
-    const fingerprint = dataOf(await t.call("describe_environments")).fingerprint;
+    const fingerprint = (await t.describe()).fingerprint;
     await refusedAsWidening(t, next, fingerprint, [
       ["/environments/beta/databases", "database-added"],
     ]);
@@ -562,7 +527,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       );
     }
     assert.deepEqual(
-      dataOf(await s.call("describe_environments")).closed.map(({ environment }) => environment),
+      (await s.describe()).closed.map(({ environment }) => environment),
       ["alpha", "beta"],
     );
     await s.stop();
@@ -586,13 +551,9 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     );
     const s = start({ config: plain });
     s.source.set(edited((c) => (c.environments.alpha.databases = ["extra"]), plain));
-    assert.equal(
-      (await s.call("query", { sql: "SELECT n FROM t", environment: "alpha", database: "app" }))
-        .structuredContent.code,
-      "environment-closed",
-    );
+    assert.equal((await s.read("alpha", "app")).structuredContent.code, "environment-closed");
     s.source.set(edited((c) => (c.environments.beta.limits = { rowCap: 2 }), plain));
-    const beta = await s.call("query", { sql: "SELECT n FROM t", environment: "beta" });
+    const beta = await s.read("beta");
     assert.equal(
       dataOf(beta).rows.length,
       2,
@@ -602,11 +563,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       reloadLines(s.lines).at(-1),
       /generation=3 outcome=applied .*closed="\[\\"alpha\\"\]"/,
     );
-    const refused = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "app",
-    });
+    const refused = await s.read("alpha", "app");
     assert.equal(
       refused.structuredContent.code,
       "environment-closed",
@@ -619,40 +576,24 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     );
     assert.deepEqual(dataOf(refused).configHeld.widening, []);
     s.source.set(plain);
-    assert.equal(
-      (await s.call("query", { sql: "SELECT n FROM t", environment: "alpha", database: "app" }))
-        .structuredContent.code,
-      "environment-closed",
-    );
+    assert.equal((await s.read("alpha", "app")).structuredContent.code, "environment-closed");
     assert.deepEqual(
-      dataOf(await s.call("describe_environments")).closed.map(({ environment }) => environment),
+      (await s.describe()).closed.map(({ environment }) => environment),
       ["alpha"],
     );
     await s.stop();
 
     const restarted = start({ config: plain });
-    const served = await restarted.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "app",
-    });
+    const served = await restarted.read("alpha", "app");
     assert.equal(served.isError, false, "a new start serves it from the file");
     await restarted.stop();
   });
 
   it("a removal that moves the default database applies on the next call: the removed database is refused, a call naming no database refuses with the reason until restart, and a named allowed database works", async () => {
     const s = start();
-    assert.equal(
-      (await s.call("query", { sql: "SELECT n FROM t", environment: "alpha", database: "app" }))
-        .isError,
-      false,
-    );
+    assert.equal((await s.read("alpha", "app")).isError, false);
     s.source.set(edited((c) => (c.environments.alpha.databases = ["reporting", "sales"])));
-    const removed = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "app",
-    });
+    const removed = await s.read("alpha", "app");
     assert.equal(removed.structuredContent.code, "database-not-allowed");
     assert.equal(
       Object.hasOwn(removed.structuredContent, "pendingWidening"),
@@ -668,7 +609,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       },
     ]) {
       s.source.set(edited(edit));
-      const unnamed = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+      const unnamed = await s.read();
       assert.equal(unnamed.structuredContent.code, "database-required");
       assert.match(
         unnamed.content[0].text,
@@ -676,25 +617,20 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       );
     }
     assert.equal(s.fake.connects(), opens, "no call naming no database reached the driver");
-    const named = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "reporting",
-    });
+    const named = await s.read("alpha", "reporting");
     assert.equal(named.isError, false, named.content[0].text);
     assert.equal(
       s.fake.log.filter(({ event }) => event === "open").at(-1).target.database,
       "reporting",
     );
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     assert.equal(described.environments[0].defaultDatabase, null);
     assert.match(reloadLines(s.lines).at(-1), /outcome=applied/);
     await s.stop();
   });
 
   it("a removal that leaves one of several databases applies on the next call, and a write naming no database still refuses until restart", async () => {
-    const auditDir = mkdtempSync(join(tmpdir(), "sql-server-reload-audit-"));
-    after(() => rmSync(auditDir, { recursive: true, force: true }));
+    const auditDir = mkdtempSync(join(scratch, "audit-"));
     const writable = edited((c) => {
       c.audit = { dir: auditDir };
       c.environments.alpha.databases = ["app", "reporting"];
@@ -703,11 +639,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     const s = start({ config: writable });
     const write = { sql: "DELETE FROM t WHERE id = 1", expectedRows: 1, environment: "alpha" };
     s.source.set(edited((c) => (c.environments.alpha.databases = ["app"]), writable));
-    const removed = await s.call("query", {
-      sql: "SELECT n FROM t",
-      environment: "alpha",
-      database: "reporting",
-    });
+    const removed = await s.read("alpha", "reporting");
     assert.equal(removed.structuredContent.code, "database-not-allowed");
     const opens = s.fake.connects();
     const unnamed = await s.call("write", write);
@@ -724,7 +656,7 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       "app",
       named.content[0].text,
     );
-    const read = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const read = await s.read();
     assert.equal(read.isError, false, "a read naming no database keeps the default in force");
     assert.equal(Object.hasOwn(dataOf(read), "pendingWidening"), false);
     s.source.set(
@@ -747,20 +679,13 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     const s = start();
     s.source.set(edited((c) => (c.environments.alpha.databases = ["app", "reporting", "extra"])));
     for (const database of ["sales", "extra"]) {
-      const refused = await s.call("query", {
-        sql: "SELECT n FROM t",
-        environment: "alpha",
-        database,
-      });
+      const refused = await s.read("alpha", database);
       assert.equal(refused.structuredContent.code, "database-not-allowed", database);
       assert.deepEqual(refused.structuredContent.pendingWidening, [
         "/environments/alpha/databases",
       ]);
     }
-    assert.deepEqual(dataOf(await s.call("describe_environments")).environments[0].databases, [
-      "app",
-      "reporting",
-    ]);
+    assert.deepEqual((await s.describe()).environments[0].databases, ["app", "reporting"]);
     assert.match(
       reloadLines(s.lines)[0],
       /outcome=partial narrowing=.*\/environments\/alpha\/databases.* widening=.*\/environments\/alpha\/databases/,
@@ -770,8 +695,8 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
 
   it("applies a narrowing-only change on the next call, with no reconnect", async () => {
     const s = start();
-    s.source.set(edited((c) => (c.environments.alpha.limits.rowCap = 2)));
-    const result = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    s.source.set(edited(capRows(2)));
+    const result = await s.read();
     assert.equal(dataOf(result).rows.length, 2);
     assert.equal(Object.hasOwn(dataOf(result), "pendingWidening"), false);
     assert.match(reloadLines(s.lines)[0], /generation=2 outcome=applied/);
@@ -780,10 +705,10 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
 
   it("during a hold, apply_config with the configHeld fingerprint writing the file without its widening keys clears the hold", async () => {
     const s = start();
-    const narrowed = edited((c) => (c.environments.alpha.limits.rowCap = 2));
+    const narrowed = edited(capRows(2));
     const mixed = edited(widen, narrowed);
     s.source.set(mixed);
-    const held = dataOf(await s.call("describe_environments"));
+    const held = await s.describe();
     assert.equal(held.configHeld.fingerprint, sha256(Buffer.from(JSON.stringify(mixed))));
     const stale = await s.call("apply_config", {
       configText: JSON.stringify(narrowed),
@@ -806,10 +731,10 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
       [[], [], []],
       "the narrowing was already in force",
     );
-    const read = await s.call("query", { sql: "SELECT n FROM t", environment: "alpha" });
+    const read = await s.read();
     assert.equal(dataOf(read).rows.length, 2);
     assert.equal(Object.hasOwn(dataOf(read), "pendingWidening"), false);
-    const described = dataOf(await s.call("describe_environments"));
+    const described = await s.describe();
     assert.equal(
       described.fingerprint,
       sha256(Buffer.from(JSON.stringify(narrowed))),
