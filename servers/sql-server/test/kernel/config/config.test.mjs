@@ -50,7 +50,7 @@ describe('loadConfig refuses', () => {
   });
 
   it('an unknown schemaVersion, naming only the supported one', () => {
-    refuses('unknown-schema-version.json', /^unsupported schemaVersion; this plugin reads schemaVersion 1$/);
+    refuses('unknown-schema-version.json', /^unsupported schemaVersion; this server reads schemaVersion 1$/);
   });
 
   it('an unknown property', () => {
