@@ -1,4 +1,4 @@
-export const USAGE = 'usage: node plugins/sql-server/integration/read-path.mjs [--azure-server <server>.database.windows.net]';
+export const USAGE = 'usage: node servers/sql-server/integration/read-path.mjs [--azure-server <server>.database.windows.net]';
 
 export function parseTarget(argv) {
   if (argv.length === 0) return { kind: 'local' };

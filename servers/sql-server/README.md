@@ -1052,10 +1052,11 @@ reach no Node.js built-in, package or adapter.
 ### Integration test
 
 `integration/read-path.mjs` runs the server against a real SQL Server. It needs Docker, `openssl`
-and the plugin's installed dependencies:
+and the repository's packages, installed and built. From the repository root:
 
 ```bash
-npm install
+npm ci
+npm run build
 node servers/sql-server/integration/read-path.mjs
 ```
 
@@ -1097,7 +1098,7 @@ logical server with SQL authentication enabled, make the account `az login` sign
 server's Microsoft Entra admin, allow your IP through the server's firewall, and pass the server:
 
 ```bash
-node plugins/sql-server/integration/read-path.mjs --azure-server <server>.database.windows.net
+node servers/sql-server/integration/read-path.mjs --azure-server <server>.database.windows.net
 ```
 
 The script then needs no Docker and no password of yours: it connects to `app` with an Azure CLI

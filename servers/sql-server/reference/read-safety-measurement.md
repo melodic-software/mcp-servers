@@ -5,18 +5,21 @@ container with a concurrent writer, and the defaults chosen from it.
 
 ## How to rerun
 
-On a Linux host with Docker and Node.js 22.20 or later, from `plugins/sql-server`:
+On a Linux host with Docker and the Node.js version that `.node-version` pins, from the repository
+root:
 
 ```bash
-npm ci --ignore-scripts --no-audit --no-fund
-node scripts/measure-read-safety.mjs --old-ref <commit> [--image <tag>] [--doc <path>] [--runs <n>] [--old-root <dir>]
+npm ci
+npm run build
+node servers/sql-server/scripts/measure-read-safety.mjs --old-ref <commit> [--image <tag>] [--doc <path>] [--runs <n>] [--old-root <dir>]
 ```
 
 `--old-ref` is required: the commit whose server the per-call overhead row runs as its old arm,
 such as the commit just before the change being measured. That commit must already have the
-`src/main.mjs` and `src/kernel/config/registration.mjs` layout, which the old arm imports. The script extracts that commit's
-`plugins/sql-server` source with `git archive` into a temporary directory and installs its
-dependencies there; `--old-root` names a directory already holding that extraction instead.
+`src/main.mjs` and `src/kernel/config/registration.mjs` layout, which the old arm imports. The script extracts that commit
+with `git archive` into a temporary directory, then installs its dependencies and builds its
+packages there; `--old-root` names a directory already holding that extraction, installed and
+built, instead.
 
 The script starts a SQL Server Linux container under a generated name with `--memory 2g`, bound to
 `127.0.0.1` on a free port, with an SA password generated for the run and never written or
@@ -112,7 +115,7 @@ Through `query`, a statement that opens a transaction fails with SQL Server's er
 
 ## Results
 
-<!-- BEGIN GENERATED: measure-read-safety-results. Run node plugins/sql-server/scripts/measure-read-safety.mjs -->
+<!-- BEGIN GENERATED: measure-read-safety-results. Run node servers/sql-server/scripts/measure-read-safety.mjs -->
 Run on 2026-12-02 by `scripts/measure-read-safety.mjs` against `mcr.microsoft.com/mssql/server:2025-CU10-ubuntu-24.04`
 (`sha256:245f6b1c8903edae52cb20fa31419cefcde1a49938bb8c3447099011fc871ca3`), SQL Server 17.0.5035.5 Enterprise Developer Edition (64-bit), in a container capped at 2 GB.
 Database `measure`: 200000 rows; READ_COMMITTED_SNAPSHOT off,

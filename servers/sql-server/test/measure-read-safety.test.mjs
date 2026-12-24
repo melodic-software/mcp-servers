@@ -10,7 +10,7 @@ import { POOL_MAX } from '../src/kernel/config/defaults.mjs';
 
 const script = fileURLToPath(new URL('../scripts/measure-read-safety.mjs', import.meta.url));
 const doc = readFileSync(new URL('../reference/read-safety-measurement.md', import.meta.url), 'utf8');
-const START = '<!-- BEGIN GENERATED: measure-read-safety-results. Run node plugins/sql-server/scripts/measure-read-safety.mjs -->';
+const START = '<!-- BEGIN GENERATED: measure-read-safety-results. Run node servers/sql-server/scripts/measure-read-safety.mjs -->';
 const END = '<!-- END GENERATED: measure-read-safety-results -->';
 const resultsBlock = () => doc.slice(doc.indexOf(START), doc.indexOf(END));
 
