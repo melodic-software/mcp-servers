@@ -4,11 +4,9 @@ import { describe, it } from "node:test";
 import { DriverError } from "#src/kernel/session/driver-error.mjs";
 import { guardBatch, TRANCOUNT_CHECK } from "#src/kernel/session/session.mjs";
 
-import { bind, flush, harness, requests, track } from "./harness.mjs";
+import { bind, closed, flush, harness, requests, track } from "./harness.mjs";
 
 const resets = (driver) => driver.log.filter((entry) => entry.event === "reset").length;
-const closed = (driver) =>
-  driver.log.filter((entry) => entry.event === "closed").map((entry) => entry.id);
 
 describe("the guard batch", () => {
   it("sets DEADLOCK_PRIORITY and, with expect, checks the server name and edition in the same batch", () => {

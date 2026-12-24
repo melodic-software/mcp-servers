@@ -41,6 +41,8 @@ function writeConfig(name, config) {
   return path;
 }
 
+const WRITE_LIMITS = { requestTimeoutMs: 30_000, lockTimeoutMs: 5_000, wallClockMs: 45_000 };
+
 const TWO_ENVIRONMENTS = writeConfig("two.json", {
   schemaVersion: 1,
   audit: { dir: auditDir },
@@ -260,6 +262,24 @@ describe("a registration serving two environments", () => {
         maxLifetimeMs: 300_000,
       },
     };
+    const described = (environment, databases, defaultDatabase) => ({
+      environment,
+      databases,
+      defaultDatabase,
+      readMode: "read-only-principal",
+      local: false,
+      expect: null,
+      read: { validate: true },
+      write: {
+        enabled: true,
+        mode: null,
+        maxRows: null,
+        limits: WRITE_LIMITS,
+      },
+      scripts: { mode: "off" },
+      limits: inForce.limits,
+      connection: inForce.connection,
+    });
     const { answers, connects } = await serve(
       [...both, "--write"],
       [["describe_environments", {}]],
@@ -267,42 +287,8 @@ describe("a registration serving two environments", () => {
     assert.equal(answers[0].isError, false);
     assert.deepEqual(JSON.parse(answers[0].content[0].text), {
       environments: [
-        {
-          environment: "alpha",
-          databases: ["app"],
-          defaultDatabase: "app",
-          readMode: "read-only-principal",
-          local: false,
-          expect: null,
-          read: { validate: true },
-          write: {
-            enabled: true,
-            mode: null,
-            maxRows: null,
-            limits: { requestTimeoutMs: 30_000, lockTimeoutMs: 5_000, wallClockMs: 45_000 },
-          },
-          scripts: { mode: "off" },
-          limits: inForce.limits,
-          connection: inForce.connection,
-        },
-        {
-          environment: "beta",
-          databases: ["shop_*", "reporting"],
-          defaultDatabase: "reporting",
-          readMode: "read-only-principal",
-          local: false,
-          expect: null,
-          read: { validate: true },
-          write: {
-            enabled: true,
-            mode: null,
-            maxRows: null,
-            limits: { requestTimeoutMs: 30_000, lockTimeoutMs: 5_000, wallClockMs: 45_000 },
-          },
-          scripts: { mode: "off" },
-          limits: inForce.limits,
-          connection: inForce.connection,
-        },
+        described("alpha", ["app"], "app"),
+        described("beta", ["shop_*", "reporting"], "reporting"),
       ],
       fingerprint: `sha256:${createHash("sha256").update(readFileSync(TWO_ENVIRONMENTS)).digest("hex")}`,
     });
@@ -335,7 +321,7 @@ describe("an environment with expect and write.mode off", () => {
       enabled: false,
       mode: "off",
       maxRows: 10,
-      limits: { requestTimeoutMs: 30_000, lockTimeoutMs: 5_000, wallClockMs: 45_000 },
+      limits: WRITE_LIMITS,
     });
   });
 

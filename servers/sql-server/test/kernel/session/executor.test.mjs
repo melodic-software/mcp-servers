@@ -10,6 +10,14 @@ import { createTediousExecutor } from "#src/main.mjs";
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const SELECT_ONE = { database: "app", sql: "SELECT 1 AS one" };
+const DELETE_ONE = {
+  database: "app",
+  sql: "DELETE TOP (2) FROM t;",
+  expectedRows: 1,
+  kind: "DELETE",
+};
+
 const cancelError = () => Object.assign(new Error("Canceled."), { code: "ECANCEL" });
 
 function fakeTedious({
@@ -140,7 +148,7 @@ const sqlOf = (connection) => connection.log.map((entry) => entry.sql);
 describe("the per-call guards", () => {
   it("opens each call with IF @@TRANCOUNT > 0 ROLLBACK, before the statement", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     const [guard, statement] = state.connections[0].log;
     assert.equal(guard.kind, "batch");
     assert.match(guard.sql, /^IF @@TRANCOUNT > 0 ROLLBACK;/);
@@ -149,7 +157,7 @@ describe("the per-call guards", () => {
 
   it("sets XACT_ABORT ON, READ COMMITTED and the configured LOCK_TIMEOUT in a plain batch", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     const [guard] = state.connections[0].log;
     assert.equal(guard.kind, "batch", "a SET inside sp_executesql would revert when it returns");
     assert.match(guard.sql, /^SET XACT_ABORT ON;$/m);
@@ -159,7 +167,7 @@ describe("the per-call guards", () => {
 
   it("runs the statement in autocommit: no transaction opened and implicit transactions off", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     const [connection] = state.connections;
     assert.equal(connection.began, false);
     assert.equal(connection.config.options.enableImplicitTransactions, false);
@@ -173,7 +181,7 @@ describe("the per-call guards", () => {
 
   it("checks @@TRANCOUNT after the statement and reuses the connection when it is 0", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     await executor.query({ database: "app", sql: "SELECT 2 AS two" });
     assert.equal(state.connections.length, 1);
     assert.equal(sqlOf(state.connections[0])[2], TRANCOUNT_CHECK);
@@ -183,11 +191,11 @@ describe("the per-call guards", () => {
   it("discards the connection when @@TRANCOUNT is above 0 after the call", async () => {
     const { executor, state } = setup();
     state.trancount = 1;
-    const result = await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    const result = await executor.query(SELECT_ONE);
     assert.deepEqual(result.rows, [[1]]);
     assert.equal(state.connections[0].closed, true);
     state.trancount = 0;
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     assert.equal(state.connections.length, 2);
   });
 });
@@ -199,10 +207,7 @@ describe("the discard rule", () => {
       fake,
       reg: registration({ limits: { requestTimeoutMs: 20, lockTimeoutMs: 0, rowCap: 10 } }),
     });
-    await assert.rejects(
-      executor.query({ database: "app", sql: "SELECT 1 AS one" }),
-      /ran past the 20 ms request timeout/,
-    );
+    await assert.rejects(executor.query(SELECT_ONE), /ran past the 20 ms request timeout/);
     assert.equal(state.connections[0].cancels, 1);
     assert.equal(state.connections[0].closed, true);
   });
@@ -212,7 +217,7 @@ describe("the discard rule", () => {
       answer: (_request, connection) => connection.finish(cancelError()),
     });
     const { executor, state } = setup({ fake });
-    await assert.rejects(executor.query({ database: "app", sql: "SELECT 1 AS one" }), {
+    await assert.rejects(executor.query(SELECT_ONE), {
       code: "ECANCEL",
     });
     assert.equal(state.connections[0].closed, true);
@@ -234,7 +239,7 @@ describe("the discard rule", () => {
     assert.equal(state.connections[0].closed, true);
     assert.ok(!sqlOf(state.connections[0]).includes(TRANCOUNT_CHECK));
     fail = false;
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     assert.equal(state.connections.length, 2);
     assert.equal(state.connections[1].closed, false);
   });
@@ -247,7 +252,7 @@ describe("the discard rule", () => {
       },
     });
     const { executor, state } = setup({ fake });
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     assert.equal(state.connections[0].closed, true);
   });
 });
@@ -259,7 +264,7 @@ describe("the pool", () => {
       answer: (_request, connection) => pending.push(() => connection.respond([{ one: 1 }])),
     });
     const { executor, state } = setup({ fake });
-    const calls = [1, 2, 3].map(() => executor.query({ database: "app", sql: "SELECT 1 AS one" }));
+    const calls = [1, 2, 3].map(() => executor.query(SELECT_ONE));
     while (pending.length < 2) await tick();
     await tick();
     assert.equal(state.connections.length, 2);
@@ -272,16 +277,16 @@ describe("the pool", () => {
 
   it("never hands out an idle connection the server has since ended", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     state.connections[0].emit("end");
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     assert.equal(state.connections.length, 2);
     assert.equal(state.connections[0].log.length, 3, "the ended connection ran nothing more");
   });
 
   it("closes a connection once it has sat idle", async () => {
     const { executor, state } = setup({ idleTimeoutMs: 10 });
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     assert.equal(state.connections[0].closed, false);
     await sleep(40);
     assert.equal(state.connections[0].closed, true);
@@ -289,7 +294,7 @@ describe("the pool", () => {
 
   it("opens a connection per database and closes every idle one on close", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     await executor.query({ database: "reporting", sql: "SELECT 1 AS one" });
     assert.deepEqual(
       state.connections.map((connection) => connection.config.options.database),
@@ -301,7 +306,7 @@ describe("the pool", () => {
 
   it("marks every session with the agent application name", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     assert.equal(state.connections[0].config.options.appName, APP_NAME);
     assert.match(APP_NAME, /agent/);
   });
@@ -310,7 +315,7 @@ describe("the pool", () => {
 describe("auth", () => {
   it("sql-login reads the user and password from the named environment variables", async () => {
     const { executor, state } = setup();
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     assert.deepEqual(state.connections[0].config.authentication, {
       type: "default",
       options: { userName: "reader", password: "secret-value" },
@@ -321,7 +326,7 @@ describe("auth", () => {
 
   it("passes a named instance with a configured port as that port, with no instance lookup", async () => {
     const { executor, state } = setup({ reg: registration({ server: "db-host\\READER" }) });
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     const { config } = state.connections[0];
     assert.equal(config.server, "db-host");
     assert.equal(config.options.port, 1433);
@@ -334,10 +339,7 @@ describe("auth", () => {
       driver: fake.driver,
       env: { SQL_READER_USER: "reader" },
     });
-    await assert.rejects(
-      executor.query({ database: "app", sql: "SELECT 1 AS one" }),
-      /SQL_READER_PASSWORD is not set/,
-    );
+    await assert.rejects(executor.query(SELECT_ONE), /SQL_READER_PASSWORD is not set/);
     assert.equal(fake.state.connections.length, 0);
   });
 
@@ -353,7 +355,7 @@ describe("auth", () => {
         return credential;
       },
     });
-    await executor.query({ database: "app", sql: "SELECT 1 AS one" });
+    await executor.query(SELECT_ONE);
     await executor.query({ database: "reporting", sql: "SELECT 1 AS one" });
     assert.deepEqual(built, ["00000000-0000-0000-0000-000000000001"]);
     for (const connection of state.connections) {
@@ -372,7 +374,7 @@ describe("the request timeout and the row cap", () => {
       fake,
       reg: registration({ limits: { requestTimeoutMs: 20, lockTimeoutMs: 0, rowCap: 10 } }),
     });
-    await assert.rejects(executor.query({ database: "app", sql: "SELECT 1 AS one" }));
+    await assert.rejects(executor.query(SELECT_ONE));
     assert.equal(state.connections[0].cancels, 1);
     assert.equal(
       state.connections[0].config.options.requestTimeout,
@@ -645,12 +647,7 @@ describe("the guarded write batch", () => {
 
   it("reports a count mismatch as rolled-back-count-mismatch naming both counts", async () => {
     const { executor } = setup({ fake: fakeTedious({ batch: verdict(false, 5) }) });
-    const result = await executor.write({
-      database: "app",
-      sql: "DELETE TOP (2) FROM t;",
-      expectedRows: 1,
-      kind: "DELETE",
-    });
+    const result = await executor.write(DELETE_ONE);
     assert.equal(result.outcome, "rolled-back-count-mismatch");
     assert.match(
       result.error.message,
@@ -665,12 +662,7 @@ describe("the guarded write batch", () => {
           /BEGIN TRANSACTION;/.test(request.sql) ? connection.respond([]) : connection.finish(),
       }),
     });
-    const result = await executor.write({
-      database: "app",
-      sql: "DELETE TOP (2) FROM t;",
-      expectedRows: 1,
-      kind: "DELETE",
-    });
+    const result = await executor.write(DELETE_ONE);
     assert.equal(result.outcome, "unknown");
     assert.match(result.error.message, /returned no verdict/);
   });
@@ -679,12 +671,7 @@ describe("the guarded write batch", () => {
     const fake = fakeTedious({ batch: verdict(true, 1) });
     fake.state.trancount = 1;
     const { executor, state } = setup({ fake });
-    await executor.write({
-      database: "app",
-      sql: "DELETE TOP (2) FROM t;",
-      expectedRows: 1,
-      kind: "DELETE",
-    });
+    await executor.write(DELETE_ONE);
     assert.equal(state.connections[0].closed, true);
   });
 });

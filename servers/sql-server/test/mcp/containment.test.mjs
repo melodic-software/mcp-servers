@@ -7,6 +7,7 @@ import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { DriverError } from "../../src/kernel/session/driver-error.mjs";
+import { createTediousExecutor } from "../../src/main.mjs";
 import { call, stack, until } from "./stack.mjs";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -117,7 +118,6 @@ describe("a fault on a known path", () => {
     const s = stack({ driver: { answer: rows }, environments: twoEnvironments() });
     const [, served] = [...s.served][0];
     const original = served.executor;
-    const { createTediousExecutor } = await import("../../src/main.mjs");
     served.executor = createTediousExecutor(served.binding, {
       driverAdapter: s.fake,
       registry: s.registry,

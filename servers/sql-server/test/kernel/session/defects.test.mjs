@@ -120,9 +120,8 @@ describe("the queued-wait defect", () => {
         maxConnections: 2,
       },
     );
-    const holders = [1, 2].map((n) =>
-      executor.query({ database: "app", sql: `SELECT ${n} AS n` }).catch(() => {}),
-    );
+    for (const n of [1, 2])
+      executor.query({ database: "app", sql: `SELECT ${n} AS n` }).catch(() => {});
     while (fake.state.connections.length < 2) await tick();
     const outcome = await settleWithin(
       executor.query({ database: "app", sql: "SELECT 3 AS n" }),
@@ -146,7 +145,6 @@ describe("the queued-wait defect", () => {
       `settled after ${Math.round(outcome.elapsed)} ms`,
     );
     assert.equal(fake.state.connections.length, 2, "the queued call opened no connection");
-    void holders;
   });
 
   it("DEFECT-FIFO (b) queued calls get slots in arrival order when slots free one at a time", async () => {
@@ -192,33 +190,25 @@ describe("the queued-wait defect", () => {
 });
 
 describe("the named-instance port defect", () => {
-  it("DEFECT-PORT a named instance with a configured port connects to that port, with no instance lookup", async () => {
+  async function connectedConfig(entry) {
     const fake = ownTedious();
-    const executor = createTediousExecutor(binding({ server: "db-host\\INST", port: 50123 }), {
-      driver: fake.module,
-      env: ENV,
-    });
+    const executor = createTediousExecutor(binding(entry), { driver: fake.module, env: ENV });
     const call = executor.query({ database: "app", sql: "SELECT 1 AS n" });
     while (fake.state.statements.length < 1) await tick();
     fake.state.statements[0].answer();
     await call;
-    const { options, server } = fake.state.connections[0].config;
+    return fake.state.connections[0].config;
+  }
+
+  it("DEFECT-PORT a named instance with a configured port connects to that port, with no instance lookup", async () => {
+    const { options, server } = await connectedConfig({ server: "db-host\\INST", port: 50123 });
     assert.equal(server, "db-host");
     assert.equal(options.port, 50123);
     assert.equal(Object.hasOwn(options, "instanceName"), false);
   });
 
   it("DEFECT-PORT a named instance with no port is looked up by instance name", async () => {
-    const fake = ownTedious();
-    const executor = createTediousExecutor(binding({ server: "db-host\\INST", port: undefined }), {
-      driver: fake.module,
-      env: ENV,
-    });
-    const call = executor.query({ database: "app", sql: "SELECT 1 AS n" });
-    while (fake.state.statements.length < 1) await tick();
-    fake.state.statements[0].answer();
-    await call;
-    const { options } = fake.state.connections[0].config;
+    const { options } = await connectedConfig({ server: "db-host\\INST", port: undefined });
     assert.equal(options.instanceName, "INST");
     assert.equal(Object.hasOwn(options, "port"), false);
   });

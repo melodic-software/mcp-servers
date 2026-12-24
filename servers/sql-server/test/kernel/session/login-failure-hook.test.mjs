@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { bind, flush, harness, opens, track } from "./harness.mjs";
+import { bind, firstAttempt, flush, harness, LOGIN_FAILED, opens, track } from "./harness.mjs";
 
 describe("the login-failure hook", () => {
   it("LOGIN-HOOK 18456 calls the hook once per environment and role per 60 s window, and with no re-fetch makes no retry", async () => {
     const heard = [];
     const h = harness({
-      driver: { connectError: { kind: "login", number: 18456, message: "Login failed." } },
+      driver: { connectError: LOGIN_FAILED },
       onLoginFailure: (event) => heard.push(event) && false,
     });
     const alpha = bind("alpha", {}, { write: true });
@@ -28,8 +28,7 @@ describe("the login-failure hook", () => {
   it("LOGIN-HOOK a hook that re-fetched retries the connect once", async () => {
     const h = harness({
       driver: {
-        connectError: (attempt) =>
-          attempt === 1 ? { kind: "login", number: 18456, message: "Login failed." } : undefined,
+        connectError: firstAttempt(LOGIN_FAILED),
       },
       onLoginFailure: async () => true,
     });
@@ -41,8 +40,7 @@ describe("the login-failure hook", () => {
     let password = "before-refetch";
     const h = harness({
       driver: {
-        connectError: (attempt) =>
-          attempt === 1 ? { kind: "login", number: 18456, message: "Login failed." } : undefined,
+        connectError: firstAttempt(LOGIN_FAILED),
       },
       authentication: () => ({ type: "default", options: { userName: "reader", password } }),
       onLoginFailure: async () => {
@@ -59,7 +57,7 @@ describe("the login-failure hook", () => {
 
   it("LOGIN-HOOK a write never retries its connect, even when the hook re-fetched", async () => {
     const h = harness({
-      driver: { connectError: { kind: "login", number: 18456, message: "Login failed." } },
+      driver: { connectError: LOGIN_FAILED },
       onLoginFailure: async () => true,
     });
     await assert.rejects(
@@ -73,9 +71,7 @@ describe("the login-failure hook", () => {
     const h = harness({
       driver: {
         connectError: (attempt) =>
-          attempt === 1
-            ? { kind: "login", number: 40613, message: "not available" }
-            : { kind: "login", number: 18456, message: "Login failed." },
+          attempt === 1 ? { kind: "login", number: 40613, message: "not available" } : LOGIN_FAILED,
       },
       onLoginFailure: async () => true,
     });

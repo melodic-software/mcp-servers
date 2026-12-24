@@ -1,29 +1,27 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { effectiveSettings } from "#src/kernel/config/defaults.mjs";
-
-import { bind, flush, harness, poolOf, READER, requests, track } from "./harness.mjs";
+import {
+  bind,
+  checkoutOn,
+  flush,
+  harness,
+  ONE_SECOND_BUDGET,
+  poolOf,
+  READER,
+  requests,
+  track,
+} from "./harness.mjs";
 
 async function holdSlot(h, binding, role = "read", database = "app") {
-  const settings = effectiveSettings(binding);
-  const lease = h.registry.checkout({
-    binding,
-    role,
-    settings,
-    identity: h.identity,
-    auth: role === "write" ? binding.write.auth : binding.auth,
-    database,
-    appName: "test",
-    deadline: Number.POSITIVE_INFINITY,
-  });
+  const lease = checkoutOn(h, binding, { role, database, deadline: Number.POSITIVE_INFINITY });
   await flush();
   return lease;
 }
 
 const ONE_SLOT = {
   connection: { poolMax: 1 },
-  limits: { requestTimeoutMs: 1_000, wallClockMs: 1_000, lockTimeoutMs: 100 },
+  limits: ONE_SECOND_BUDGET,
 };
 
 describe("the per-call budget", () => {
