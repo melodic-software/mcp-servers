@@ -17,8 +17,9 @@ disable-model-invocation: false
   With more than one, a call that leaves it out is refused before it connects.
 - Name `database` whenever the task is about a particular database. A read that names none runs
   in the environment's default database when it has one, which may not be the one the person
-  means; without a default the read is refused until it names one. `describe_environments` shows
-  the default. A write must name it when the environment allows more than one database, and a
+  means: a table in another database then comes back as an invalid object or as the wrong rows.
+  Without a default the read is refused until it names one. `describe_environments` shows the
+  default. A write must name it when the environment allows more than one database, and a
   pattern counts as more than one.
 - When the environment lists a pattern, use the concrete database name the person or the data
   gave you. Never invent a name to fit the pattern.
@@ -66,11 +67,3 @@ Every refusal carries a `next` step: read the message and do that step.
 ## Related
 
 - No sql-server registration is available, or a call reports that the config is invalid: the setup skill.
-
-## Gotchas
-
-- A read that leaves out `database` runs in the default database when the environment has one,
-  so a table the person meant in another database comes back as an invalid object or as the
-  wrong rows. Name the database.
-- Databases matched by a pattern are not listed one by one. `describe_environments` shows the
-  pattern; the concrete name has to come from the person or from data already read.

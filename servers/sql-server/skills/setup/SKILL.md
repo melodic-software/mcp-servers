@@ -20,7 +20,7 @@ Config shape and examples live in `reference/config.md`; Azure SQL Database setu
 
 ## Running setup
 
-Run the setup script from the package root or repository root:
+Run the setup script from the repository root:
 
 ```bash
 node servers/sql-server/skills/setup/scripts/check-setup.mjs <action> --config <path> [options]
@@ -34,7 +34,7 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
   --config <path> [--environment <name> ...] \
   [--write] [--no-approval] [--state-dir <abs-path>] \
   [--mode <plugin|global>] [--scope <user|local>] \
-  [--wrapper <cmd...>] [--dry-run] [--unsafe-allow-unverified-write]
+  [--wrapper <cmd...>] [--no-env-forward] [--dry-run] [--unsafe-allow-unverified-write]
 ```
 
 `--help` lists every action and option. Exit `0` is done, `1` is a `FAIL` row or a refused action
@@ -65,8 +65,9 @@ Cross-harness write safety:
 Secret manager wrappers:
 
 - Use generic `--wrapper <cmd...>` to wrap the stdio command with any credential launcher (for
-  example `--wrapper env-loader --` or `--wrapper op run --`). Pass `--no-env-forward` when the
-  wrapper injects credentials directly into the server process environment.
+  example `--wrapper "env-loader --"` or `--wrapper "op run --"`). Pass `--no-env-forward`, a
+  `register.mjs` option, when the wrapper injects credentials directly into the server process
+  environment.
 
 ## Confirmation
 

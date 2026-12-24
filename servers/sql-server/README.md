@@ -145,6 +145,8 @@ valid `--no-approval` changes the `_meta` of `write`, `script_dry_run`, and `scr
 | `describe_object` | `name`, `schema`, `environment`, `database` | Columns, keys and indexes |
 | `preview_write` | `name`, `schema`, `environment`, `database`, and `sql` with `expectedRows` | The triggers on a table, the foreign keys that cascade from it, and the triggers on each table a cascade reaches; given `sql` and `expectedRows`, a `previewToken` when `write.confirmAbove` asks for one |
 | `write` | `sql` (one `INSERT`, `UPDATE`, `DELETE` or `MERGE`, optionally led by `WITH`), `expectedRows`, `environment`, `database`, `previewToken` | `outcome` `committed` and the row count; refused without `--write` |
+| `script_dry_run` | `scriptText`, `environment`, `database` | `outcome` `rolled-back`, a `token`, and per batch the log records and result-set shapes, never rows (see [Scripts](reference/writes-and-scripts.md#scripts)) |
+| `script_commit` | `scriptText`, `token`, `environment`, `database` | `outcome` `committed` when the run matches the dry run the `token` came from (see [Scripts](reference/writes-and-scripts.md#scripts)) |
 | `apply_config` | `configText`, `expectedFingerprint` | Writes `configText` over the config file when the file's fingerprint is still `expectedFingerprint`; refuses a change that widens the config in force (`config-widening`); returns by pointer the narrowing keys that apply on the next call, any environment the change closes until the next server start, and the new fingerprint |
 
 `environment` is optional on a registration that serves one environment. On one that serves more,
@@ -274,8 +276,8 @@ npm test --workspace=@melodic-software/sql-server-mcp
 
 The source keeps one layout, which `scripts/check-boundaries.mjs` checks as part of the tests:
 `src/main.mjs` is the only module that picks adapters (`src/adapters/<port>/<kind>.mjs`) and
-combines the feature slices (`src/features/read`, `write`, `discovery`, each owning its tools, SQL
-and statement rules); a slice imports only itself and `src/kernel` (config, policy, session and
+combines the feature slices (`src/features/read`, `write`, `scripts`, `discovery` and `config`, each
+owning its tools and any SQL and statement rules they need); a slice imports only itself and `src/kernel` (config, policy, session and
 the port definitions); the kernel imports no slice; and the config, policy and statement modules
 reach no Node.js built-in, package or adapter.
 
@@ -290,7 +292,7 @@ node servers/sql-server/integration/read-path.mjs
 
 The script starts a `mcr.microsoft.com/mssql/server:2022-latest` container (Developer edition)
 on a random local port, with a self-signed certificate for `localhost` that only this run trusts.
-It creates four databases, `app`, `other`, `beta` and `bounds`, a read-only login that can read `app` and
+It creates five databases, `app`, `other`, `beta`, `bounds` and `scripts`, a read-only login that can read `app` and
 `beta` but not `other`, and a write login that can read and write `app`. It starts the server on a
 registration confined to `app`, first without `--write` and then with it, then on one serving
 two environments, `local` (`app`) and `beta`, from a config whose environments name the variables
@@ -316,6 +318,12 @@ allow-list check B1/S140, and prints one line per check:
 | S92 | During concurrent calls the server's session list holds at most `poolMax` plugin sessions per environment, and none once `idleTimeoutMs` has passed. Local container only. |
 | S96 | A long read cancelled with `notifications/cancelled` leaves the server, no plugin session holds a transaction, and no response is written for it. Local container only. |
 | D29 | On a local `impersonated-reader` environment whose login is sysadmin, each write-class input sent without the reject list (a numeric-literal `EXEC`, `INSERT`, `DISABLE TRIGGER`, `NEXT VALUE FOR`, `OPENROWSET(BULK ...)` and a linked-server read) meets a permission refusal and nothing persists. Local container only. |
+| S77 | One running server applies an in-place rewrite and a rename-over rewrite of its config on the next call, each lowering `rowCap`, and holds a rewrite that raises it again until restart. |
+| S100 | A token from a dry run on one environment is refused with `script-token-mismatch` when a commit names another, and the database stays unchanged. Local container only. |
+| S101 | Scripts that change state after a `COMMIT` or `ROLLBACK`, reach transaction control through a module or call into another database are refused before they run. Each accepted script ends `rolled-back` or `unknown` as expected. The database is unchanged after every dry run. Local container only. |
+| S102 | A batch past `batchTimeoutMs`, a run past `totalMs` and an `UPDATE` blocked past `lockTimeoutMs` each end `unknown`, the first two within the bound plus a measured slack, and no plugin session holds a transaction. Local container only. |
+| P10 sanity | A row added between a dry run and its commit makes the commit roll back with `rolled-back-signature-mismatch` and both signatures, under `SET NOCOUNT` `OFF` and `ON`. Local container only. |
+| D26 | A dry run then its commit, with no change between, ends `committed` for a trigger, a cascade, a minimally logged `SELECT ... INTO`, a result set beside a write and a two-batch script; a large `nvarchar(max)` update ends `rolled-back-signature-mismatch`. Local container only. |
 
 It exits 0 when every check passes and 1 when a check or the setup fails. Without a reachable
 Docker daemon it prints `SKIP: docker not available` and exits 0. It removes the container and

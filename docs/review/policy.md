@@ -13,7 +13,7 @@ Repository-specific review policy for `melodic-software/mcp-servers` (public MIT
 
 - **Capability-designed ports and native harness seams:** Keep `packages/harness-registrar` adapters isolated behind `HarnessAdapter` and injectable `ExecPort` / `FsPort` / `EnvPort` ports. Delegate Claude Code and Codex registration strictly to `claude mcp` and `codex mcp` (never hand-editing `~/.claude.json` or `~/.codex/config.toml`), and default Antigravity to `--mode plugin` over `--mode global`.
 - **Zero-dependency skill core (`packages/mcp-skills`):** Preserve zero runtime dependencies on `@melodic-software/mcp-skills`, symlink/traversal rejection, size/file-count caps (512 files / 16 MiB), and canonical `skill://` URIs, keeping `@modelcontextprotocol/sdk` isolated to `./sdk`.
-- **Publish-ready ESM & hermetic tests:** Require Node `>=24.0.0`, emit clean `dist/` via `tsc` with explicit package `exports`, and keep `npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic` green.
+- **Publish-ready ESM & hermetic tests:** Require Node `>=24.0.0`, emit clean `dist/` via `tsc` with explicit package `exports`, and keep `npm run check` green.
 
 ## Decisions
 
@@ -22,5 +22,5 @@ Repository-specific review policy for `melodic-software/mcp-servers` (public MIT
 
 ## Break-glass
 
-- Red-`main` recovery reverts and urgent credential-leak, write-safety, or path-traversal fixes labeled `break-glass` may bypass non-security ceremony once `npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic` pass.
+- Red-`main` recovery reverts and urgent credential-leak, write-safety, or path-traversal fixes labeled `break-glass` may bypass non-security ceremony once `npm run check` passes.
 - Break-glass never relaxes `check:agnostic`, ADR 0002 cross-harness write guards, secret-redaction checks, or `docs/review/policy.md` self-edit review.

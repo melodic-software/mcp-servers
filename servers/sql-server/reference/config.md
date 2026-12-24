@@ -84,6 +84,7 @@ The rest of an environment's keys are optional:
 | `acceptedClients` | The client names a `write` is taken from, as each client reports its own name: a heuristic, never a control. |
 | `audit.keepText` | `true` keeps each write's statement text in its audit line beside the digest; the text can hold row values. Off by default. |
 | `allowedProjectRoots` | This environment's project fence; it replaces the top-level list for this environment (see [Project fence](#project-fence)). |
+| `scripts`, `audit.scripts.keepText` | The script tier's mode, size cap and limits, and whether a script's text is kept in its audit line (see [Scripts](writes-and-scripts.md#scripts)). |
 
 The config's top level may hold `limits` with `maxPools` and `maxInFlightPerHost`, the caps across
 environments (an environment's `limits.maxInFlight` replaces the latter for its calls) described under [The executor](read-only.md#the-executor); `audit` with `dir`, the absolute path of
@@ -215,9 +216,8 @@ that user can reach, and anyone who can edit the config chooses what runs.
 ### The last-known-good cache
 
 Off by default. A `command` reference with `"cacheLastKnownGood": true` keeps each value it
-fetches in a file in `last-known-good` under the state directory (the `--state-dir` launch
-argument, else `$XDG_STATE_HOME/sql-server-mcp`, `~/.local/state/sql-server-mcp`, or
-`%LOCALAPPDATA%\sql-server-mcp`), and after a soft failure (exit 75 or the helper's timeout) serves
+fetches in a file in `last-known-good` under the state directory
+([`--state-dir` or its default](../README.md#the-server)), and after a soft failure (exit 75 or the helper's timeout) serves
 that value instead of failing. A
 hard failure never reads the cache, and neither does a timeout whose kill could not reach the
 helper's tree. With `maxAgeMs` set, a value written longer ago than that is not served; unset, any
@@ -329,8 +329,7 @@ once; when it changes an environment's server, port, databases, principal or TLS
 environment's open connections take no new call and close when their calls end, and its remembered
 secrets are dropped.
 
-With a state directory (`--state-dir`, else `$XDG_STATE_HOME/sql-server-mcp`,
-`~/.local/state/sql-server-mcp`, or `%LOCALAPPDATA%\sql-server-mcp`), the held keys and closed
+With a state directory ([`--state-dir` or its default](../README.md#the-server)), the held keys and closed
 environments are also written to `reload-state.json` there (the fingerprint in force, the widening
 pointers as `pending`, empty when only an environment is closed, any held narrowing pointers as
 `narrowingHeld`, each closed environment's name under `closed`, and since when), owner-only on POSIX

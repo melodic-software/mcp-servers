@@ -65,8 +65,6 @@ npm install
 npm run check
 ```
 
-(`npm run check` runs `npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic`.)
-
 Example dry-run registrations from a local checkout (or via the `mcp-register` bin once `@melodic-software/harness-registrar` is installed). Use `--wrapper` with a secret-injecting launcher rather than `--env` so real tokens never appear in shell history, `--dry-run` output, or plaintext harness configs:
 
 ```bash
