@@ -1,19 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { createConfigParser } from "#src/kernel/config/model.mjs";
 import { classifyConfigDiff } from "#src/kernel/policy/config-diff.mjs";
 
 import { byCodeUnit } from "../../support/by-code-unit.mjs";
+import { parse } from "../../support/config-schema.mjs";
+import { READER, WRITER } from "../../support/logins.mjs";
 
-const schema = JSON.parse(
-  readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-);
-const parse = createConfigParser(schema);
-
-const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
-const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
 const ENTRA = { type: "entra-default", clientId: "00000000-0000-4000-8000-000000000001" };
 
 const base = () => ({
@@ -50,6 +43,12 @@ const withDefaults = (defaults, from = base()) =>
   edited((config) => {
     config.defaults = structuredClone(defaults);
   }, from);
+const namedWrite = (fields) => ({
+  schemaVersion: 1,
+  environments: {
+    write: { server: "db.example.test", databases: ["app"], auth: READER, ...fields },
+  },
+});
 
 const N = (pointer, kind, rule) => ({ pointer, kind, rule });
 const W = N;
@@ -402,26 +401,14 @@ const CASES = [
   ],
   [
     "defaults.read.validate false to true is narrowing",
-    withDefaults(
-      { read: { validate: false } },
-      edited((c) => delete c.environments.beta, localAlpha()),
-    ),
-    withDefaults(
-      { read: { validate: true } },
-      edited((c) => delete c.environments.beta, localAlpha()),
-    ),
+    withDefaults({ read: { validate: false } }, onlyLocalAlpha()),
+    withDefaults({ read: { validate: true } }, onlyLocalAlpha()),
     { narrowing: [N("/defaults/read/validate", "changed", "read-validate-on")] },
   ],
   [
     "defaults.read.validate true to false is widening",
-    withDefaults(
-      { read: { validate: true } },
-      edited((c) => delete c.environments.beta, localAlpha()),
-    ),
-    withDefaults(
-      { read: { validate: false } },
-      edited((c) => delete c.environments.beta, localAlpha()),
-    ),
+    withDefaults({ read: { validate: true } }, onlyLocalAlpha()),
+    withDefaults({ read: { validate: false } }, onlyLocalAlpha()),
     { widening: [W("/defaults/read/validate", "changed", "read-validate-changed")] },
   ],
   [
@@ -714,38 +701,14 @@ const CASES = [
 
   [
     "write.mode approve to off in an environment named write is narrowing",
-    edited((c) => {
-      c.environments = {
-        write: {
-          server: "db.example.test",
-          databases: ["app"],
-          auth: READER,
-          expect: { serverName: "w-host" },
-          write: { auth: WRITER, mode: "approve" },
-        },
-      };
-    }),
-    edited((c) => {
-      c.environments = {
-        write: {
-          server: "db.example.test",
-          databases: ["app"],
-          auth: READER,
-          expect: { serverName: "w-host" },
-          write: { auth: WRITER, mode: "off" },
-        },
-      };
-    }),
+    namedWrite({ expect: { serverName: "w-host" }, write: { auth: WRITER, mode: "approve" } }),
+    namedWrite({ expect: { serverName: "w-host" }, write: { auth: WRITER, mode: "off" } }),
     { narrowing: [N("/environments/write/write/mode", "changed", "write-mode-off")] },
   ],
   [
     "server changed in an environment named write is widening",
-    edited((c) => {
-      c.environments = { write: { server: "db.example.test", databases: ["app"], auth: READER } };
-    }),
-    edited((c) => {
-      c.environments = { write: { server: "db2.example.test", databases: ["app"], auth: READER } };
-    }),
+    namedWrite({}),
+    namedWrite({ server: "db2.example.test" }),
     { widening: [W("/environments/write/server", "changed", "endpoint-changed")] },
   ],
 

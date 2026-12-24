@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { effectiveSettings } from "#src/kernel/config/defaults.mjs";
-import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
+import { ConfigError } from "#src/kernel/config/model.mjs";
 import { bindRegistration, processLimits } from "#src/kernel/config/registration.mjs";
 
-const schema = JSON.parse(
-  readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-);
-const parse = createConfigParser(schema);
-const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
+import { parse } from "../../support/config-schema.mjs";
+import { READER } from "../../support/logins.mjs";
+
 const withAlpha = (fields, top = {}) => ({
   schemaVersion: 1,
   ...top,
@@ -66,13 +63,13 @@ describe("the connection, limit, retry and breaker keys", () => {
     assert.equal(binding.retry.maxRetries, 0);
     assert.equal(binding.breaker.breakMs, 10_000);
     assert.equal(binding.limits.maxResultChars, 80_000);
+    const settings = effectiveSettings(binding);
     assert.equal(
-      effectiveSettings(binding).limits.maxInFlight,
+      settings.limits.maxInFlight,
       2,
       "the environment's in-flight cap reaches its settings",
     );
     assert.deepEqual(processLimits(config), { maxPools: 4, maxInFlightPerHost: 8 });
-    const settings = effectiveSettings(binding);
     assert.equal(
       settings.limits.wallClockMs,
       30_000 + 20_000,
@@ -92,14 +89,12 @@ describe("the connection, limit, retry and breaker keys", () => {
   });
 
   it("CFG6 breaker.enabled false loads from the environment or defaults, and an environment can turn it back on", () => {
-    const off = parse(withAlpha({ breaker: { enabled: false } }));
-    assert.equal(effectiveSettings(bindRegistration(off, "alpha")).breaker.enabled, false);
-    const fromDefaults = parse(withAlpha({}, { defaults: { breaker: { enabled: false } } }));
-    assert.equal(effectiveSettings(bindRegistration(fromDefaults, "alpha")).breaker.enabled, false);
-    const backOn = parse(
-      withAlpha({ breaker: { enabled: true } }, { defaults: { breaker: { enabled: false } } }),
-    );
-    assert.equal(effectiveSettings(bindRegistration(backOn, "alpha")).breaker.enabled, true);
+    const enabledIn = (config) =>
+      effectiveSettings(bindRegistration(parse(config), "alpha")).breaker.enabled;
+    const off = { breaker: { enabled: false } };
+    assert.equal(enabledIn(withAlpha(off)), false);
+    assert.equal(enabledIn(withAlpha({}, { defaults: off })), false);
+    assert.equal(enabledIn(withAlpha({ breaker: { enabled: true } }, { defaults: off })), true);
   });
 
   const refused = [

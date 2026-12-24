@@ -1,20 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
 
 import { loadConfig } from "#src/adapters/config/file.mjs";
-import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
+import { ConfigError } from "#src/kernel/config/model.mjs";
 import { main } from "#src/main.mjs";
+
+import { parse } from "../../support/config-schema.mjs";
+import { READER, WRITER } from "../../support/logins.mjs";
 
 const SENTINEL = "Zq9sentinel9qZ";
 const NUMBER = 987_654_321_987;
-const schema = JSON.parse(
-  readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-);
-const parse = createConfigParser(schema);
 
 const projectDir = mkdtempSync(join(tmpdir(), "sql-server-project-"));
 const configDir = mkdtempSync(join(tmpdir(), "sql-server-config-"));
@@ -23,8 +22,6 @@ after(() => {
   rmSync(configDir, { recursive: true, force: true });
 });
 
-const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
-const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
 const environment = (fields) => ({
   server: "localhost",
   databases: ["app"],

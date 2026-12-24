@@ -24,16 +24,16 @@ import {
 import { ConfigError } from "#src/kernel/config/model.mjs";
 import { compileSchema } from "#src/kernel/config/schema-validate.mjs";
 
+import { schema } from "../../support/config-schema.mjs";
+
 const fixture = (name) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const projectDir = mkdtempSync(join(tmpdir(), "sql-server-project-"));
 after(() => rmSync(projectDir, { recursive: true, force: true }));
 
 const load = (name) => loadConfig(fixture(name), { projectDir });
+const configError = (pattern) => (e) => e instanceof ConfigError && pattern.test(e.message);
 function refuses(name, message) {
-  assert.throws(
-    () => load(name),
-    (e) => e instanceof ConfigError && message.test(e.message),
-  );
+  assert.throws(() => load(name), configError(message));
 }
 
 describe("loadConfig accepts", () => {
@@ -88,7 +88,7 @@ describe("loadConfig refuses", () => {
     copyFileSync(fixture("valid-sql-login.json"), inside);
     assert.throws(
       () => loadConfig(inside, { projectDir }),
-      (e) => e instanceof ConfigError && /inside the project directory/.test(e.message),
+      configError(/inside the project directory/),
     );
   });
 
@@ -108,8 +108,7 @@ describe("loadConfig refuses", () => {
     symlinkSync(planted, join(outside, "next"), "junction");
     renameSync(link, join(outside, "old"));
     renameSync(join(outside, "next"), link);
-    const inside = (e) =>
-      e instanceof ConfigError && /inside the project directory/.test(e.message);
+    const inside = configError(/inside the project directory/);
     assert.throws(() => source.read(), inside);
     assert.throws(() => source.replace(Buffer.from("{}")), inside);
     assert.deepEqual(
@@ -226,11 +225,7 @@ describe("compileSchema", () => {
 });
 
 describe("a schema error names the fix", () => {
-  const validate = compileSchema(
-    JSON.parse(
-      readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-    ),
-  );
+  const validate = compileSchema(schema);
   const environment = { server: "localhost", databases: ["app"], auth: { type: "entra-default" } };
   const config = (top, fields = {}) => ({
     schemaVersion: 1,

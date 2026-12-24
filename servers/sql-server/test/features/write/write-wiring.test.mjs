@@ -49,12 +49,14 @@ const verdicts = {
     return undefined;
   },
 };
-const writeBatches = (fake) =>
-  fake.log.filter((entry) => entry.event === "request" && /BEGIN TRANSACTION;/.test(entry.sql))
-    .length;
+const LOCAL = { server: "localhost", local: true, expect: { serverName: "ALPHA" } };
+const isWriteBatch = (entry) => entry.event === "request" && /BEGIN TRANSACTION;/.test(entry.sql);
+const writeBatches = (fake) => fake.log.filter(isWriteBatch).length;
 const resultOf = async (s, name, args, extra) =>
   (await s.server.handle(call(1, name, args, extra))).result;
 const dataOf = (result) => JSON.parse(result.content[0].text);
+const previewOf = async (s) =>
+  dataOf(await resultOf(s, "preview_write", { ...WRITE, name: "shop_orders" }));
 const flag = (tool) => tool._meta?.[REQUIRES_USER_INTERACTION];
 
 describe("S98 the audit sink around a write", () => {
@@ -143,8 +145,7 @@ describe("S98 the audit sink around a write", () => {
   });
 
   it("S98 (7) a local environment with no audit sink writes as before, and reads never call the sink", async () => {
-    const local = { server: "localhost", local: true, expect: { serverName: "ALPHA" } };
-    const s = stack({ driver: verdicts, environments: { alpha: local }, audit: null });
+    const s = stack({ driver: verdicts, environments: { alpha: LOCAL }, audit: null });
     assert.equal(dataOf(await resultOf(s, "write", WRITE)).outcome, "committed");
     const audit = createFakeAuditSink();
     const reads = stack({ driver: { rows: [{ n: 1 }] }, audit });
@@ -169,7 +170,7 @@ describe("the preview token, accepted clients and stats", () => {
 
   it("a token from preview_write lets the same write run once, and no other", async () => {
     const s = stack({ driver: verdicts, environments: { alpha: confirming } });
-    const preview = dataOf(await resultOf(s, "preview_write", { ...WRITE, name: "shop_orders" }));
+    const preview = await previewOf(s);
     assert.equal(typeof preview.previewToken, "string");
     const other = await resultOf(s, "write", {
       ...WRITE,
@@ -181,9 +182,7 @@ describe("the preview token, accepted clients and stats", () => {
       "preview-token-mismatch",
       "a lookup with another statement consumes the token",
     );
-    const fresh = dataOf(
-      await resultOf(s, "preview_write", { ...WRITE, name: "shop_orders" }),
-    ).previewToken;
+    const fresh = (await previewOf(s)).previewToken;
     assert.equal(
       dataOf(await resultOf(s, "write", { ...WRITE, previewToken: fresh })).outcome,
       "committed",
@@ -206,9 +205,7 @@ describe("the preview token, accepted clients and stats", () => {
       outcome: (record) => fake.outcome(record),
     };
     const s = stack({ driver: verdicts, environments: { alpha: confirming }, audit });
-    const { previewToken } = dataOf(
-      await resultOf(s, "preview_write", { ...WRITE, name: "shop_orders" }),
-    );
+    const { previewToken } = await previewOf(s);
     assert.equal(
       (await resultOf(s, "write", { ...WRITE, previewToken })).structuredContent.code,
       "audit-unavailable",
@@ -239,13 +236,7 @@ describe("the preview token, accepted clients and stats", () => {
 
   it("preview_write issues no token where write.confirmAbove does not ask for one, and refuses a statement the write tool refuses", async () => {
     const s = stack({ driver: verdicts });
-    assert.equal(
-      Object.hasOwn(
-        dataOf(await resultOf(s, "preview_write", { ...WRITE, name: "shop_orders" })),
-        "previewToken",
-      ),
-      false,
-    );
+    assert.equal(Object.hasOwn(await previewOf(s), "previewToken"), false);
     const refused = await resultOf(s, "preview_write", {
       ...WRITE,
       sql: "DELETE TOP (1) FROM shop_orders",
@@ -370,6 +361,10 @@ describe("S104 the approval flag over the option space", () => {
         }
       : {}),
   });
+  const optedOutConfig = {
+    schemaVersion: 1,
+    environments: { alpha: entry({ local: true, write: true }) },
+  };
   const axes = {
     local: [false, true],
     mode: [undefined, "off", "approve"],
@@ -445,13 +440,9 @@ describe("S104 the approval flag over the option space", () => {
   });
 
   it("a valid --no-approval registry refuses a write to an environment whose binding no longer declares local true", async () => {
-    const config = {
-      schemaVersion: 1,
-      environments: { alpha: entry({ local: true, write: true }) },
-    };
     const tools = registryFor(
       { environments: ["alpha"], write: true, approvalOptOut: true },
-      config,
+      optedOutConfig,
     );
     const s = stack({ driver: verdicts, registry: tools });
     const result = await resultOf(s, "write", WRITE);
@@ -460,22 +451,18 @@ describe("S104 the approval flag over the option space", () => {
   });
 
   it("a write without approval carries the linked-server refusal in its write batch, and an approved write does not", async () => {
-    const config = {
-      schemaVersion: 1,
-      environments: { alpha: entry({ local: true, write: true }) },
-    };
-    const local = { server: "localhost", local: true, expect: { serverName: "ALPHA" } };
     const batchOf = async (approvalOptOut) => {
       const s = stack({
         driver: verdicts,
-        environments: { alpha: local },
+        environments: { alpha: LOCAL },
         audit: null,
-        registry: registryFor({ environments: ["alpha"], write: true, approvalOptOut }, config),
+        registry: registryFor(
+          { environments: ["alpha"], write: true, approvalOptOut },
+          optedOutConfig,
+        ),
       });
       assert.equal(dataOf(await resultOf(s, "write", WRITE)).outcome, "committed");
-      return s.fake.log.find(
-        (entry) => entry.event === "request" && /BEGIN TRANSACTION;/.test(entry.sql),
-      ).sql;
+      return s.fake.log.find(isWriteBatch).sql;
     };
     assert.match(
       await batchOf(true),
@@ -499,11 +486,10 @@ describe("config-diff rows for the write keys", () => {
       },
     },
   };
-  const edit = (change) => {
-    const next = structuredClone(base);
-    change(next);
-    return next;
-  };
+  const { alpha } = base.environments;
+  const withAudit = (audit) => ({ ...base, audit });
+  const withAlpha = (fields) => ({ ...base, environments: { alpha: { ...alpha, ...fields } } });
+  const withWrite = (fields) => withAlpha({ write: { ...alpha.write, ...fields } });
   const rulesOf = (previous, next) => {
     const { narrowing, widening } = classifyConfigDiff(previous, next);
     return {
@@ -516,115 +502,79 @@ describe("config-diff rows for the write keys", () => {
     [
       "adding audit widens, since it lifts the audit-unavailable refusal of remote writes and scripts",
       base,
-      edit((c) => {
-        c.audit = { dir };
-      }),
+      withAudit({ dir }),
       { narrowing: [], widening: ["audit-added"] },
     ],
     [
       "removing audit widens",
-      edit((c) => {
-        c.audit = { dir };
-      }),
+      withAudit({ dir }),
       base,
       { narrowing: [], widening: ["audit-removed"] },
     ],
     [
       "moving audit widens",
-      edit((c) => {
-        c.audit = { dir };
-      }),
-      edit((c) => {
-        c.audit = { dir: join(dir, "x") };
-      }),
+      withAudit({ dir }),
+      withAudit({ dir: join(dir, "x") }),
       { narrowing: [], widening: ["audit-moved"] },
     ],
     [
       "changing beforeImageRetentionDays widens",
-      edit((c) => {
-        c.audit = { dir };
-      }),
-      edit((c) => {
-        c.audit = { dir, beforeImageRetentionDays: 14 };
-      }),
+      withAudit({ dir }),
+      withAudit({ dir, beforeImageRetentionDays: 14 }),
       { narrowing: [], widening: ["widening-default"] },
     ],
     [
       "turning keepText on widens",
       base,
-      edit((c) => {
-        c.environments.alpha.audit = { keepText: true };
-      }),
+      withAlpha({ audit: { keepText: true } }),
       { narrowing: [], widening: ["audit-text-changed"] },
     ],
     [
       "turning keepText off narrows",
-      edit((c) => {
-        c.environments.alpha.audit = { keepText: true };
-      }),
-      edit((c) => {
-        c.environments.alpha.audit = { keepText: false };
-      }),
+      withAlpha({ audit: { keepText: true } }),
+      withAlpha({ audit: { keepText: false } }),
       { narrowing: ["audit-text-dropped"], widening: [] },
     ],
     [
       "turning the script keepText off narrows",
-      edit((c) => {
-        c.environments.alpha.audit = { scripts: { keepText: true } };
-      }),
+      withAlpha({ audit: { scripts: { keepText: true } } }),
       base,
       { narrowing: ["audit-text-dropped"], widening: [] },
     ],
     [
       "lowering confirmAbove narrows",
-      edit((c) => {
-        c.environments.alpha.write.confirmAbove = 5;
-      }),
-      edit((c) => {
-        c.environments.alpha.write.confirmAbove = 2;
-      }),
+      withWrite({ confirmAbove: 5 }),
+      withWrite({ confirmAbove: 2 }),
       { narrowing: ["confirm-above-lowered"], widening: [] },
     ],
     [
       "removing confirmAbove widens",
-      edit((c) => {
-        c.environments.alpha.write.confirmAbove = 5;
-      }),
+      withWrite({ confirmAbove: 5 }),
       base,
       { narrowing: [], widening: ["confirm-above-raised"] },
     ],
     [
       "adding acceptedClients narrows",
       base,
-      edit((c) => {
-        c.environments.alpha.acceptedClients = ["a"];
-      }),
+      withAlpha({ acceptedClients: ["a"] }),
       { narrowing: ["accepted-clients-narrowed"], widening: [] },
     ],
     [
       "adding a client widens",
-      edit((c) => {
-        c.environments.alpha.acceptedClients = ["a"];
-      }),
-      edit((c) => {
-        c.environments.alpha.acceptedClients = ["a", "b"];
-      }),
+      withAlpha({ acceptedClients: ["a"] }),
+      withAlpha({ acceptedClients: ["a", "b"] }),
       { narrowing: [], widening: ["accepted-clients-added"] },
     ],
     [
       "removing acceptedClients widens",
-      edit((c) => {
-        c.environments.alpha.acceptedClients = ["a"];
-      }),
+      withAlpha({ acceptedClients: ["a"] }),
       base,
       { narrowing: [], widening: ["accepted-clients-removed"] },
     ],
     [
       "raising the token lifetime widens",
       base,
-      edit((c) => {
-        c.environments.alpha.write.previewTokenLifetimeMs = 999_999_999;
-      }),
+      withWrite({ previewTokenLifetimeMs: 999_999_999 }),
       { narrowing: [], widening: ["token-lifetime-raised"] },
     ],
   ]) {
@@ -657,18 +607,20 @@ function recordingProtect({ failDirectory = 0 } = {}) {
   };
 }
 
+const failingProtectFile = async () => {
+  throw new Error("acl");
+};
+const auditSink = (sinkDir, options) =>
+  createJsonlAuditSink({ dir: sinkDir, pid: 7, now: () => 0, ...options });
+const statsSink = (sinkDir, options) =>
+  createJsonlStatsSink({ dir: sinkDir, pid: 7, now: () => 0, ...options });
+
 describe("owner-only audit and stats files", () => {
   it("S98 the audit sink protects its own subdirectory before opening a file there, then each new file while empty, and leaves the configured directory alone", async () => {
     const auditDir = mkdtempSync(join(dir, "audit-"));
     const home = join(auditDir, AUDIT_HOME);
     const { calls, protectDirectory, protectFile } = recordingProtect();
-    const sink = createJsonlAuditSink({
-      dir: auditDir,
-      pid: 7,
-      now: () => 0,
-      protectDirectory,
-      protectFile,
-    });
+    const sink = auditSink(auditDir, { protectDirectory, protectFile });
     const { id } = await sink.pending(PENDING);
     await sink.outcome({ pendingId: id, outcome: "committed" });
     const [file] = readdirSync(home);
@@ -690,27 +642,14 @@ describe("owner-only audit and stats files", () => {
 
   it("S98 a file or subdirectory protect failure refuses the pending record; a failed subdirectory is tried again", async () => {
     const auditDir = mkdtempSync(join(dir, "audit-"));
-    const fileFails = createJsonlAuditSink({
-      dir: auditDir,
-      pid: 7,
-      now: () => 0,
-      protectFile: async () => {
-        throw new Error("acl");
-      },
-    });
+    const fileFails = auditSink(auditDir, { protectFile: failingProtectFile });
     await assert.rejects(fileFails.pending(PENDING), {
       code: "audit-unavailable",
       causeClass: "protect failed",
     });
     const otherDir = mkdtempSync(join(dir, "audit-"));
     const { calls, protectDirectory, protectFile } = recordingProtect({ failDirectory: 1 });
-    const sink = createJsonlAuditSink({
-      dir: otherDir,
-      pid: 7,
-      now: () => 0,
-      protectDirectory,
-      protectFile,
-    });
+    const sink = auditSink(otherDir, { protectDirectory, protectFile });
     await assert.rejects(sink.pending(PENDING), {
       code: "audit-unavailable",
       causeClass: "protect failed",
@@ -737,19 +676,14 @@ describe("owner-only audit and stats files", () => {
       const home = join(auditDir, AUDIT_HOME);
       mkdirSync(home);
       chmodSync(home, 0o755);
-      await assert.rejects(
-        createJsonlAuditSink({ dir: auditDir, pid: 7, now: () => 0 }).pending(PENDING),
-        { code: "audit-unavailable", causeClass: "protect failed" },
-      );
+      await assert.rejects(auditSink(auditDir).pending(PENDING), {
+        code: "audit-unavailable",
+        causeClass: "protect failed",
+      });
       assert.deepEqual(readdirSync(home), []);
       assert.equal(statSync(home).mode & 0o777, 0o755);
       const errors = [];
-      const stats = createJsonlStatsSink({
-        dir: auditDir,
-        pid: 7,
-        now: () => 0,
-        onError: (error) => errors.push(error.message),
-      });
+      const stats = statsSink(auditDir, { onError: (error) => errors.push(error.message) });
       stats.record({ tool: "query" });
       await stats.close();
       assert.equal(errors.length, 1);
@@ -766,13 +700,7 @@ describe("owner-only audit and stats files", () => {
     const statsDir = mkdtempSync(join(dir, "stats-"));
     const home = join(statsDir, STATS_HOME);
     const { calls, protectDirectory, protectFile } = recordingProtect();
-    const sink = createJsonlStatsSink({
-      dir: statsDir,
-      pid: 7,
-      now: () => 0,
-      protectDirectory,
-      protectFile,
-    });
+    const sink = statsSink(statsDir, { protectDirectory, protectFile });
     sink.record({ tool: "query" });
     sink.record({ tool: "query" });
     await sink.close();
@@ -785,16 +713,9 @@ describe("owner-only audit and stats files", () => {
     const errors = [];
     for (const failing of [
       recordingProtect({ failDirectory: 1 }),
-      {
-        protectFile: async () => {
-          throw new Error("acl");
-        },
-      },
+      { protectFile: failingProtectFile },
     ]) {
-      const sinkWith = createJsonlStatsSink({
-        dir: mkdtempSync(join(dir, "stats-")),
-        pid: 7,
-        now: () => 0,
+      const sinkWith = statsSink(mkdtempSync(join(dir, "stats-")), {
         ...failing,
         onError: (error) => errors.push(error.message),
       });
@@ -822,10 +743,7 @@ describe("owner-only audit files on this Windows machine", { skip: !WIN && "Wind
     try {
       const acl = createWindowsAcl({ env: process.env, timeoutMs: 20000 });
       const before = await icaclsOf(auditDir);
-      const sink = createJsonlAuditSink({
-        dir: auditDir,
-        pid: 7,
-        now: () => 0,
+      const sink = auditSink(auditDir, {
         protectDirectory: acl.protectDirectory,
         protectFile: acl.protectFile,
       });

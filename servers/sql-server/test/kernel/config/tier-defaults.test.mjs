@@ -1,30 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { DESCRIBE_ENVIRONMENTS } from "#src/features/discovery/tools.mjs";
 import { scriptSettings } from "#src/kernel/config/defaults.mjs";
-import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { classifyConfigDiff, planReload } from "#src/kernel/policy/config-diff.mjs";
 import { environmentFingerprint } from "#src/kernel/session/config-fingerprint.mjs";
 
-const schema = JSON.parse(
-  readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-);
-const parse = createConfigParser(schema);
-const problemOf = (config) => {
-  try {
-    parse(structuredClone(config));
-    return undefined;
-  } catch (error) {
-    if (!(error instanceof ConfigError)) throw error;
-    return error.message;
-  }
-};
+import { parse, problemOf } from "../../support/config-schema.mjs";
+import { READER, WRITER } from "../../support/logins.mjs";
 
-const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
-const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
 const local = { server: "localhost", local: true, expect: { serverName: "A" } };
 
 const base = (defaults) => ({
@@ -51,11 +36,13 @@ const bind = (config, name) =>
   bindRegistration(parse(structuredClone(config)), name, {
     write: config.environments[name].write !== undefined,
   });
+const ruleLines = (changes) => changes.map(({ pointer, rule }) => `${pointer} ${rule}`);
+const pointersOf = (changes) => changes.map(({ pointer }) => pointer);
 const rulesOf = (previous, next) => {
   const { narrowing, widening } = classifyConfigDiff(previous, next);
   return {
-    narrowing: narrowing.map(({ pointer, rule }) => `${pointer} ${rule}`),
-    widening: widening.map(({ pointer, rule }) => `${pointer} ${rule}`),
+    narrowing: ruleLines(narrowing),
+    widening: ruleLines(widening),
   };
 };
 
@@ -285,27 +272,24 @@ describe("reload classification of the tier defaults", () => {
       { scripts: { maxBytes: 50 } },
       { narrowing: [`${D}/scripts/maxBytes script-max-bytes-lowered`], widening: [] },
     ],
-    ...["batchTimeoutMs", "totalMs", "lockTimeoutMs"].flatMap((key) => {
-      const rule = {
-        batchTimeoutMs: "script-batch-timeout",
-        totalMs: "script-total",
-        lockTimeoutMs: "script-lock-timeout",
-      }[key];
-      return [
-        [
-          `raising a default script ${key} widens`,
-          { scripts: { limits: { [key]: 1_000 } } },
-          { scripts: { limits: { [key]: 2_000 } } },
-          { narrowing: [], widening: [`${D}/scripts/limits/${key} ${rule}-raised`] },
-        ],
-        [
-          `lowering a default script ${key} narrows`,
-          { scripts: { limits: { [key]: 1_000 } } },
-          { scripts: { limits: { [key]: 500 } } },
-          { narrowing: [`${D}/scripts/limits/${key} ${rule}-lowered`], widening: [] },
-        ],
-      ];
-    }),
+    ...Object.entries({
+      batchTimeoutMs: "script-batch-timeout",
+      totalMs: "script-total",
+      lockTimeoutMs: "script-lock-timeout",
+    }).flatMap(([key, rule]) => [
+      [
+        `raising a default script ${key} widens`,
+        { scripts: { limits: { [key]: 1_000 } } },
+        { scripts: { limits: { [key]: 2_000 } } },
+        { narrowing: [], widening: [`${D}/scripts/limits/${key} ${rule}-raised`] },
+      ],
+      [
+        `lowering a default script ${key} narrows`,
+        { scripts: { limits: { [key]: 1_000 } } },
+        { scripts: { limits: { [key]: 500 } } },
+        { narrowing: [`${D}/scripts/limits/${key} ${rule}-lowered`], widening: [] },
+      ],
+    ]),
   ];
   for (const [what, before, after, expected] of cases) {
     it(what, () => assert.deepEqual(rulesOf(base(before), base(after)), expected));
@@ -355,10 +339,7 @@ describe("planReload with the tier defaults", () => {
     const previous = base({ write: { maxRows: 50 } });
     const plan = planReload(previous, base({ write: { maxRows: 100 } }), problemOf);
     assert.equal(plan.config, previous);
-    assert.deepEqual(
-      plan.widening.map(({ pointer }) => pointer),
-      ["/defaults/write/maxRows"],
-    );
+    assert.deepEqual(pointersOf(plan.widening), ["/defaults/write/maxRows"]);
   });
 
   it("applies a lowered default while an environment's removed lower override waits", () => {
@@ -368,14 +349,8 @@ describe("planReload with the tier defaults", () => {
     );
     const next = base({ write: { maxRows: 20 } });
     const plan = planReload(previous, next, problemOf);
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => `${pointer} ${rule}`),
-      ["/defaults/write/maxRows max-rows-lowered"],
-    );
-    assert.deepEqual(
-      plan.widening.map(({ pointer }) => pointer),
-      ["/environments/plain/write/maxRows"],
-    );
+    assert.deepEqual(ruleLines(plan.applied), ["/defaults/write/maxRows max-rows-lowered"]);
+    assert.deepEqual(pointersOf(plan.widening), ["/environments/plain/write/maxRows"]);
     assert.deepEqual(
       [bind(plan.config, "writer").write.maxRows, bind(plan.config, "plain").write.maxRows],
       [20, 3],
@@ -441,23 +416,14 @@ describe("planReload with the tier defaults", () => {
         "the default pointer widens as a whole",
       );
       const plan = planReload(previous, next, problemOf);
-      assert.deepEqual(
-        plan.applied.map(({ pointer, rule }) => `${pointer} ${rule}`),
-        [`${D} ${alone}`],
-      );
-      assert.deepEqual(
-        plan.widening.map(({ pointer }) => pointer),
-        [`/environments/plain/${path}`],
-      );
+      assert.deepEqual(ruleLines(plan.applied), [`${D} ${alone}`]);
+      assert.deepEqual(pointersOf(plan.widening), [`/environments/plain/${path}`]);
     });
     it(`${whole}: a default raised for writer is held`, () => {
       const previous = both(nest(path, after));
       const plan = planReload(previous, both(nest(path, before)), problemOf);
       assert.equal(plan.config, previous);
-      assert.deepEqual(
-        plan.widening.map(({ pointer, rule }) => `${pointer} ${rule}`),
-        [`${D} ${whole}`],
-      );
+      assert.deepEqual(ruleLines(plan.widening), [`${D} ${whole}`]);
     });
   }
 
@@ -469,14 +435,10 @@ describe("planReload with the tier defaults", () => {
       "/environments/plain/acceptedClients accepted-clients-removed",
     ]);
     const plan = planReload(previous, next, problemOf);
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => `${pointer} ${rule}`),
-      ["/environments/plain/acceptedClients accepted-clients-narrowed"],
-    );
-    assert.deepEqual(
-      plan.widening.map(({ pointer }) => pointer),
-      ["/defaults/acceptedClients"],
-    );
+    assert.deepEqual(ruleLines(plan.applied), [
+      "/environments/plain/acceptedClients accepted-clients-narrowed",
+    ]);
+    assert.deepEqual(pointersOf(plan.widening), ["/defaults/acceptedClients"]);
     assert.deepEqual(bind(plan.config, "plain").acceptedClients, ["a"]);
   });
 
@@ -484,24 +446,15 @@ describe("planReload with the tier defaults", () => {
     const previous = plainOwn("audit/keepText", false, base({ audit: { keepText: false } }));
     const next = base({ audit: { keepText: true } });
     const plan = planReload(previous, next, problemOf);
-    assert.deepEqual(
-      plan.applied.map(({ pointer }) => pointer),
-      ["/environments/plain/audit/keepText"],
-    );
-    assert.deepEqual(
-      plan.widening.map(({ pointer, rule }) => `${pointer} ${rule}`),
-      ["/defaults/audit/keepText audit-text-changed"],
-    );
+    assert.deepEqual(pointersOf(plan.applied), ["/environments/plain/audit/keepText"]);
+    assert.deepEqual(ruleLines(plan.widening), ["/defaults/audit/keepText audit-text-changed"]);
     assert.deepEqual(
       [bind(plan.config, "writer").audit.keepText, bind(plan.config, "plain").audit.keepText],
       [false, false],
     );
     const held = planReload(base({}), next, problemOf);
     assert.deepEqual(held.applied, []);
-    assert.deepEqual(
-      held.widening.map(({ pointer }) => pointer),
-      ["/defaults/audit/keepText"],
-    );
+    assert.deepEqual(pointersOf(held.widening), ["/defaults/audit/keepText"]);
   });
 });
 

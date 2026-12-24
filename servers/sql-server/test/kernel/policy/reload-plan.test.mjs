@@ -1,31 +1,17 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
 import { effectiveSettings } from "#src/kernel/config/defaults.mjs";
 import { mergeDefaults } from "#src/kernel/config/merge.mjs";
-import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
 import { bindRegistration, bindReload } from "#src/kernel/config/registration.mjs";
 import { classifyConfigDiff, planReload } from "#src/kernel/policy/config-diff.mjs";
 import { writeMustNameDatabase } from "#src/kernel/policy/engine.mjs";
 import { compileAllowList, isPattern } from "#src/kernel/policy/patterns.mjs";
 
-import { mulberry32, mutate, PROPERTY_BASE, READER, WRITER } from "./config-edits.mjs";
-
-const schema = JSON.parse(
-  readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-);
-const parse = createConfigParser(schema);
-const validate = (config) => {
-  try {
-    parse(structuredClone(config));
-    return undefined;
-  } catch (error) {
-    if (!(error instanceof ConfigError)) throw error;
-    return error.message;
-  }
-};
+import { problemOf as validate } from "../../support/config-schema.mjs";
+import { READER, WRITER } from "../../support/logins.mjs";
+import { mulberry32, mutate, PROPERTY_BASE } from "./config-edits.mjs";
 
 const A = "/environments/alpha";
 // cant-fail-ok: each reason is the user-facing text an environment-closed refusal names (reference/config.md "Config reload"), so its words are the contract.
@@ -57,6 +43,7 @@ const edited = (edit, from = base()) => {
   return copy;
 };
 const pointersOf = (changes) => changes.map(({ pointer }) => pointer);
+const rulesOf = (changes) => changes.map(({ pointer, rule }) => [pointer, rule]);
 
 describe("planReload", () => {
   it("puts the new config in force whole when nothing widens", () => {
@@ -102,13 +89,10 @@ describe("planReload", () => {
     }, previous);
     const plan = planReload(previous, next, validate);
     assert.equal(plan.config, next);
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => [pointer, rule]),
-      [
-        [`${A}/databases`, "database-removed"],
-        [`${A}/defaultDatabase`, "default-database-removed"],
-      ],
-    );
+    assert.deepEqual(rulesOf(plan.applied), [
+      [`${A}/databases`, "database-removed"],
+      [`${A}/defaultDatabase`, "default-database-removed"],
+    ]);
   });
 
   it("drops a defaultDatabase that names an added database while the removal applies and the addition waits", () => {
@@ -127,13 +111,10 @@ describe("planReload", () => {
         [`${A}/defaultDatabase`, "removed"],
       ],
     );
-    assert.deepEqual(
-      plan.widening.map(({ pointer, rule }) => [pointer, rule]),
-      [
-        [`${A}/databases`, "database-added"],
-        [`${A}/defaultDatabase`, "widening-default"],
-      ],
-    );
+    assert.deepEqual(rulesOf(plan.widening), [
+      [`${A}/databases`, "database-added"],
+      [`${A}/defaultDatabase`, "widening-default"],
+    ]);
   });
 
   it("lowers one environment's limits on the next call while another environment's raise waits", () => {
@@ -174,10 +155,7 @@ describe("planReload", () => {
       "the classifier calls both widening",
     );
     const plan = planReload(previous, next, validate);
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => [pointer, rule]),
-      [["/defaults/limits/rowCap", "limit-lowered"]],
-    );
+    assert.deepEqual(rulesOf(plan.applied), [["/defaults/limits/rowCap", "limit-lowered"]]);
     assert.deepEqual(pointersOf(plan.widening), ["/environments/beta/limits/rowCap"]);
     assert.equal(plan.config.environments.beta.limits.rowCap, 100);
   });
@@ -231,19 +209,13 @@ describe("planReload", () => {
       delete c.environments.beta.write;
     }, previous);
     const plan = planReload(previous, next, validate);
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => [pointer, rule]),
-      [
-        [`${A}/databases`, "environment-closed"],
-        [`${A}/limits/rowCap`, "limit-lowered"],
-        ["/environments/beta/write", "write-block-removed"],
-      ],
-    );
+    assert.deepEqual(rulesOf(plan.applied), [
+      [`${A}/databases`, "environment-closed"],
+      [`${A}/limits/rowCap`, "limit-lowered"],
+      ["/environments/beta/write", "write-block-removed"],
+    ]);
     assert.deepEqual(plan.held, []);
-    assert.deepEqual(
-      plan.widening.map(({ pointer, rule }) => [pointer, rule]),
-      [[`${A}/databases`, "database-added"]],
-    );
+    assert.deepEqual(rulesOf(plan.widening), [[`${A}/databases`, "database-added"]]);
     assert.deepEqual(plan.closed, [{ environment: "alpha", reason: LIST_REPLACED }]);
     assert.deepEqual(
       plan.config,
@@ -268,7 +240,7 @@ describe("planReload", () => {
       }, previous);
       const plan = planReload(previous, next, validate);
       assert.deepEqual(
-        plan.applied.map(({ pointer, rule }) => [pointer, rule]),
+        rulesOf(plan.applied),
         [
           [`${A}/databases`, "environment-closed"],
           [`${A}/limits/rowCap`, "limit-lowered"],
@@ -293,10 +265,7 @@ describe("planReload", () => {
       validate,
     );
     assert.deepEqual(plan.config, previous);
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => [pointer, rule]),
-      [[`${A}/databases`, "environment-closed"]],
-    );
+    assert.deepEqual(rulesOf(plan.applied), [[`${A}/databases`, "environment-closed"]]);
     assert.deepEqual([plan.held, pointersOf(plan.widening)], [[], [`${A}/databases`]]);
     assert.deepEqual(plan.closed, [{ environment: "alpha", reason: LIST_REPLACED }]);
   });
@@ -322,19 +291,13 @@ describe("planReload", () => {
       c.environments = { gamma: c.environments.beta };
     }, previous);
     const plan = planReload(previous, next, validate);
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => [pointer, rule]),
-      [
-        ["/defaults/limits/rowCap", "limit-lowered"],
-        [A, "environment-closed"],
-        ["/environments/beta", "environment-closed"],
-      ],
-    );
+    assert.deepEqual(rulesOf(plan.applied), [
+      ["/defaults/limits/rowCap", "limit-lowered"],
+      [A, "environment-closed"],
+      ["/environments/beta", "environment-closed"],
+    ]);
     assert.deepEqual(plan.held, []);
-    assert.deepEqual(
-      plan.widening.map(({ pointer, rule }) => [pointer, rule]),
-      [["/environments/gamma", "environment-added"]],
-    );
+    assert.deepEqual(rulesOf(plan.widening), [["/environments/gamma", "environment-added"]]);
     assert.deepEqual(plan.closed, [
       { environment: "alpha", reason: ENVIRONMENTS_REPLACED },
       { environment: "beta", reason: ENVIRONMENTS_REPLACED },
@@ -354,10 +317,7 @@ describe("planReload", () => {
       }),
       validate,
     );
-    assert.deepEqual(
-      plan.applied.map(({ pointer, rule }) => [pointer, rule]),
-      [["/environments/beta", "environment-removed"]],
-    );
+    assert.deepEqual(rulesOf(plan.applied), [["/environments/beta", "environment-removed"]]);
     assert.deepEqual(plan.closed, []);
     assert.equal(Object.hasOwn(plan.config.environments, "beta"), false);
   });
@@ -374,14 +334,8 @@ describe("planReload", () => {
     assert.equal(plan.config, previous);
     assert.deepEqual(plan.applied, []);
     assert.deepEqual(plan.closed, []);
-    assert.deepEqual(
-      plan.held.map(({ pointer, rule }) => [pointer, rule]),
-      [[`${A}/limits/rowCap`, "limit-lowered"]],
-    );
-    assert.deepEqual(
-      plan.widening.map(({ pointer, rule }) => [pointer, rule]),
-      [[`${A}/server`, "endpoint-changed"]],
-    );
+    assert.deepEqual(rulesOf(plan.held), [[`${A}/limits/rowCap`, "limit-lowered"]]);
+    assert.deepEqual(rulesOf(plan.widening), [[`${A}/server`, "endpoint-changed"]]);
     assert.equal(
       plan.reason,
       `the narrowing keys applied alone do not make a valid config: ${A}/limits/rowCap: a rule the built config breaks`,
@@ -401,14 +355,10 @@ describe("planReload", () => {
     const plan = planReload(previous, next, validate);
     assert.equal(plan.config, previous);
     assert.deepEqual([plan.applied, plan.closed], [[], []]);
-    assert.deepEqual(
-      plan.held.map(({ pointer, rule }) => [pointer, rule]),
-      [[`${A}/limits/requestTimeoutMs`, "limit-lowered"]],
-    );
-    assert.deepEqual(
-      plan.widening.map(({ pointer, rule }) => [pointer, rule]),
-      [["/defaults/limits/requestTimeoutMs", "limit-raised"]],
-    );
+    assert.deepEqual(rulesOf(plan.held), [[`${A}/limits/requestTimeoutMs`, "limit-lowered"]]);
+    assert.deepEqual(rulesOf(plan.widening), [
+      ["/defaults/limits/requestTimeoutMs", "limit-raised"],
+    ]);
     assert.match(
       plan.reason,
       /^the narrowing keys applied alone do not make a valid config: [\s\S]*\/environments\/alpha\/limits\/lockTimeoutMs: must be below requestTimeoutMs/,
@@ -449,28 +399,20 @@ describe("planReload", () => {
   });
 });
 
-const effective = (config, name) =>
-  effectiveSettings(mergeDefaults(config.defaults, config.environments[name]));
 const LIMITS = ["requestTimeoutMs", "wallClockMs", "lockTimeoutMs", "rowCap"];
 const ceiling = (value) => value ?? Number.POSITIVE_INFINITY;
-const valueAt = (config, pointer) =>
+const segmentsOf = (pointer) =>
   pointer
     .split("/")
     .slice(1)
-    .reduce(
-      (node, key) =>
-        node !== null && typeof node === "object"
-          ? node[key.replaceAll("~1", "/").replaceAll("~0", "~")]
-          : undefined,
-      config,
-    );
+    .map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"));
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const atSegments = (config, keys) =>
+  keys.reduce((node, key) => (isObject(node) ? node[key] : undefined), config);
+const valueAt = (config, pointer) => atSegments(config, segmentsOf(pointer));
 const writesOpen = (entry) => entry.write !== undefined && entry.write.mode !== "off";
 const resolvedDefault = (entry) =>
   entry.defaultDatabase ?? (isPattern(entry.databases[0]) ? undefined : entry.databases[0]);
-const trusts = (config, name) =>
-  Boolean(
-    mergeDefaults(config.defaults, config.environments[name]).connection.trustServerCertificate,
-  );
 
 function widerThan(applied, bound, { exact = true } = {}) {
   const found = [];
@@ -481,14 +423,13 @@ function widerThan(applied, bound, { exact = true } = {}) {
       found.push(`${name}: environment`);
       continue;
     }
-    const [mine, theirs] = [effective(applied, name), effective(bound, name)];
     const [merged, boundMerged] = [
       mergeDefaults(applied.defaults, entry),
       mergeDefaults(bound.defaults, other),
     ];
+    const [mine, theirs] = [effectiveSettings(merged), effectiveSettings(boundMerged)];
     if (entry.local && !other.local) found.push(`${name}: local`);
-    if (!(merged.read.validate ?? true) && (boundMerged.read.validate ?? true))
-      found.push(`${name}: read validate`);
+    if (!merged.read.validate && boundMerged.read.validate) found.push(`${name}: read validate`);
     if (mine.connection.encrypt === "optional" && theirs.connection.encrypt !== "optional")
       found.push(`${name}: encrypt`);
     if (exact) {
@@ -527,7 +468,7 @@ function widerThan(applied, bound, { exact = true } = {}) {
     )
       found.push(`${name}: maxRows`);
     if (other.expect !== undefined && entry.expect === undefined) found.push(`${name}: expect`);
-    if (trusts(applied, name) && !trusts(bound, name))
+    if (mine.connection.trustServerCertificate && !theirs.connection.trustServerCertificate)
       found.push(`${name}: trustServerCertificate`);
   }
   return found;
@@ -576,15 +517,6 @@ const FEEDERS = {
   trustServerCertificate: (config, name) =>
     setters(config, name, "connection/trustServerCertificate"),
 };
-
-const segmentsOf = (pointer) =>
-  pointer
-    .split("/")
-    .slice(1)
-    .map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"));
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const atSegments = (config, keys) =>
-  keys.reduce((node, key) => (isObject(node) ? node[key] : undefined), config);
 
 function withValue(config, from, pointer) {
   const copy = structuredClone(config);
@@ -691,7 +623,7 @@ function violations(previous, candidate, plan) {
   for (const finding of widerThan(plan.config, candidate, { exact: false })) {
     const [name, key] = finding.split(": ");
     if (closed.has(name)) continue;
-    const feeders = FEEDERS[key]?.(plan.config, name, candidate) ?? [];
+    const feeders = FEEDERS[key]?.(plan.config, name) ?? [];
     if (![...plan.widening, ...plan.held].some(({ pointer }) => feeders.includes(pointer)))
       found.push(`wider than the new file: ${finding}`);
   }

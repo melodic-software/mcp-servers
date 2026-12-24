@@ -1,17 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { CONFIG_KEY_CLASSES } from "#src/kernel/policy/config-diff.mjs";
 
 import { byCodeUnit } from "../../support/by-code-unit.mjs";
-
-const schema = JSON.parse(
-  readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-);
+import { schema } from "../../support/config-schema.mjs";
 
 const WALKED_BRANCHES = ["oneOf", "anyOf"];
-const IGNORED = ["propertyNames"];
 const REFUSED = [
   "allOf",
   "not",
@@ -150,7 +145,7 @@ describe("config-diff key coverage", () => {
   it("ignores propertyNames, boolean additionalProperties and items without properties", () => {
     const synthetic = {
       properties: {
-        names: { type: "object", [IGNORED[0]]: { pattern: "^a$" }, additionalProperties: false },
+        names: { type: "object", propertyNames: { pattern: "^a$" }, additionalProperties: false },
         list: { type: "array", items: { $ref: "#/$defs/item" } },
       },
       $defs: { item: { type: "string" } },

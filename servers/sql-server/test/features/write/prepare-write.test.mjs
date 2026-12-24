@@ -176,6 +176,7 @@ function prepares(sql, expected, kind, terminated = false, expectedRows = 3) {
     sql,
   );
   assert.ok(Object.isFrozen(result), "the prepared write is frozen");
+  return result;
 }
 
 const sameTokens = (actual, expected, message) =>
@@ -185,45 +186,19 @@ const sameTokens = (actual, expected, message) =>
     message,
   );
 
-function assertInsertedOnly(sql, statement, insertions) {
-  let rest = statement;
-  const positions = [];
-  for (const text of insertions) {
-    const at = rest.indexOf(text);
-    assert.ok(at >= 0, `the statement holds ${JSON.stringify(text)}`);
-    positions.push(at);
-    rest = rest.slice(0, at) + rest.slice(at + text.length);
-  }
-  assert.equal(rest, sql, "removing the inserted texts gives the source");
-  const expected = [];
-  let cursor = 0;
-  for (const text of insertions) {
-    const at = statement.indexOf(text);
-    expected.push(...tokenize(statement.slice(cursor, at)), ...tokenize(text));
-    cursor = at + text.length;
-  }
-  expected.push(...tokenize(statement.slice(cursor)));
-  sameTokens(tokenize(statement), expected, "tokens are the source tokens plus the inserted ones");
+function assertInsertedOnly(sql, statement, insertion) {
+  const at = statement.indexOf(insertion);
+  assert.ok(at >= 0, `the statement holds ${JSON.stringify(insertion)}`);
+  const head = statement.slice(0, at);
+  const tail = statement.slice(at + insertion.length);
+  assert.equal(head + tail, sql, "removing the inserted texts gives the source");
+  const [before, inserted, after] = [tokenize(head), tokenize(insertion), tokenize(tail)];
   sameTokens(
-    tokenize(sql),
-    expected.filter((_, k) => !insertedTokenIndexes(statement, insertions).has(k)),
-    "no source token changed",
+    tokenize(statement),
+    [...before, ...inserted, ...after],
+    "tokens are the source tokens plus the inserted ones",
   );
-}
-
-function insertedTokenIndexes(statement, insertions) {
-  const indexes = new Set();
-  let count = 0;
-  let cursor = 0;
-  for (const text of insertions) {
-    const at = statement.indexOf(text);
-    count += tokenize(statement.slice(cursor, at)).length;
-    const width = tokenize(text).length;
-    for (let k = 0; k < width; k += 1) indexes.add(count + k);
-    count += width;
-    cursor = at + text.length;
-  }
-  return indexes;
+  sameTokens(tokenize(sql), [...before, ...after], "no source token changed");
 }
 
 describe("prepareWrite adds the row bound", () => {
@@ -314,15 +289,8 @@ describe("prepareWrite only inserts text", () => {
     ...COMMENTED_CASES,
   ]) {
     it(`TOP-INVARIANT ${name}`, () => {
-      const result = prepareWrite(sql, { expectedRows: 3 });
-      assert.deepEqual(result, {
-        ok: true,
-        statement: expected,
-        bound: 4,
-        kind,
-        terminated: terminated ?? false,
-      });
-      assertInsertedOnly(sql, result.statement, [" TOP (4)"]);
+      const result = prepares(sql, expected, kind, terminated);
+      assertInsertedOnly(sql, result.statement, " TOP (4)");
       const tokens = tokenize(result.statement);
       const top = tokens.findIndex((t, k) => t.value === "TOP" && tokens[k + 2]?.value === "4");
       assert.equal(tokens[top - 1].value, kind, "the bound follows the main DML word");
@@ -356,7 +324,7 @@ describe("prepareWrite only inserts text", () => {
         ["bound", "kind", "ok", "statement", "terminated"],
         "the prepared write carries no capture plan",
       );
-      assertInsertedOnly(sql, result.statement, [insertion]);
+      assertInsertedOnly(sql, result.statement, insertion);
     });
   }
 });

@@ -1,23 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import * as defaults from "#src/kernel/config/defaults.mjs";
 
 import { byCodeUnit } from "../../support/by-code-unit.mjs";
-
-const doc = readFileSync(
-  new URL(import.meta.resolve("#reference/read-safety-measurement.md")),
-  "utf8",
-);
-const start = doc.indexOf("## Chosen defaults");
-const section = doc.slice(start, doc.indexOf("\n## ", start + 1));
-const chosen = Object.fromEntries(
-  [...section.matchAll(/^\| `(\w+)` \| ([^|]+?) \|/gm)].map(([, name, value]) => [
-    name,
-    value.trim(),
-  ]),
-);
+import { chosen } from "../../support/chosen-defaults.mjs";
 
 describe("kernel/config/defaults.mjs owns every default", () => {
   it("exports exactly the defaults the chosen row names", () => {

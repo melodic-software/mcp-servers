@@ -1,31 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { DESCRIBE_ENVIRONMENTS } from "#src/features/discovery/tools.mjs";
 import { effectiveSettings, writeSettings } from "#src/kernel/config/defaults.mjs";
-import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { classifyConfigDiff } from "#src/kernel/policy/config-diff.mjs";
 
+import { parse, problemOf } from "../../support/config-schema.mjs";
+import { READER, WRITER } from "../../support/logins.mjs";
 import { harness } from "../session/harness.mjs";
-
-const schema = JSON.parse(
-  readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-);
-const parse = createConfigParser(schema);
-const problemOf = (config) => {
-  try {
-    parse(structuredClone(config));
-    return undefined;
-  } catch (error) {
-    if (!(error instanceof ConfigError)) throw error;
-    return error.message;
-  }
-};
-
-const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
-const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
 
 const config = ({ defaults, limits, writeLimits } = {}) => ({
   schemaVersion: 1,
@@ -46,6 +29,11 @@ const timing = ({ requestTimeoutMs, lockTimeoutMs, wallClockMs }) => ({
   lockTimeoutMs,
   wallClockMs,
 });
+
+const rules = (before, after) => {
+  const { narrowing, widening } = classifyConfigDiff(config(before), config(after));
+  return [...narrowing, ...widening].map(({ pointer, rule }) => `${pointer} ${rule}`);
+};
 
 describe("write.limits", () => {
   it("falls back to the read limits when unset", () => {
@@ -141,29 +129,26 @@ describe("write.limits", () => {
   });
 
   it("a reload raising a write limit widens and lowering one narrows", () => {
-    const rules = (before, after) => {
-      const { narrowing, widening } = classifyConfigDiff(
-        config({ writeLimits: before }),
-        config({ writeLimits: after }),
-      );
-      return [...narrowing, ...widening].map(({ pointer, rule }) => `${pointer} ${rule}`);
-    };
-    assert.deepEqual(rules({ requestTimeoutMs: 40_000 }, { requestTimeoutMs: 60_000 }), [
-      "/environments/alpha/write/limits/requestTimeoutMs write-limit-raised",
-    ]);
-    assert.deepEqual(rules({ requestTimeoutMs: 40_000 }, { requestTimeoutMs: 20_000 }), [
-      "/environments/alpha/write/limits/requestTimeoutMs write-limit-lowered",
-    ]);
-    assert.deepEqual(rules(undefined, { lockTimeoutMs: 100 }), [
+    assert.deepEqual(
+      rules(
+        { writeLimits: { requestTimeoutMs: 40_000 } },
+        { writeLimits: { requestTimeoutMs: 60_000 } },
+      ),
+      ["/environments/alpha/write/limits/requestTimeoutMs write-limit-raised"],
+    );
+    assert.deepEqual(
+      rules(
+        { writeLimits: { requestTimeoutMs: 40_000 } },
+        { writeLimits: { requestTimeoutMs: 20_000 } },
+      ),
+      ["/environments/alpha/write/limits/requestTimeoutMs write-limit-lowered"],
+    );
+    assert.deepEqual(rules({}, { writeLimits: { lockTimeoutMs: 100 } }), [
       "/environments/alpha/write/limits/lockTimeoutMs write-limit-lowered",
     ]);
   });
 
   it("a reload of a read limit that raises the write limit it feeds widens", () => {
-    const rules = (before, after) => {
-      const { narrowing, widening } = classifyConfigDiff(config(before), config(after));
-      return [...narrowing, ...widening].map(({ pointer, rule }) => `${pointer} ${rule}`);
-    };
     const writeLimits = { requestTimeoutMs: 4_000 };
     assert.equal(timing(writeSettings(bind(config({ writeLimits }))).limits).lockTimeoutMs, 2_000);
     assert.deepEqual(rules({ writeLimits }, { limits: { lockTimeoutMs: 3_000 }, writeLimits }), [

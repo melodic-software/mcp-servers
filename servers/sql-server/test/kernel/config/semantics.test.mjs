@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
+import { ConfigError } from "#src/kernel/config/model.mjs";
 import { isLoopback, validateSemantics } from "#src/kernel/config/semantics.mjs";
 
-const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
-const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
+import { parse } from "../../support/config-schema.mjs";
+import { READER, WRITER } from "../../support/logins.mjs";
+
 const EXPECT = { serverName: "alpha-host" };
 
 const config = (alpha, defaults) => ({
@@ -340,11 +340,6 @@ describe("isLoopback", () => {
 });
 
 describe("expect names a server name, an engine edition, or both", () => {
-  const parse = createConfigParser(
-    JSON.parse(
-      readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-    ),
-  );
   const writable = (expect) =>
     config({ expect, write: { auth: WRITER, mode: "approve" }, scripts: { mode: "approve" } });
   for (const expect of [
