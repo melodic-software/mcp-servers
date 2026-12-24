@@ -183,6 +183,19 @@ function buildDescriptorFromFlags(
   });
 }
 
+function warnIgnoredFlags(values: RegisterFlagValues, io: CliIo): void {
+  const isHttp = values.url !== undefined;
+  if (values.arg !== undefined && values.command === undefined) {
+    io.stderr("WARNING: --arg applies only with --command; ignored.\n");
+  }
+  if (values.env !== undefined && isHttp) {
+    io.stderr("WARNING: --env applies only to stdio servers; ignored with --url.\n");
+  }
+  if (values.header !== undefined && !isHttp) {
+    io.stderr("WARNING: --header applies only to HTTP servers; ignored without --url.\n");
+  }
+}
+
 function writeNotices(plan: RegistrationPlan, io: CliIo): void {
   for (const warning of plan.warnings) {
     io.stderr(`WARNING: ${warning}\n`);
@@ -225,6 +238,7 @@ async function handleRegister(
 
   const harness = parseHarness(values.harness);
   const descriptor = buildDescriptorFromFlags(values, passthrough);
+  warnIgnoredFlags(values, io);
   const wrapper = parseWrapperTokens(values.wrapper);
   const options: RegisterOptions = {
     ...(values.scope === undefined ? {} : { scope: values.scope as RegistrationScope }),

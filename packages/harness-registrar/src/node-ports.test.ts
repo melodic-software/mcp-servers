@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -17,6 +17,23 @@ it("nodeFsPort treats only a missing path as absent", async () => {
     assert.equal(await nodeFsPort.readFile(file), "{}");
     await assert.rejects(nodeFsPort.readFile(root), { code: "EISDIR" });
     assert.equal(await nodeFsPort.removePath(file), true);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("nodeFsPort leaves no temporary file behind when the write fails", async () => {
+  const root = await mkdtemp(join(tmpdir(), "node-ports-test-"));
+  try {
+    const failing = (async function* () {
+      yield "{";
+      throw new Error("disk full");
+    })();
+    await assert.rejects(
+      nodeFsPort.writeFileAtomic(join(root, "config.json"), failing as unknown as string),
+      /disk full/,
+    );
+    assert.deepEqual(await readdir(root), []);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

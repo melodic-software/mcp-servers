@@ -301,7 +301,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
   foreach ($ln in $lines) {
     if ($ln.StartsWith('# branch.head ')) { $b = $ln.Substring(14).Trim() }
     elseif ($ln.StartsWith('# branch.upstream ')) { $u = $ln.Substring(18).Trim() }
-    elseif ($ln -match '\\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
+    elseif ($ln -match '^# branch\\.ab \\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
     elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { $dc++ }
   }
   Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t")

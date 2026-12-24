@@ -318,21 +318,18 @@ async function readLocalLinuxBattery(): Promise<BatteryHealth | undefined> {
 
   const batName = entries.find((e) => e.startsWith("BAT"));
   if (batName === undefined) return undefined;
-  const capText = await readTrimmedOptional(join("/sys/class/power_supply", batName, "capacity"));
-  const percent = capText === undefined ? Number.NaN : Number(capText);
-  if (!Number.isFinite(percent)) return undefined;
-
-  const status =
-    (await readTrimmedOptional(join("/sys/class/power_supply", batName, "status"))) ?? "Unknown";
   const acName = entries.find((e) => e.startsWith("AC") || e.startsWith("ADP"));
-  const acVal =
-    acName === undefined
-      ? undefined
-      : await readTrimmedOptional(join("/sys/class/power_supply", acName, "online"));
-  const lowered = status.toLowerCase();
-  const onAcPower =
-    acVal === undefined ? lowered === "charging" || lowered === "full" : acVal === "1";
-  return { percent, status, onAcPower };
+  const read = async (supply: string | undefined, attribute: string): Promise<string> =>
+    supply === undefined
+      ? ""
+      : ((await readTrimmedOptional(join("/sys/class/power_supply", supply, attribute))) ?? "");
+  return parsePosixBattery(
+    new Map([
+      ["BATTERY_CAPACITY", await read(batName, "capacity")],
+      ["BATTERY_STATUS", await read(batName, "status")],
+      ["AC_ONLINE", await read(acName, "online")],
+    ]),
+  );
 }
 
 async function readLocalAvailableMb(): Promise<number> {
