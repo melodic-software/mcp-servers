@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+
 import { mergeDefaults } from "#src/kernel/config/merge.mjs";
 
 /**

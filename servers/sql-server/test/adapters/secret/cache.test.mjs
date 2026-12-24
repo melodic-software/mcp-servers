@@ -16,10 +16,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
+
 import { createFakeClock } from "#src/adapters/clock/fake.mjs";
-import { SOFT_EXIT_CODE, createCommandSecretProvider } from "#src/adapters/secret/command.mjs";
-import { createSecretCache } from "#src/adapters/secret/cache.mjs";
 import { systemClock } from "#src/adapters/clock/system.mjs";
+import { createSecretCache } from "#src/adapters/secret/cache.mjs";
+import { createCommandSecretProvider, SOFT_EXIT_CODE } from "#src/adapters/secret/command.mjs";
 import { createSecretProviders } from "#src/main.mjs";
 
 const WIN = process.platform === "win32";
@@ -38,7 +39,9 @@ const passingAcl = {
 };
 
 const dirs = [];
-after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
 const cacheDir = () => {
   const base = mkdtempSync(join(tmpdir(), "sql-server-cache-"));
   dirs.push(base);
@@ -71,7 +74,7 @@ function commandOver(cache, exits, extra = {}) {
   };
   const provider = createCommandSecretProvider({
     spawn,
-    execFile: (file, args, options, callback) =>
+    execFile: (_file, _args, _options, callback) =>
       setImmediate(() => callback(new Error("taskkill exited 128"))),
     kill: () => {
       throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
@@ -93,7 +96,10 @@ function spied(cache) {
   let reads = 0;
   return {
     cache: {
-      read: (key) => ((reads += 1), cache.read(key)),
+      read: (key) => {
+        reads += 1;
+        return cache.read(key);
+      },
       write: (key, value) => cache.write(key, value),
     },
     reads: () => reads,

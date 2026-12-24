@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { createFakeAuditSink } from "../../src/adapters/audit/fake.mjs";
 import { ALPHA_READ, call, cancel, stack, stdio, until } from "./stack.mjs";
 
-const hangStatements = { answer: (sql, { batch }) => (batch ? undefined : "hang") };
+const hangStatements = { answer: (_sql, { batch }) => (batch ? undefined : "hang") };
 const events = (fake, event) => fake.log.filter((entry) => entry.event === event);
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 

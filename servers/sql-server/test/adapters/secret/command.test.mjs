@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
+
 import { createFakeClock } from "#src/adapters/clock/fake.mjs";
 import {
-  SECRET_COMMAND_CODES,
-  SOFT_EXIT_CODE,
-  SecretCommandError,
   createCommandSecretProvider,
+  SECRET_COMMAND_CODES,
+  SecretCommandError,
+  SOFT_EXIT_CODE,
 } from "#src/adapters/secret/command.mjs";
 
 const SENTINEL = 'sentinel-7c-9f31d2a8"\\e';
@@ -55,7 +56,7 @@ function harness({
     kills.push({ pid, signal });
     if (killError) throw killError;
   };
-  const execFile = (file, args, options, callback) => {
+  const execFile = (file, args, _options, callback) => {
     execs.push({ file, args });
     setImmediate(() => callback(taskkillError));
   };

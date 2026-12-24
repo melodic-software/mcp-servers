@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
+
 import { systemClock } from "../../src/adapters/clock/system.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { DriverError } from "../../src/kernel/session/driver-error.mjs";
 import { fatalLine, main } from "../../src/main.mjs";
+import { byCodeUnit } from "../support/by-code-unit.mjs";
 import { until } from "./stack.mjs";
 
 const SENTINEL = 'sentinel-7c-"q\\5d1e';
@@ -99,7 +101,7 @@ describe("S85 no resolved secret reaches any server output", () => {
   it("S85 a helper echoing its value to stderr, a refused sign-in quoting the password, its re-fetch, a result holding it, and every helper failure leave no value on stdout or stderr", async () => {
     const seen = [];
     const refusing = createFakeDriver({
-      connectError: (attempt, target) => {
+      connectError: (_attempt, target) => {
         seen.push(target.authentication.options.password);
         return {
           kind: "login",
@@ -136,7 +138,7 @@ describe("S85 no resolved secret reaches any server output", () => {
         .map((line) => JSON.parse(line)),
     );
     const byId = Object.fromEntries(responses.map((response) => [response.id, response.result]));
-    assert.deepEqual(Object.keys(byId).sort(), ["1", "2", "3", "4", "5", "6"]);
+    assert.deepEqual(Object.keys(byId).sort(byCodeUnit), ["1", "2", "3", "4", "5", "6"]);
     assert.equal(byId[1].structuredContent.code, "auth-failed");
     const { message: refusalMessage, ...refusalFields } = byId[1].structuredContent;
     assert.equal(

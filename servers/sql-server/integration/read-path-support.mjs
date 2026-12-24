@@ -1,12 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+
 import { AUDIT_HOME } from "../src/adapters/audit/jsonl.mjs";
 import { APP_NAME } from "../src/kernel/session/session.mjs";
-import { LOGIN_COUNT, fingerprintQuery } from "./target.mjs";
+import { fingerprintQuery, LOGIN_COUNT } from "./target.mjs";
 
 export const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const IMAGE = "mcr.microsoft.com/mssql/server:2022-latest";
@@ -296,17 +297,20 @@ export function startServer(registration, env) {
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
     transcript.stderr += chunk;
   });
-  createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
-    transcript.stdout += `${line}\n`;
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return;
-    }
-    pending.get(message.id)?.resolve(message);
-    pending.delete(message.id);
-  });
+  createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY }).on(
+    "line",
+    (line) => {
+      transcript.stdout += `${line}\n`;
+      let message;
+      try {
+        message = JSON.parse(line);
+      } catch {
+        return;
+      }
+      pending.get(message.id)?.resolve(message);
+      pending.delete(message.id);
+    },
+  );
 
   const send = (message) =>
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);

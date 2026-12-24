@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
 import { DriverError } from "../../src/kernel/session/driver-error.mjs";
 import { call, stack, until } from "./stack.mjs";
 
@@ -45,7 +46,7 @@ async function bothEnvironmentsStillServe(s) {
 }
 
 const twoEnvironments = (fields = {}) => ({ alpha: fields, beta: fields });
-const rows = (sql, { batch }) => (batch ? undefined : [{ n: 1 }]);
+const rows = (_sql, { batch }) => (batch ? undefined : [{ n: 1 }]);
 
 describe("a fault on a known path", () => {
   it("S95 the driver throwing on open is a tool error", async () => {

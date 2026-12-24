@@ -3,6 +3,7 @@ import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { describe, it } from "node:test";
+
 import { systemClock } from "#src/adapters/clock/system.mjs";
 import { createHelperDirectory, createSecretProviders } from "#src/main.mjs";
 
@@ -117,8 +118,13 @@ describe("the helper working directory", () => {
       let gets = 0;
       let cleared = 0;
       const helperDirectory = {
-        get: async () => ((gets += 1), tmpdir()),
-        clear: async () => void (cleared += 1),
+        get: async () => {
+          gets += 1;
+          return tmpdir();
+        },
+        clear: async () => {
+          cleared += 1;
+        },
       };
       const secrets = createSecretProviders({
         env: process.env,

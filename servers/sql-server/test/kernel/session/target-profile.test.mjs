@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import {
   ALL_TRANSIENT_ERRORS,
   TARGET_PROFILES,
   targetProfile,
 } from "#src/kernel/session/target-profile.mjs";
+
+import { byCodeUnit } from "../../support/by-code-unit.mjs";
 
 const ROW_KEYS = [
   "authTypes",
@@ -40,7 +43,7 @@ describe("the TargetProfile table", () => {
   for (const [edition, { tested, databaseSwitching, strictMentions }] of expected) {
     it(`T18 edition ${edition}: tested ${tested}, database switching ${databaseSwitching}, strict ${strictMentions}, with a basis`, () => {
       const row = targetProfile(edition);
-      assert.deepEqual(Object.keys(row).sort(), ROW_KEYS);
+      assert.deepEqual(Object.keys(row).sort(byCodeUnit), ROW_KEYS);
       assert.equal(row.engineEdition, edition);
       assert.equal(row.tested, tested);
       assert.equal(row.databaseSwitching, databaseSwitching);

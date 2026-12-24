@@ -3,8 +3,8 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -14,10 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
 import {
-  RELOAD_STATE_FILE,
   createFileConfigSource,
   loadConfig,
+  RELOAD_STATE_FILE,
   writeReloadState,
 } from "#src/adapters/config/file.mjs";
 import { ConfigError } from "#src/kernel/config/model.mjs";

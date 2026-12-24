@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { READER, WRITER, code, startMain } from "./main-harness.mjs";
+
+import { code, READER, startMain, WRITER } from "./main-harness.mjs";
 
 const projectDir = mkdtempSync(join(tmpdir(), "sql-server-local-reload-"));
 after(() => rmSync(projectDir, { recursive: true, force: true }));

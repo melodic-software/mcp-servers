@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import {
-  OUT_OF_SCOPE_REFUSAL,
-  SECOND_ENVIRONMENT_DATABASE,
-  USAGE,
   fingerprintQuery,
   fixtureBatches,
   impersonatedReaderBatches,
+  OUT_OF_SCOPE_REFUSAL,
   parseTarget,
+  SECOND_ENVIRONMENT_DATABASE,
   secondEnvironmentBatches,
+  USAGE,
 } from "../integration/target.mjs";
 
 const AZURE = { kind: "azure", server: "example-dev.database.windows.net" };

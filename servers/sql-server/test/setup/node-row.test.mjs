@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { nodeRow, nodeVersionOf } from "../../skills/setup/scripts/node-row.mjs";
 
 const NODE = "/opt/node-22/bin/node";

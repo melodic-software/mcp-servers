@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
+
 import { loadConfig } from "#src/adapters/config/file.mjs";
 import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
 import { main } from "#src/main.mjs";

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { effectiveSettings } from "#src/kernel/config/defaults.mjs";
 import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
 import { bindRegistration, processLimits } from "#src/kernel/config/registration.mjs";

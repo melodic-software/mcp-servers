@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { pathToFileURL } from "node:url";
+
+import { WRITE_TOOLS } from "#src/features/write/tools.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { ToolInputError } from "#src/kernel/policy/refusals.mjs";
-import { WRITE_TOOLS } from "#src/features/write/tools.mjs";
 import {
   createToolRegistry,
   REQUIRES_USER_INTERACTION,

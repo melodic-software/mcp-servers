@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+
 import {
   AUDIT_HOME,
   BEFORE_IMAGES_DIR,
@@ -17,6 +18,7 @@ import {
   outcomeRecord,
   pendingRecord,
 } from "../../src/kernel/ports/audit-record.mjs";
+import { byCodeUnit } from "../support/by-code-unit.mjs";
 
 const AUDIT_URL = new URL("../../src/adapters/audit/jsonl.mjs", import.meta.url).href;
 const RECORD_URL = new URL("../../src/kernel/ports/audit-record.mjs", import.meta.url).href;
@@ -390,7 +392,11 @@ describe("the JSONL audit sink scan for unresolved records", () => {
       records: [{ environment: "alpha", id, time: "2026-12-01T12:00:00.000Z" }],
       corruptLines: 0,
     });
-    assert.deepEqual(Object.keys(result.records[0]).sort(), ["environment", "id", "time"]);
+    assert.deepEqual(Object.keys(result.records[0]).sort(byCodeUnit), [
+      "environment",
+      "id",
+      "time",
+    ]);
     holdsNoSentinel(JSON.stringify(result), "the scan result");
   });
 
@@ -509,20 +515,20 @@ describe("the JSONL audit sink before-images and retention pruning", () => {
     clockMs = Date.UTC(2026, 11, 1, 12, 0, 0);
     const { removed } = await sink.pruneBeforeImages();
     assert.equal(removed, 1);
-    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(), [
+    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(byCodeUnit), [
       "before-2026-11-15-recent-1.json",
       "keep-notes.txt",
     ]);
     clockMs = Date.UTC(2026, 11, 20, 12, 0, 0);
     await sink.beforeImage({ ...IMAGE, pendingId: "fresh-1" });
-    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(), [
+    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(byCodeUnit), [
       "before-2026-11-15-recent-1.json",
       "before-2026-12-20-fresh-1.json",
       "keep-notes.txt",
     ]);
     const dailyFirst = await sink.pruneBeforeImages({ daily: true });
     assert.equal(dailyFirst.removed, 1);
-    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(), [
+    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(byCodeUnit), [
       "before-2026-12-20-fresh-1.json",
       "keep-notes.txt",
     ]);

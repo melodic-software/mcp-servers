@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { decide } from "#src/kernel/policy/engine.mjs";
 import { ToolInputError } from "#src/kernel/policy/refusals.mjs";

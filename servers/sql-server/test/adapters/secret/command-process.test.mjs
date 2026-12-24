@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { promisify } from "node:util";
+
 import { createCommandSecretProvider } from "#src/adapters/secret/command.mjs";
 
 const run = promisify(execFile);
@@ -17,7 +18,9 @@ const realClock = {
 const LABEL = "environments.alpha.auth.password";
 
 const dirs = [];
-after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
 const tempDir = () => {
   const dir = mkdtempSync(join(tmpdir(), "sql-server-cmd-"));
   dirs.push(dir);

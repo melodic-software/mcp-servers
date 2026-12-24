@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import * as defaults from "#src/kernel/config/defaults.mjs";
+
+import { byCodeUnit } from "../../support/by-code-unit.mjs";
 
 const doc = readFileSync(
   new URL(import.meta.resolve("#reference/read-safety-measurement.md")),
@@ -23,7 +26,7 @@ describe("kernel/config/defaults.mjs owns every default", () => {
       if (name === "DEFAULT_LIMITS") return Object.keys(value);
       return [name === "ISOLATION_LEVEL" ? "isolation" : name];
     });
-    assert.deepEqual(owned.sort(), Object.keys(chosen).sort());
+    assert.deepEqual(owned.sort(byCodeUnit), Object.keys(chosen).sort(byCodeUnit));
   });
 
   it("pins the chosen isolation level", () =>

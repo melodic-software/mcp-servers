@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+
 import { createFakeStatsSink } from "../../src/adapters/stats/fake.mjs";
-import { STATS_HOME, createJsonlStatsSink } from "../../src/adapters/stats/jsonl.mjs";
+import { createJsonlStatsSink, STATS_HOME } from "../../src/adapters/stats/jsonl.mjs";
 import { statsSinkContract } from "./stats-sink-contract.mjs";
 
 const FIXED_NOW = Date.UTC(2026, 11, 1, 12, 0, 0);

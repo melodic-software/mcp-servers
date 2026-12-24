@@ -27,8 +27,8 @@ describe("createSqlServerDescriptor", () => {
       write: false,
     });
     assert.deepEqual(descriptor.transport.env, {
-      SQL_READER_USER: "${SQL_READER_USER}",
-      SQL_READER_PASSWORD: "${SQL_READER_PASSWORD}",
+      SQL_READER_USER: `\${SQL_READER_USER}`,
+      SQL_READER_PASSWORD: `\${SQL_READER_PASSWORD}`,
     });
     assert.deepEqual(descriptor.capabilities, {
       requiresInteractiveApproval: false,

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { createConfigParser } from "#src/kernel/config/model.mjs";
 import { classifyConfigDiff } from "#src/kernel/policy/config-diff.mjs";
+
+import { byCodeUnit } from "../../support/by-code-unit.mjs";
 
 const schema = JSON.parse(
   readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
@@ -945,7 +948,7 @@ describe("classifyConfigDiff output", () => {
         assert.equal(Object.isFrozen(list), true);
         assert.equal(list.every(Object.isFrozen), true);
         const pointers = list.map(({ pointer }) => pointer);
-        assert.deepEqual(pointers, [...pointers].sort());
+        assert.deepEqual(pointers, [...pointers].sort(byCodeUnit));
       }
     }
   });

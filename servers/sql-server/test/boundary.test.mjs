@@ -18,7 +18,9 @@ const check = (root) => {
 };
 
 const trees = [];
-after(() => trees.forEach((tree) => rmSync(tree, { recursive: true, force: true })));
+after(() => {
+  for (const tree of trees) rmSync(tree, { recursive: true, force: true });
+});
 
 function tree(files) {
   const root = mkdtempSync(join(tmpdir(), "sql-server-boundary-"));

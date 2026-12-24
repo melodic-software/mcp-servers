@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { createConfigParser, parseConfigText } from "#src/kernel/config/model.mjs";
 import {
   environmentFingerprint,

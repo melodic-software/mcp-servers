@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
+
 import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
 import { createFakeConfigSource } from "../../src/adapters/config/fake.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
@@ -36,7 +37,7 @@ export function startMain({
   environments = ["alpha", "beta"],
   flags = [],
 }) {
-  const fake = createFakeDriver({ answer: (sql, { batch }) => (batch ? undefined : [{ n: 1 }]) });
+  const fake = createFakeDriver({ answer: (_sql, { batch }) => (batch ? undefined : [{ n: 1 }]) });
   const source = createFakeConfigSource(config, { path: configPath });
   const input = new PassThrough();
   const output = new PassThrough();

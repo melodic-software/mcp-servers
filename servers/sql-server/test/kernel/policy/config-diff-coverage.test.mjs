@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { CONFIG_KEY_CLASSES } from "#src/kernel/policy/config-diff.mjs";
+
+import { byCodeUnit } from "../../support/by-code-unit.mjs";
 
 const schema = JSON.parse(
   readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
@@ -71,14 +74,14 @@ function walkSchema(root) {
     }
   };
   visit(root, "");
-  return [...paths].sort();
+  return [...paths].sort(byCodeUnit);
 }
 
 const coverageGaps = (walked) => ({
   missing: walked.filter((path) => !Object.hasOwn(CONFIG_KEY_CLASSES, path)),
   stale: Object.keys(CONFIG_KEY_CLASSES)
     .filter((path) => !walked.includes(path))
-    .sort(),
+    .sort(byCodeUnit),
 });
 
 describe("config-diff key coverage", () => {

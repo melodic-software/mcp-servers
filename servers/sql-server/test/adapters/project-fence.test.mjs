@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join, parse, relative, sep } from "node:path";
 import { after, describe, it } from "node:test";
+
 import { projectInsideRoots, resolveProjectRoot } from "../../src/adapters/config/file.mjs";
 import { fenceRefusal, resolveFences } from "../../src/kernel/policy/project-fence.mjs";
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+
 import * as defaults from "../../src/kernel/config/defaults.mjs";
 import { REFUSALS } from "../../src/kernel/policy/refusals.mjs";
 

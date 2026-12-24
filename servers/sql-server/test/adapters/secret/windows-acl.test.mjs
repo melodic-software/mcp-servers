@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { promisify } from "node:util";
+
 import { createSecretCache } from "#src/adapters/secret/cache.mjs";
 import {
-  NUMERIC_SIDS,
   checkSddl,
   createWindowsAcl,
+  NUMERIC_SIDS,
   parseVerifyOutput,
 } from "#src/adapters/secret/windows-acl.mjs";
 
@@ -242,7 +243,9 @@ async function descriptorOf(target) {
 }
 
 const dirs = [];
-after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
 const tempDir = () => {
   const dir = mkdtempSync(join(tmpdir(), "sql-server-acl-"));
   dirs.push(dir);

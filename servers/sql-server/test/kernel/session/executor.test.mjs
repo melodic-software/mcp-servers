@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
+
 import { COMMIT_BATCH, GUARD_REFUSALS, writeBatch } from "#src/features/write/sql.mjs";
 import { WRITE_MAX_ROWS_CEILING } from "#src/kernel/config/semantics.mjs";
 import { APP_NAME, TRANCOUNT_CHECK } from "#src/kernel/session/session.mjs";
@@ -12,8 +13,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const cancelError = () => Object.assign(new Error("Canceled."), { code: "ECANCEL" });
 
 function fakeTedious({
-  answer = (request, connection) => connection.respond([{ one: 1 }]),
-  batch = (request, connection) => connection.finish(),
+  answer = (_request, connection) => connection.respond([{ one: 1 }]),
+  batch = (_request, connection) => connection.finish(),
   connectError,
 } = {}) {
   const state = { trancount: 0, connections: [] };
@@ -207,7 +208,9 @@ describe("the discard rule", () => {
   });
 
   it("discards the connection after a cancel", async () => {
-    const fake = fakeTedious({ answer: (request, connection) => connection.finish(cancelError()) });
+    const fake = fakeTedious({
+      answer: (_request, connection) => connection.finish(cancelError()),
+    });
     const { executor, state } = setup({ fake });
     await assert.rejects(executor.query({ database: "app", sql: "SELECT 1 AS one" }), {
       code: "ECANCEL",
@@ -218,7 +221,7 @@ describe("the discard rule", () => {
   it("discards the connection after an error, and the next call opens a fresh one", async () => {
     let fail = true;
     const fake = fakeTedious({
-      answer: (request, connection) =>
+      answer: (_request, connection) =>
         fail
           ? connection.finish(new Error("Invalid object name 'nope'."))
           : connection.respond([{ one: 1 }]),
@@ -238,7 +241,7 @@ describe("the discard rule", () => {
 
   it("discards a connection the driver reported an error on, even after a clean call", async () => {
     const fake = fakeTedious({
-      answer: (request, connection) => {
+      answer: (_request, connection) => {
         connection.emit("error", new Error("socket hang up"));
         connection.respond([{ one: 1 }]);
       },
@@ -253,7 +256,7 @@ describe("the pool", () => {
   it("opens at most two connections and queues a third call until one is free", async () => {
     const pending = [];
     const fake = fakeTedious({
-      answer: (request, connection) => pending.push(() => connection.respond([{ one: 1 }])),
+      answer: (_request, connection) => pending.push(() => connection.respond([{ one: 1 }])),
     });
     const { executor, state } = setup({ fake });
     const calls = [1, 2, 3].map(() => executor.query({ database: "app", sql: "SELECT 1 AS one" }));
@@ -262,7 +265,7 @@ describe("the pool", () => {
     assert.equal(state.connections.length, 2);
     pending.shift()();
     while (pending.length < 2) await tick();
-    pending.splice(0).forEach((respond) => respond());
+    for (const respond of pending.splice(0)) respond();
     await Promise.all(calls);
     assert.equal(state.connections.length, 2);
   });
@@ -380,7 +383,7 @@ describe("the request timeout and the row cap", () => {
 
   it("the row cap cancels the request at the first row past it and returns the capped rows", async () => {
     const fake = fakeTedious({
-      answer: (request, connection) => connection.respond([1, 2, 3, 4, 5].map((n) => ({ n }))),
+      answer: (_request, connection) => connection.respond([1, 2, 3, 4, 5].map((n) => ({ n }))),
     });
     const { executor, state } = setup({
       fake,
@@ -399,7 +402,7 @@ describe("the request timeout and the row cap", () => {
 
   it("a result of exactly the row cap is complete and cancels nothing", async () => {
     const fake = fakeTedious({
-      answer: (request, connection) => connection.respond([1, 2, 3].map((n) => ({ n }))),
+      answer: (_request, connection) => connection.respond([1, 2, 3].map((n) => ({ n }))),
     });
     const { executor, state } = setup({
       fake,
@@ -486,7 +489,7 @@ describe("list_objects and describe_object", () => {
   });
 
   it("list_objects with no schema sends no filter and no parameter", async () => {
-    const fake = fakeTedious({ answer: (request, connection) => connection.respond([]) });
+    const fake = fakeTedious({ answer: (_request, connection) => connection.respond([]) });
     const { executor, state } = setup({ fake });
     await executor.listObjects({ database: "app" });
     const { log } = state.connections[0];
@@ -538,7 +541,7 @@ describe("list_objects and describe_object", () => {
   });
 
   it("describe_object refuses an object it cannot see", async () => {
-    const fake = fakeTedious({ answer: (request, connection) => connection.respond([]) });
+    const fake = fakeTedious({ answer: (_request, connection) => connection.respond([]) });
     const { executor } = setup({ fake });
     await assert.rejects(
       executor.describeObject({ database: "app", schema: "dbo", name: "missing" }),
@@ -743,7 +746,7 @@ describe("preview_write", () => {
 
   it("refuses a table it cannot see", async () => {
     const { executor } = setup({
-      fake: fakeTedious({ answer: (request, connection) => connection.respond([]) }),
+      fake: fakeTedious({ answer: (_request, connection) => connection.respond([]) }),
     });
     await assert.rejects(
       executor.previewWrite({ database: "app", name: "missing" }),

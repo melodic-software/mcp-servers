@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { compileSchema } from "#src/kernel/config/schema-validate.mjs";
 import {
   allowListItemReason,

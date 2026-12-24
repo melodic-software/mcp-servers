@@ -87,4 +87,5 @@ export function track(promise) {
   return record;
 }
 
+export const opens = (driver) => driver.log.filter((entry) => entry.event === "open");
 export const requests = (driver) => driver.log.filter((entry) => entry.event === "request");

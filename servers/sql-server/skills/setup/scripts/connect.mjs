@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { systemClock } from "#src/adapters/clock/system.mjs";
 import { tediousDriver } from "#src/adapters/driver/tedious.mjs";
 import { createEntraDefaultIdentity } from "#src/adapters/identity/entra-default.mjs";
@@ -59,7 +60,9 @@ function connectSecrets(env, helperDir) {
   return {
     resolve: (ref, options) => providerFor(ref).resolve(ref, { ...options, cacheKey: undefined }),
     describe: (ref) => providerFor(ref).describe(ref),
-    invalidate: (key) => [...commands.values()].forEach((provider) => provider.invalidate(key)),
+    invalidate: (key) => {
+      for (const provider of commands.values()) provider.invalidate(key);
+    },
     close: () => Promise.all([...commands.values()].map((provider) => provider.close())),
   };
 }

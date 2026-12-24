@@ -1,4 +1,5 @@
 import { PassThrough } from "node:stream";
+
 import { createFakeAuditSink } from "../../src/adapters/audit/fake.mjs";
 import { systemClock } from "../../src/adapters/clock/system.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
@@ -107,7 +108,9 @@ export const SCRIPTS_ON = Object.freeze({
  * answers each script batch (an Error fails it; server.records counts log records).
  */
 export function scriptStack({
-  onBatch = (text, server) => void (server.records += 3),
+  onBatch = (_text, server) => {
+    server.records += 3;
+  },
   environments = { alpha: SCRIPTS_ON },
   driver = {},
   ...rest

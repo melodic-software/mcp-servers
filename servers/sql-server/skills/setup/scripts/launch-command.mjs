@@ -11,7 +11,7 @@ const WINDOWS_PATH = /^[A-Za-z]:\\/;
 // PowerShell also reads U+2018 through U+201B as single quotes, so each is doubled like ' is:
 // https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules
 const POWERSHELL_APOSTROPHES = /['‘’‚‛]/g;
-const UNSAFE_CHARACTER = /[\u0000-\u001F\u007F-\u009F‘-‛]/;
+const UNSAFE_CHARACTER = /[\p{Cc}‘-‛]/u;
 
 /**
  * Validates registration inputs and builds the canonical `@melodic-software/harness-registrar`
@@ -120,8 +120,8 @@ export function registrationDescriptor({
   };
 }
 
-const quote = (bare, escape) => (text) =>
-  bare.test(text) && !text.includes("${") ? text : `'${escape(text)}'`;
+const quote = (bare, escapeText) => (text) =>
+  bare.test(text) && !text.includes("${") ? text : `'${escapeText(text)}'`;
 const bashQuote = quote(BASH_BARE, (text) => text.replaceAll("'", "'\\''"));
 const powershellQuote = quote(POWERSHELL_BARE, (text) =>
   text.replace(POWERSHELL_APOSTROPHES, "$&$&"),

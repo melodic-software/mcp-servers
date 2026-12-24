@@ -601,8 +601,8 @@ async function offerRegistration(ctx, config, { allowApply = false } = {}) {
   const result = await applyRegistration(regOptions);
   for (const warning of result.plan.warnings) out(`WARNING: ${warning}`);
   for (const note of result.plan.notes) out(`NOTE: ${note}`);
-  if (result.output !== undefined) out(result.output.trimEnd());
-  else out(`registered ${ctx.name} on ${ctx.harness}`);
+  if (result.output === undefined) out(`registered ${ctx.name} on ${ctx.harness}`);
+  else out(result.output.trimEnd());
   return 0;
 }
 

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createEnvSecretProvider } from "../../src/adapters/secret/env.mjs";
+
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
+import { createEnvSecretProvider } from "../../src/adapters/secret/env.mjs";
 import { createTediousExecutor } from "../../src/main.mjs";
 
 const NOT_SET = { message: "variable SQL_READER_PASSWORD is not set in the server environment" };
@@ -10,7 +11,7 @@ describe("the env secret provider", () => {
   const forms = {
     unset: {},
     empty: { SQL_READER_PASSWORD: "" },
-    "left unexpanded": { SQL_READER_PASSWORD: "${SQL_READER_PASSWORD}" },
+    "left unexpanded": { SQL_READER_PASSWORD: `\${SQL_READER_PASSWORD}` },
   };
   for (const [label, env] of Object.entries(forms)) {
     it(`refuses a variable ${label}, naming the variable only`, async () => {
@@ -45,7 +46,7 @@ describe("the env secret provider", () => {
       },
       {
         driver: await fake.load(),
-        env: { SQL_READER_USER: "reader", SQL_READER_PASSWORD: "${SQL_READER_PASSWORD}" },
+        env: { SQL_READER_USER: "reader", SQL_READER_PASSWORD: `\${SQL_READER_PASSWORD}` },
       },
     );
     await assert.rejects(executor.query({ database: "app", sql: "SELECT 1 AS one" }), NOT_SET);
