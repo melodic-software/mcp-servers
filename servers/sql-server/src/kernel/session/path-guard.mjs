@@ -2,7 +2,7 @@ import { isAbsolute, relative, sep, win32 } from "node:path";
 
 const FOLDS_CASE = process.platform === "win32" || process.platform === "darwin";
 
-export const foldPath = (path) => (FOLDS_CASE ? path.toLowerCase() : path);
+const foldPath = (path) => (FOLDS_CASE ? path.toLowerCase() : path);
 
 export function isInside(child, dir) {
   const rel = relative(dir, child);
