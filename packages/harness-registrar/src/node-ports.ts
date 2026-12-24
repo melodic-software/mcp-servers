@@ -25,16 +25,18 @@ export const nodeExecPort: ExecPort = {
   },
 };
 
+function isNotFound(error: unknown): boolean {
+  return (
+    typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ENOENT"
+  );
+}
+
 export const nodeFsPort: FsPort = {
   async readFile(path) {
     try {
       return await readFile(path, "utf8");
     } catch (error) {
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        (error as { code?: unknown }).code === "ENOENT"
-      ) {
+      if (isNotFound(error)) {
         return undefined;
       }
       throw error;
@@ -57,11 +59,7 @@ export const nodeFsPort: FsPort = {
       await rm(path, { recursive: true, force: false });
       return true;
     } catch (error) {
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        (error as { code?: unknown }).code === "ENOENT"
-      ) {
+      if (isNotFound(error)) {
         return false;
       }
       throw error;

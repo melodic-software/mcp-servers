@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
+import { collectUpTo } from "./pagination.ts";
 
 const SHARING_ACCESS = ["private", "view", "comment", "edit"] as const;
 type SharingAccess = (typeof SHARING_ACCESS)[number];
@@ -78,15 +79,11 @@ export function registerBoardTools(
     },
     { readOnlyHint: true, openWorldHint: true },
     async ({ query, limit }) => {
-      const boards: Array<{ id: string; name: string; viewLink: string }> = [];
-      for await (const board of api.getAllBoards({ query })) {
-        boards.push({
-          id: board.id ?? "",
-          name: board.name ?? "",
-          viewLink: board.viewLink ?? "",
-        });
-        if (boards.length >= limit) break;
-      }
+      const boards = await collectUpTo(api.getAllBoards({ query }), limit, (board) => ({
+        id: board.id ?? "",
+        name: board.name ?? "",
+        viewLink: board.viewLink ?? "",
+      }));
       return jsonResponse(boards);
     },
   );

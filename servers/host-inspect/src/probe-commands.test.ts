@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { TargetConfig } from "./config.ts";
+import type { ExecPort, ExecResult } from "./exec.ts";
+import { probeHostHealth } from "./probes/health.ts";
+import { probeActiveProcesses } from "./probes/processes.ts";
+import { probeGitWorkspaces } from "./probes/workspaces.ts";
+
+const POWERSHELL_PREFIX =
+  "powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ";
+
+function sshTarget(os: TargetConfig["os"]): TargetConfig {
+  return {
+    name: "remote",
+    label: "Remote",
+    transport: "ssh",
+    sshHost: "remote-host",
+    sshCommand: "ssh",
+    os,
+    reposRoot: "/srv/it's",
+    worktreeRoots: [],
+    timeoutMs: 5000,
+  };
+}
+
+function recordingExec(overrides: Partial<ExecResult> = {}) {
+  const calls: string[][] = [];
+  const exec: ExecPort = {
+    async execFile(file, args) {
+      calls.push([file, ...args]);
+      return { stdout: "", stderr: "", exitCode: 0, timedOut: false, ...overrides };
+    },
+  };
+  return { exec, calls, lastArg: () => calls.at(-1)?.at(-1) ?? "" };
+}
+
+function decodePowerShell(command: string): string {
+  assert.ok(command.startsWith(POWERSHELL_PREFIX));
+  return Buffer.from(command.slice(POWERSHELL_PREFIX.length), "base64").toString("utf16le");
+}
+
+describe("probe commands", () => {
+  it("sends every Windows script through the same PowerShell invocation", async () => {
+    const target = sshTarget("windows");
+    const { exec, lastArg } = recordingExec();
+
+    await probeHostHealth(target, { exec });
+    assert.ok(decodePowerShell(lastArg()).includes("Win32_OperatingSystem"));
+    await probeActiveProcesses(target, { exec });
+    assert.ok(decodePowerShell(lastArg()).includes("Get-Process"));
+    await probeGitWorkspaces(target, { exec });
+    const script = decodePowerShell(lastArg());
+    assert.ok(script.includes("$roots = @('/srv/it''s')\n"));
+    assert.ok(
+      script.includes(
+        "$skip = @('node_modules','.git','dist','bin','obj','target','.work','.venv','__pycache__')\n",
+      ),
+    );
+  });
+
+  it("skips the same directories in the POSIX script and quotes the roots", async () => {
+    const { exec, lastArg } = recordingExec();
+    await probeGitWorkspaces(sshTarget("linux"), { exec });
+    const command = lastArg();
+    assert.ok(command.endsWith("| base64 -d | sh -s -- '/srv/it'\\''s'"));
+    const script = Buffer.from(command.split(" ")[2] ?? "", "base64").toString("utf8");
+    assert.ok(
+      script.includes(
+        'case "$child" in */node_modules|*/dist|*/bin|*/obj|*/target|*/.work|*/.venv|*/__pycache__) continue ;; esac',
+      ),
+    );
+  });
+
+  it("runs the same ps command locally and over SSH", async () => {
+    const linux = recordingExec();
+    await probeActiveProcesses({ ...sshTarget("linux"), transport: "local" }, linux);
+    await probeActiveProcesses(sshTarget("linux"), linux);
+    const linuxCommand = "ps -eo pid=,comm=,pcpu=,rss=,etime= --sort=-pcpu";
+    assert.deepEqual([linux.calls[0]?.join(" "), linux.lastArg()], [linuxCommand, linuxCommand]);
+
+    const darwin = recordingExec();
+    await probeActiveProcesses({ ...sshTarget("darwin"), transport: "local" }, darwin);
+    await probeActiveProcesses(sshTarget("darwin"), darwin);
+    const darwinCommand = "ps -axo pid=,pcpu=,rss=,etime=,comm=";
+    assert.deepEqual(
+      [darwin.calls[0]?.join(" "), darwin.lastArg()],
+      [darwinCommand, darwinCommand],
+    );
+  });
+
+  it("strips directories from executable names", async () => {
+    const { exec } = recordingExec({
+      stdout: JSON.stringify([
+        { pid: 1, name: "/usr/bin/a\\b" },
+        { pid: 2, name: "X:\\bin\\tool" },
+        { pid: 3, name: "plain" },
+      ]),
+    });
+    const result = await probeActiveProcesses(sshTarget("windows"), { exec });
+    assert.deepEqual(
+      result.processes.map((row) => row.name),
+      ["a\\b", "tool", "plain"],
+    );
+  });
+});
+
+describe("probe results", () => {
+  it("reports truncated output as offline", async () => {
+    const { exec } = recordingExec({ truncated: true });
+    const error = "Probe output exceeded maximum buffer limit and was truncated.";
+    const target = sshTarget("linux");
+
+    const health = await probeHostHealth(target, { exec });
+    assert.equal(
+      JSON.stringify({ ...health, durationMs: 0 }),
+      `{"target":"remote","label":"Remote","transport":"ssh","os":"linux","online":false,"durationMs":0,"error":"${error}"}`,
+    );
+    const processes = await probeActiveProcesses(target, { exec });
+    assert.equal(processes.online, false);
+    assert.equal(processes.error, error);
+    const workspaces = await probeGitWorkspaces(target, { exec });
+    assert.equal(
+      JSON.stringify({ ...workspaces, durationMs: 0 }),
+      `{"target":"remote","online":false,"durationMs":0,"error":"${error}","scannedCount":0,"failedCount":0,"workspaces":[]}`,
+    );
+  });
+
+  it("keeps the fields of skipped, failed and empty workspace results", async () => {
+    const { exec } = recordingExec({
+      stdout: [
+        "===REPO===\t/a\t1\tfilter\t\t\t0\t0\t0\t",
+        "===REPO===\t/b\t0\texit-128\t\t\t0\t0\t0\t",
+        "===REPO===-other\t/c\t0\tok\tx\t\t0\t0\t0\t",
+      ].join("\n"),
+    });
+    const target = sshTarget("linux");
+    const result = await probeGitWorkspaces(target, { exec });
+    const zeroed = { ahead: 0, behind: 0, dirtyCount: 0, isDetached: false };
+    assert.equal(
+      JSON.stringify(result.workspaces),
+      JSON.stringify([
+        {
+          path: "/a",
+          branch: "(skipped)",
+          ...zeroed,
+          isWorktree: true,
+          skippedReason:
+            "Repository defines repo-local Git filter or LFS extension hooks (filter.* / lfs.extension.*); skipped for read-only safety.",
+        },
+        {
+          path: "/b",
+          branch: "(error)",
+          ...zeroed,
+          isWorktree: false,
+          error: "git probe failed (exit-128)",
+        },
+      ]),
+    );
+
+    const noRoots = await probeGitWorkspaces({ ...target, reposRoot: undefined }, { exec });
+    assert.equal(
+      JSON.stringify({ ...noRoots, durationMs: 0 }),
+      '{"target":"remote","online":true,"durationMs":0,"scannedCount":0,"failedCount":0,"workspaces":[]}',
+    );
+  });
+});

@@ -55,15 +55,7 @@ const MAX_BYTES = 16 * 1024 * 1024;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-class Refusal extends Error {
-  readonly rule: string;
-
-  constructor(rule: string) {
-    super(rule);
-    this.name = "Refusal";
-    this.rule = rule;
-  }
-}
+class Refusal extends Error {}
 
 interface DiscoveredFile {
   readonly segments: readonly string[];
@@ -241,7 +233,7 @@ export function loadSkillCatalog(
     try {
       loaded.push(loadSkill(dir, entry.name));
     } catch (error) {
-      const rule = error instanceof Refusal ? error.rule : `unreadable: ${errorCodeOf(error)}`;
+      const rule = error instanceof Refusal ? error.message : `unreadable: ${errorCodeOf(error)}`;
       const renderedDir = isSafeSegment(entry.name) ? dir : JSON.stringify(dir);
       log(`${logPrefix}: the skill directory ${renderedDir} is not served: ${rule}`);
     }

@@ -5,11 +5,12 @@ import { join } from "node:path";
 import type { TargetConfig, TargetOs } from "../config.ts";
 import {
   type ExecPort,
-  encodePowerShellCommand,
+  type ExecResult,
   formatExecError,
   nodeExecPort,
   runSshProbe,
 } from "../exec.ts";
+import { execFailed, powerShellArgs, powerShellCommand, shellSingleQuote } from "./support.ts";
 
 interface MemoryHealth {
   readonly totalMb: number;
@@ -51,10 +52,6 @@ export interface HostHealthResult {
 
 export interface ProbeHealthOptions {
   readonly exec?: ExecPort | undefined;
-}
-
-function shellSingleQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 const LINUX_HEALTH_COMMAND = `sh -c ${shellSingleQuote(
@@ -124,12 +121,20 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-function offlineHealth(target: TargetConfig, durationMs: number, error: string): HostHealthResult {
+function hostIdentity(
+  target: TargetConfig,
+): Pick<HostHealthResult, "target" | "label" | "transport" | "os"> {
   return {
     target: target.name,
     ...(target.label === undefined ? {} : { label: target.label }),
     transport: target.transport,
     os: target.os,
+  };
+}
+
+function offlineHealth(target: TargetConfig, durationMs: number, error: string): HostHealthResult {
+  return {
+    ...hostIdentity(target),
     online: false,
     durationMs,
     error,
@@ -208,10 +213,7 @@ function parsePosixHealth(
   const cpuCount = Number(kv.get("CPUS"));
 
   return {
-    target: target.name,
-    ...(target.label === undefined ? {} : { label: target.label }),
-    transport: target.transport,
-    os: target.os,
+    ...hostIdentity(target),
     online: true,
     durationMs,
     hostname: kv.get("HOSTNAME") || undefined,
@@ -270,10 +272,7 @@ function parseWindowsHealth(
   const kernel = [parsed.osCaption, parsed.osVersion].filter(Boolean).join(" ") || undefined;
 
   return {
-    target: target.name,
-    ...(target.label === undefined ? {} : { label: target.label }),
-    transport: target.transport,
-    os: target.os,
+    ...hostIdentity(target),
     online: true,
     durationMs,
     hostname: parsed.hostname,
@@ -285,6 +284,20 @@ function parseWindowsHealth(
     ...(disks === undefined ? {} : { disks }),
     ...(parsed.battery == null ? {} : { battery: parsed.battery }),
   };
+}
+
+function healthFromExec(
+  target: TargetConfig,
+  res: ExecResult,
+  startedAt: number,
+): HostHealthResult {
+  const durationMs = Date.now() - startedAt;
+  if (execFailed(res)) {
+    return offlineHealth(target, durationMs, formatExecError(res));
+  }
+  return target.os === "windows"
+    ? parseWindowsHealth(target, res.stdout, durationMs)
+    : parsePosixHealth(target, res.stdout, durationMs);
 }
 
 async function readTrimmedOptional(filePath: string): Promise<string | undefined> {
@@ -330,70 +343,40 @@ async function readLocalAvailableMb(): Promise<number> {
   return match?.[1] === undefined ? fallback : Math.round(Number(match[1]) / 1024);
 }
 
-async function probeLocalWindowsHealth(
-  target: TargetConfig,
-  exec: ExecPort,
-  startedAt: number,
-): Promise<HostHealthResult> {
-  const encoded = encodePowerShellCommand(WINDOWS_HEALTH_PS);
-  const res = await exec.execFile(
-    "powershell",
-    ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-EncodedCommand", encoded],
-    { timeoutMs: target.timeoutMs },
-  );
-  const durationMs = Date.now() - startedAt;
-  if (res.timedOut || res.truncated || res.exitCode !== 0) {
-    return offlineHealth(target, durationMs, formatExecError(res));
-  }
-  return parseWindowsHealth(target, res.stdout, durationMs);
-}
-
-async function probeLocalDarwinHealth(
-  target: TargetConfig,
-  exec: ExecPort,
-  startedAt: number,
-): Promise<HostHealthResult> {
-  const res = await exec.execFile("sh", ["-c", DARWIN_HEALTH_SCRIPT], {
-    timeoutMs: target.timeoutMs,
-  });
-  const durationMs = Date.now() - startedAt;
-  if (res.timedOut || res.truncated || res.exitCode !== 0) {
-    return offlineHealth(target, durationMs, formatExecError(res));
-  }
-  return parsePosixHealth(target, res.stdout, durationMs);
-}
-
 async function probeLocalHealth(
   target: TargetConfig,
   exec: ExecPort,
   startedAt: number,
 ): Promise<HostHealthResult> {
   if (target.os === "windows" && process.platform === "win32") {
-    return await probeLocalWindowsHealth(target, exec, startedAt);
+    const res = await exec.execFile("powershell", powerShellArgs(WINDOWS_HEALTH_PS), {
+      timeoutMs: target.timeoutMs,
+    });
+    return healthFromExec(target, res, startedAt);
   }
   if (target.os === "darwin" && process.platform === "darwin") {
-    return await probeLocalDarwinHealth(target, exec, startedAt);
+    const res = await exec.execFile("sh", ["-c", DARWIN_HEALTH_SCRIPT], {
+      timeoutMs: target.timeoutMs,
+    });
+    return healthFromExec(target, res, startedAt);
   }
 
   const totalMb = Math.round(os.totalmem() / (1024 * 1024));
-  const availableMb = await readLocalAvailableMb();
-  const df = await exec.execFile("df", ["-Pk", "/"], {
-    timeoutMs: Math.min(3000, target.timeoutMs),
-  });
+  const [availableMb, df, battery] = await Promise.all([
+    readLocalAvailableMb(),
+    exec.execFile("df", ["-Pk", "/"], { timeoutMs: Math.min(3000, target.timeoutMs) }),
+    process.platform === "linux" ? readLocalLinuxBattery() : undefined,
+  ]);
   const dfLine =
     df.exitCode === 0
       ? df.stdout.split(/\r?\n/)[1]?.trim().split(/\s+/).slice(1, 5).join(" ")
       : undefined;
   const rootDisk = parseDiskLine(dfLine);
-  const battery = process.platform === "linux" ? await readLocalLinuxBattery() : undefined;
   const load = os.loadavg();
   const durationMs = Date.now() - startedAt;
 
   return {
-    target: target.name,
-    ...(target.label === undefined ? {} : { label: target.label }),
-    transport: target.transport,
-    os: target.os,
+    ...hostIdentity(target),
     online: true,
     durationMs,
     hostname: os.hostname(),
@@ -425,20 +408,13 @@ export async function probeHostHealth(
 
     const remoteCmd =
       target.os === "windows"
-        ? `powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodePowerShellCommand(WINDOWS_HEALTH_PS)}`
+        ? powerShellCommand(WINDOWS_HEALTH_PS)
         : target.os === "darwin"
           ? DARWIN_HEALTH_COMMAND
           : LINUX_HEALTH_COMMAND;
 
     const res = await runSshProbe(exec, target, remoteCmd);
-    const durationMs = Date.now() - startedAt;
-    if (res.timedOut || res.truncated || res.exitCode !== 0) {
-      return offlineHealth(target, durationMs, formatExecError(res));
-    }
-
-    return target.os === "windows"
-      ? parseWindowsHealth(target, res.stdout, durationMs)
-      : parsePosixHealth(target, res.stdout, durationMs);
+    return healthFromExec(target, res, startedAt);
   } catch (error) {
     const durationMs = Date.now() - startedAt;
     return offlineHealth(

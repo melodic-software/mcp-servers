@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
+import { collectUpTo, MAX_PAGE_SIZE } from "./pagination.ts";
 
 export const STICKY_NOTE_COLORS = [
   "gray",
@@ -71,17 +72,12 @@ async function collectConnectors(
   board: MiroBoard,
   limit: number,
 ): Promise<Array<Record<string, unknown>>> {
-  const items: Array<Record<string, unknown>> = [];
-  for await (const connector of board.getAllConnectors()) {
-    items.push({
-      id: connector.id,
-      type: connector.type ?? "connector",
-      ...(connector.startItem?.id ? { startItemId: connector.startItem.id } : {}),
-      ...(connector.endItem?.id ? { endItemId: connector.endItem.id } : {}),
-    });
-    if (items.length >= limit) break;
-  }
-  return items;
+  return await collectUpTo(board.getAllConnectors(), limit, (connector) => ({
+    id: connector.id,
+    type: connector.type ?? "connector",
+    ...(connector.startItem?.id ? { startItemId: connector.startItem.id } : {}),
+    ...(connector.endItem?.id ? { endItemId: connector.endItem.id } : {}),
+  }));
 }
 
 async function collectBoardItems(
@@ -89,17 +85,12 @@ async function collectBoardItems(
   type: BoardItemType | undefined,
   limit: number,
 ): Promise<Array<Record<string, unknown>>> {
-  const items: Array<Record<string, unknown>> = [];
-  for await (const item of board.getAllItems({ type })) {
-    items.push({
-      id: item.id,
-      type: item.type,
-      ...(item.data && typeof item.data === "object" ? { data: item.data } : {}),
-      ...(item.position ? { position: item.position } : {}),
-    });
-    if (items.length >= limit) break;
-  }
-  return items;
+  return await collectUpTo(board.getAllItems({ type, limit: MAX_PAGE_SIZE }), limit, (item) => ({
+    id: item.id,
+    type: item.type,
+    ...(item.data && typeof item.data === "object" ? { data: item.data } : {}),
+    ...(item.position ? { position: item.position } : {}),
+  }));
 }
 
 export function registerStickyNoteTools(

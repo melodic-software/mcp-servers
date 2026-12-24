@@ -75,8 +75,7 @@ async function checkTargetReachability(
   if (target.transport === "local") {
     return { reachable: true, latencyMs: Date.now() - startedAt };
   }
-  const probeCmd = target.os === "windows" ? "echo host-inspect-ok" : "echo host-inspect-ok";
-  const res = await runSshProbe(exec, target, probeCmd);
+  const res = await runSshProbe(exec, target, "echo host-inspect-ok");
   const latencyMs = Date.now() - startedAt;
   if (res.timedOut || res.exitCode !== 0) {
     return { reachable: false, latencyMs, error: formatExecError(res) };
@@ -98,6 +97,23 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
       fs: options.fs,
       env: options.env,
     }));
+
+  const probeTargets = async (
+    targetName: string | undefined,
+    probe: (target: TargetConfig) => Promise<unknown>,
+  ) => {
+    try {
+      const config = await resolveConfig();
+      const selected = selectTargets(config, targetName);
+      if (!selected.ok) {
+        return errorResponse(selected.message);
+      }
+      const results = await Promise.all(selected.targets.map((target) => probe(target)));
+      return jsonResponse({ configSource: config.source, results });
+    } catch (error) {
+      return errorResponse(error instanceof Error ? error.message : String(error));
+    }
+  };
 
   server.registerTool(
     "list_targets",
@@ -149,21 +165,7 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ target }) => {
-      try {
-        const config = await resolveConfig();
-        const selected = selectTargets(config, target);
-        if (!selected.ok) {
-          return errorResponse(selected.message);
-        }
-        const results = await Promise.all(
-          selected.targets.map((item) => probeHostHealth(item, { exec })),
-        );
-        return jsonResponse({ configSource: config.source, results });
-      } catch (error) {
-        return errorResponse(error instanceof Error ? error.message : String(error));
-      }
-    },
+    ({ target }) => probeTargets(target, (item) => probeHostHealth(item, { exec })),
   );
 
   server.registerTool(
@@ -188,23 +190,8 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ target, filter, sortBy, limit }) => {
-      try {
-        const config = await resolveConfig();
-        const selected = selectTargets(config, target);
-        if (!selected.ok) {
-          return errorResponse(selected.message);
-        }
-        const results = await Promise.all(
-          selected.targets.map((item) =>
-            probeActiveProcesses(item, { exec, filter, sortBy, limit }),
-          ),
-        );
-        return jsonResponse({ configSource: config.source, results });
-      } catch (error) {
-        return errorResponse(error instanceof Error ? error.message : String(error));
-      }
-    },
+    ({ target, filter, sortBy, limit }) =>
+      probeTargets(target, (item) => probeActiveProcesses(item, { exec, filter, sortBy, limit })),
   );
 
   server.registerTool(
@@ -230,27 +217,8 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    async ({ target, includeClean, maxRepos }) => {
-      try {
-        const config = await resolveConfig();
-        const selected = selectTargets(config, target);
-        if (!selected.ok) {
-          return errorResponse(selected.message);
-        }
-        const results = await Promise.all(
-          selected.targets.map((item) =>
-            probeGitWorkspaces(item, {
-              exec,
-              includeClean: includeClean ?? false,
-              maxRepos,
-            }),
-          ),
-        );
-        return jsonResponse({ configSource: config.source, results });
-      } catch (error) {
-        return errorResponse(error instanceof Error ? error.message : String(error));
-      }
-    },
+    ({ target, includeClean, maxRepos }) =>
+      probeTargets(target, (item) => probeGitWorkspaces(item, { exec, includeClean, maxRepos })),
   );
 
   const catalog =

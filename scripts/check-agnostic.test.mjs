@@ -55,6 +55,36 @@ describe("check-agnostic scanner", () => {
     });
   }
 
+  it("reports every hit on a line, in rule order", () => {
+    const violations = scanText("ghq melo-desk ghq\nMELO-LAP", "packages/demo/src/bad.ts");
+    assert.deepEqual(
+      violations.map(({ line, rule, match }) => [line, rule, match]),
+      [
+        [1, "tool-ghq", "ghq"],
+        [1, "tool-ghq", "ghq"],
+        [1, "host-melo-desk", "melo-desk"],
+        [2, "host-melo-lap", "MELO-LAP"],
+      ],
+    );
+  });
+
+  it("treats a file as binary only when a NUL byte is in its first 4096 bytes", () => {
+    withTempRepo(
+      {
+        "packages/demo/early.dat": `ghq ${"x".repeat(4091)}\0`,
+        "packages/demo/late.dat": `ghq ${"x".repeat(4092)}\0`,
+      },
+      (root) => {
+        const { scannedFiles, violations } = scanRepository(root);
+        assert.equal(scannedFiles, 1);
+        assert.deepEqual(
+          violations.map((violation) => violation.file),
+          ["packages/demo/late.dat"],
+        );
+      },
+    );
+  });
+
   it("scans packages/ and servers/ while ignoring dist/, node_modules/, and self-test fixtures", () => {
     withTempRepo(
       {
