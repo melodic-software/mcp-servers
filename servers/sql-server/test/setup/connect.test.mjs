@@ -115,7 +115,11 @@ describe("connect mode checks the DMV permission script signatures need, by engi
   }
 });
 
-describe("connect mode names the ways a read reaches a linked server", () => {
+describe("connect mode names the ways a read reaches a linked server and how to close them", () => {
+  const remedy =
+    "; drop each linked server that is not needed, or remove its default login mapping and any mapping for this login (sp_droplinkedsrvlogin)" +
+    "; a login that can alter linked servers or logins still sees every linked server, so use one that cannot" +
+    "; read.validate is not a fix: it does not stop a view or synonym";
   const linkedDetail = async (read) => {
     const rows = await connectRows({
       config: {
@@ -147,15 +151,15 @@ describe("connect mode names the ways a read reaches a linked server", () => {
     it(`names views and synonyms only when read is ${JSON.stringify(read)}`, async () => {
       assert.equal(
         await linkedDetail(read),
-        "remote-one; a read can reach them through a view or synonym over a linked server",
+        `remote-one; a read can reach them through a view or synonym over a linked server${remedy}`,
       );
     });
   }
 
-  it("adds four-part names when read.validate is false", async () => {
+  it("adds four-part names and OPENQUERY when read.validate is false", async () => {
     assert.equal(
       await linkedDetail({ validate: false }),
-      "remote-one; a read can reach them through a view or synonym over a linked server, and through four-part names because read.validate is false",
+      `remote-one; a read can reach them through a view or synonym over a linked server, and through four-part names or OPENQUERY because read.validate is false${remedy}`,
     );
   });
 });
