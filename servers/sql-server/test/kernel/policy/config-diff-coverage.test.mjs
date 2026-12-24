@@ -42,11 +42,6 @@ function resolveRef(root, ref) {
     }, root);
 }
 
-/**
- * Every config path the schema allows, with `*` for an environment name. It walks properties,
- * $ref, the oneOf and anyOf branches and a schema-valued additionalProperties; it refuses any
- * other applicator so a later block cannot go unwalked.
- */
 function walkSchema(root) {
   const paths = new Set();
   const visit = (node, path) => {

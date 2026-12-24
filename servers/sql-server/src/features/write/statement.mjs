@@ -27,7 +27,6 @@ const WRITE_REFUSALS = new Map([
   ...REMOTE_REFUSALS,
 ]);
 
-/** The script tier's cross-database-write rule: a target outside the target database would escape the allow-list. */
 const CROSS_DATABASE_REFUSAL =
   "cross-database-write: a write to an object named with a database part, or to an alias or common table expression over one, is not allowed; name the table with at most two parts in the target database";
 
@@ -123,11 +122,6 @@ const sameTokens = (a, b) =>
 const occurrences = (text, word) =>
   [...text.matchAll(new RegExp(word, "giu"))].map((match) => match.index);
 
-/**
- * Inserts text without re-printing the statement: each candidate offset is tried in order, and the
- * first whose result lexes to the original tokens with exactly the inserted tokens at `index` wins.
- * An offset inside a comment, a literal or a delimited name changes the token list, so it never wins.
- */
 function place(text, tokens, index, inserted, candidates) {
   const expected = [...tokens.slice(0, index), ...inserted, ...tokens.slice(index)];
   for (const { offset, insert } of candidates) {
@@ -149,13 +143,6 @@ function mainWordIndex(tokens) {
   return -1;
 }
 
-/**
- * The accepted single write with the server's row bound `TOP (expectedRows + 1)` added after the
- * main DML word.
- *
- * @param {string} sql
- * @param {{ expectedRows: number }} options
- */
 export function prepareWrite(sql, { expectedRows } = {}) {
   const checked = checkWriteStatement(sql);
   if (!checked.ok) return checked;
@@ -319,10 +306,6 @@ function stepFromConnector(tokens, k, state) {
   return { nextIndex: k, expectSource: isJoin };
 }
 
-/**
- * Resolves a one-part UPDATE/DELETE target alias against the top-level FROM clause of the same
- * statement, returning the source text of the aliased table/view/CTE or undefined if unbound.
- */
 function resolveFromAlias(text, tokens, startIndex, aliasUpper) {
   const fromStart = findFromClauseStart(tokens, startIndex);
   if (fromStart === -1) return undefined;
@@ -407,13 +390,6 @@ function createOutputSqlBuilder({ text, tokens, body, insertAt, offset, withActi
   };
 }
 
-/**
- * Builds the target-column probe and the server-added `OUTPUT ... INTO` rewrite for a prepared
- * UPDATE, DELETE or MERGE statement. Returns undefined for INSERT (no pre-existing rows).
- *
- * @param {string} statement A prepared write statement from prepareWrite.
- * @param {'INSERT' | 'UPDATE' | 'DELETE' | 'MERGE'} kind
- */
 export function prepareBeforeImageCapture(statement, kind) {
   if (kind === "INSERT") return undefined;
   const text = String(statement);

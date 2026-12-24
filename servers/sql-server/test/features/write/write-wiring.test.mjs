@@ -641,7 +641,6 @@ const PENDING = {
   statementText: "DELETE FROM t",
 };
 
-/** A protectDirectory and protectFile pair that records each call with what the target held at that moment. */
 function recordingProtect({ failDirectory = 0 } = {}) {
   const calls = [];
   let failures = failDirectory;

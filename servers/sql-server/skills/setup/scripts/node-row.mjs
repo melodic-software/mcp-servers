@@ -11,7 +11,6 @@ const versionParts = (text) =>
     .slice(1, 4)
     .map((part) => Number(part ?? 0));
 
-/** Whether a node version meets an engines floor such as `>=24.0.0`, compared part by part. */
 export function meetsNodeFloor(version, engines) {
   const have = versionParts(version);
   const floor = versionParts(engines);
@@ -19,12 +18,6 @@ export function meetsNodeFloor(version, engines) {
   return differs === -1 || have[differs] > floor[differs];
 }
 
-/**
- * The check row for the node a registration runs: its path, its version and the engines floor.
- *
- * @param {{ execPath?: string, version?: string, engines?: string }} [options]
- * @returns {{ status: 'PASS' | 'FAIL', item: 'node', detail: string }}
- */
 export function nodeRow({
   execPath = process.execPath,
   version = process.versions.node,
@@ -37,13 +30,6 @@ export function nodeRow({
   };
 }
 
-/**
- * The version a node binary reports through `<path> --version`.
- *
- * @param {string} path
- * @param {{ run?: (file: string, args: string[]) => { status: number | null, stdout: string, error?: Error } }} [options]
- * @returns {{ ok: true, version: string } | { ok: false, reason: string }}
- */
 export function nodeVersionOf(path, { run = spawnRunner() } = {}) {
   const result = run(path, ["--version"]);
   if (result.status !== 0) {

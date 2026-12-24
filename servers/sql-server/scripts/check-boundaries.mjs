@@ -1,5 +1,4 @@
-// Run with --experimental-vm-modules: vm.SourceTextModule, which lists each module's static imports, needs it
-// (https://nodejs.org/api/vm.html#class-vmsourcetextmodule).
+// Needs --experimental-vm-modules: https://nodejs.org/api/vm.html#class-vmsourcetextmodule
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

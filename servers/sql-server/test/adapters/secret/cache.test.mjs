@@ -31,7 +31,6 @@ const ref = (cacheLastKnownGood) => ({
   cacheLastKnownGood,
 });
 
-/** Stands in for the Windows ACL helper in these unit tests; ACL-WIN covers the real one. */
 const passingAcl = {
   protectDirectory: async () => {},
   protectFile: async () => {},
@@ -52,7 +51,6 @@ const newCache = (dir = cacheDir()) => ({
   cache: createSecretCache({ dir, platform: process.platform, acl: WIN ? passingAcl : undefined }),
 });
 
-/** A command provider over fake children that finish as `exits` says, in spawn order. */
 function commandOver(cache, exits, extra = {}) {
   const clock = createFakeClock();
   let spawned = 0;
@@ -91,7 +89,6 @@ function commandOver(cache, exits, extra = {}) {
   return { provider, spawns: () => spawned, clock };
 }
 
-/** Counts reads through to a real cache. */
 function spied(cache) {
   let reads = 0;
   return {
@@ -595,10 +592,6 @@ describe("one cache directory per process", () => {
 
 describe("an existing cache directory on POSIX", () => {
   const UID = 1000;
-  /**
-   * The real file system, with the cache directory's mode and owner read from `state`, so the
-   * POSIX branch runs on any host; chmod calls on it are recorded and update the mode.
-   */
   function posixView(dir, state) {
     const chmods = [];
     const view = (stat) =>

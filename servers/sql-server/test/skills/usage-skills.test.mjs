@@ -28,7 +28,6 @@ const spellings = (value) => [value, ...(value % 1000 === 0 ? [value / 1000] : [
 const numbersIn = (text) =>
   [...text.matchAll(/\d[\d,]*/g)].map(([match]) => match.replaceAll(",", ""));
 
-/** The lines between the opening and closing `---`, or null when the file does not open with frontmatter. */
 function frontmatterLines(text) {
   if (!text.startsWith("---\n")) return null;
   const end = text.indexOf("\n---\n", 3);
@@ -39,7 +38,6 @@ function frontmatterLines(text) {
 const CALL_VERB = /^(call|calls|run|runs|use|uses|invoke|invokes)$/i;
 const CALL_NOUN = /^(tool|tools|tool's|call|calls)[.,;:]?$/i;
 
-/** A snake_case token anywhere, or a one-word token a call verb leads or a tool or call noun follows. */
 const toolShapedTokens = (text) =>
   [...text.matchAll(/`([^`\n]+)`/g)]
     .filter(({ 1: token, index, 0: whole }) => {

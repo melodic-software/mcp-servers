@@ -1,18 +1,6 @@
 import { redactBeforeImageRows } from "../../kernel/policy/redactor.mjs";
 import { AuditUnavailableError, beforeImageRecord } from "../../kernel/ports/audit-record.mjs";
 
-/**
- * An AuditSink in memory. events holds each record as { type, ...record } in order.
- * - pendingFault: 'write' rejects before anything is kept; 'fsync' keeps the record, then rejects
- *   naming its id, as a write that landed but could not be synced.
- * - outcomeFault: true rejects every outcome and keeps nothing.
- * - beforeImages: true exposes beforeImage() and pruneBeforeImages() on the sink.
- * - beforeImageFault: true exposes beforeImage() and rejects every before-image write.
- * - redact: optional redactor for before-image rows.
- *
- * @param {{ pendingFault?: 'write' | 'fsync', outcomeFault?: boolean, beforeImages?: boolean, beforeImageFault?: boolean, redact?: (text: string) => string }} [options]
- * @returns {import('../../kernel/ports/ports.mjs').AuditSink & { events: object[] }}
- */
 export function createFakeAuditSink({
   pendingFault,
   outcomeFault = false,

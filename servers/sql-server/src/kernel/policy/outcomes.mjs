@@ -1,6 +1,5 @@
 import { REFUSALS } from "./refusals.mjs";
 
-/** Each outcome code a call can end with, beside the refusal codes, with the next step it suggests. */
 export const OUTCOMES = Object.freeze({
   "auth-failed":
     "check that the login the config names exists, is enabled and that its secret reference yields its current password; for entra-default, sign in again with the credential source it uses",
@@ -34,28 +33,19 @@ export const OUTCOMES = Object.freeze({
     "the server could not be reached; check that it is up and the server and port in the config, or wait for the breaker to retry",
 });
 
-/** Every code a tool error can carry: the outcomes and the refusals. */
 export const CATALOG = Object.freeze(
   Object.fromEntries(
     Object.entries({ ...OUTCOMES, ...REFUSALS }).sort(([a], [b]) => a.localeCompare(b)),
   ),
 );
 
-/** Codes no path raises yet, each with the feature that will raise it. */
 export const PENDING = Object.freeze({
   "rolled-back": "write rollback check",
 });
 
-/** Where in a call's budget it stopped. */
 const PHASES = Object.freeze(["queue", "secret", "connect", "execute", "breaker"]);
 
-/** A call that ended with an outcome other than a refusal. */
 export class OutcomeError extends Error {
-  /**
-   * @param {string} message This package's own text; a driver message is passed only through driverMessage.
-   * @param {{ code: keyof typeof OUTCOMES, phase?: string, environment?: string, sent?: boolean, timedOut?: boolean, cause?: unknown,
-   *   auditFailed?: boolean }} details auditFailed: the outcome is true, but the audit sink could not record it.
-   */
   constructor(message, { code, phase, environment, sent = false, timedOut, cause, auditFailed }) {
     super(message, cause === undefined ? undefined : { cause });
     if (!Object.hasOwn(OUTCOMES, code)) throw new TypeError(`unknown outcome code ${code}`);
@@ -71,7 +61,6 @@ export class OutcomeError extends Error {
     if (auditFailed) this.auditFailed = true;
   }
 
-  /** What an isError result carries beside the message text. */
   get refusal() {
     return {
       code: this.code,

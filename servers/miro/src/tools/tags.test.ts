@@ -3,8 +3,7 @@ import { describe, it } from "node:test";
 
 import { TAG_COLORS } from "./tags.ts";
 
-// Authoritative set from the Miro create-tag API.
-// Ref: https://developers.miro.com/reference/create-tag
+// Tag colors: https://developers.miro.com/reference/create-tag
 const MIRO_VALID_TAG_COLORS = [
   "red",
   "light_green",

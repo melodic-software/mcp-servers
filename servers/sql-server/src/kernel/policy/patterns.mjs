@@ -2,12 +2,6 @@ const UNSAFE_CHARACTERS = /[\p{Cc}\p{Cf}\u2028\u2029[\]'";\uFF02\uFF07\uFF1B\uFF
 const WILDCARD = /[*?]/u;
 const PRINTABLE_ASCII = /^[ -~]+$/u;
 
-/**
- * Why a database or environment name can never match, or undefined when it may.
- *
- * @param {unknown} name
- * @returns {string | undefined}
- */
 export function unsafeNameReason(name) {
   if (typeof name !== "string" || name === "") return "it is not a non-empty string";
   if (!name.isWellFormed()) return "it holds a lone surrogate";
@@ -21,7 +15,6 @@ export function unsafeNameReason(name) {
 
 export const isPattern = (item) => WILDCARD.test(item);
 
-/** Why an allow-list item is refused, or undefined when it is a usable name or pattern. */
 export function allowListItemReason(item) {
   const unsafe = unsafeNameReason(item);
   if (unsafe) return unsafe;
@@ -32,13 +25,6 @@ export function allowListItemReason(item) {
 
 const escapeRegex = (text) => text.replace(/[\\^$.+()|{}[\]]/gu, "\\$&");
 
-/**
- * One matcher per allow-list item: a name matches itself byte for byte, and in a
- * pattern * matches any run of characters and ? exactly one, over the whole name.
- *
- * @param {readonly string[]} items
- * @returns {(name: string) => boolean}
- */
 export function compileAllowList(items) {
   const matchers = items.map((item) => {
     if (!isPattern(item)) return (name) => name === item;

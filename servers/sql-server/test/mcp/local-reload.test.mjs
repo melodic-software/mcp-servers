@@ -9,7 +9,6 @@ import { code, READER, startMain, WRITER } from "./main-harness.mjs";
 const projectDir = mkdtempSync(join(tmpdir(), "sql-server-local-reload-"));
 after(() => rmSync(projectDir, { recursive: true, force: true }));
 
-/** alpha on loopback with writes on; local true by default, with reads unchecked and the login sent without TLS. */
 const config = (alpha = {}) => ({
   schemaVersion: 1,
   environments: {
@@ -26,7 +25,6 @@ const config = (alpha = {}) => ({
     },
   },
 });
-/** The same environment declared not local, so none of the local-only relaxations may stay. */
 const notLocal = () =>
   config({ local: false, read: { validate: true }, connection: { encrypt: "mandatory" } });
 

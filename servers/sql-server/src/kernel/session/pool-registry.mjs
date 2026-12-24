@@ -12,7 +12,6 @@ const JITTER = 0.2;
 const TRANSIENT = new Set(ALL_TRANSIENT_ERRORS);
 const DATABASE_REFUSALS = new Set([4060, 40613]);
 
-/** A call the client cancelled; never reported as an outcome, only logged. */
 export class CallCancelled extends Error {
   constructor() {
     super("the call was cancelled");
@@ -21,7 +20,6 @@ export class CallCancelled extends Error {
   }
 }
 
-/** One pool per environment and principal: two roles signing in as one login share it. */
 export const poolKey = (environment, principal) => `${environment}\u0000${principal}`;
 
 const roleKey = (environment, role) => `${environment}\u0000${role}`;
@@ -36,7 +34,6 @@ const hostKey = ({ server, port }) => `${server.toLowerCase()}:${port ?? ""}`;
 
 export const authOf = (binding, role) => (role === "write" ? binding.write?.auth : binding.auth);
 
-/** The driver target fields a pooled connection was opened with, for one environment and role. */
 function connectionIdentity(binding, role, settings) {
   const { encrypt, trustServerCertificate, hostNameInCertificate, caFile } = settings.connection;
   return {
@@ -53,10 +50,6 @@ function connectionIdentity(binding, role, settings) {
   };
 }
 
-/**
- * Whether a key's pooled connections still match a new binding: which of its server, port,
- * databases, principal and TLS settings changed. A reload retires a key whose identity changed.
- */
 export function compareConnectionIdentity(before, after, role, settingsBefore, settingsAfter) {
   const a = connectionIdentity(before, role, settingsBefore);
   const b = connectionIdentity(after, role, settingsAfter);
@@ -66,21 +59,6 @@ export function compareConnectionIdentity(before, after, role, settingsBefore, s
   return { same: changed.length === 0, changed };
 }
 
-/**
- * The connections of every environment one process serves: a pool per (environment, principal)
- * with FIFO waiters, each holding the deadline its call started with; idle and lifetime
- * closes; per-pool, process, per-host and per-environment caps; one breaker per environment;
- * and a connect that retries a transient failure once, inside the budget, for reads only.
- *
- * @param {object} ports
- * @param {import('../ports/ports.mjs').Driver} ports.driver
- * @param {import('../ports/ports.mjs').Clock} ports.clock
- * @param {(fields: object) => void} [ports.log] One structured event per call; never values from outside server code.
- * @param {{ maxPools?: number, maxInFlightPerHost?: number }} [ports.limits] Process-wide caps, off when unset.
- * @param {(event: { environment: string, role: string, windowMs: number }) => boolean | Promise<boolean>} [ports.onLoginFailure]
- *   Called at most once per (environment, role) per window when the server refuses a sign-in; true retries the connect once.
- * @param {() => number} [ports.random] The jitter source, in [0, 1).
- */
 export function createPoolRegistry({
   driver,
   clock,
@@ -96,7 +74,6 @@ export function createPoolRegistry({
   const breakers = new Map();
   const loginFailures = new Map();
   const retiredRoles = new Set();
-  /** Pools a retire with replace took out of the map; they count toward maxPools until their last connection closes. */
   const replaced = new Set();
   let closed = false;
   let nextEntry = 0;
@@ -151,7 +128,6 @@ export function createPoolRegistry({
     return clock.monotonic() - entry.openedAt >= pool.settings.connection.maxLifetimeMs;
   }
 
-  /** An idle connection opened to the same database, server, port and TLS settings as target, or undefined. */
   function takeIdle(pool, target) {
     for (const entry of [...pool.idle]) {
       if (entry.connection.broken()) closeEntry(pool, entry, "broken");
@@ -164,7 +140,6 @@ export function createPoolRegistry({
     return entry;
   }
 
-  /** The environment's own limits.maxInFlight replaces the process-wide per-host cap for its calls. */
   function inFlightAllows(pool) {
     const own = pool.settings.limits.maxInFlight;
     if (own !== undefined) return (inFlightByEnvironment.get(pool.environment) ?? 0) < own;
@@ -189,7 +164,6 @@ export function createPoolRegistry({
     if (idleOnly) for (const entry of [...idleOnly.idle]) closeEntry(idleOnly, entry, "pool-cap");
   }
 
-  /** A grant for the waiter, or undefined while it must wait; may start closes that free room. */
   function tryGrant(pool, target) {
     if (!inFlightAllows(pool)) return undefined;
     const entry = takeIdle(pool, target);
@@ -292,7 +266,6 @@ export function createPoolRegistry({
     return breaker;
   }
 
-  /** Throws when the breaker is open; returns whether this call is the half-open trial. A breaker turned off holds no state. */
   function passBreaker(environment, settings) {
     if (!(settings.breaker.enabled ?? true)) {
       breakers.delete(environment);
@@ -342,7 +315,6 @@ export function createPoolRegistry({
 
   const noop = () => {};
 
-  /** Races work against the budget; on expiry runs onExpire and rejects with a timeout naming the phase. */
   function within(work, { deadline, phase, environment, signal, onExpire = noop }) {
     return new Promise((resolve, reject) => {
       let done = false;
@@ -653,7 +625,6 @@ export function createPoolRegistry({
       database: entry.database,
       entry,
       fresh: entry.uses === 0,
-      /** Returns the connection to its pool when reusable is true, else closes it; reason names why. */
       release({ reusable, reason = "unclean" } = {}) {
         if (released) return Promise.resolve();
         released = true;
@@ -710,22 +681,6 @@ export function createPoolRegistry({
   }
 
   return {
-    /**
-     * A connection to one database for one call, inside the call's budget.
-     *
-     * @param {object} request
-     * @param {import('../config/registration.mjs').BoundEnvironment} request.binding
-     * @param {'read' | 'write'} request.role
-     * @param {ReturnType<typeof import('../config/defaults.mjs').effectiveSettings>} request.settings
-     * @param {import('../ports/ports.mjs').IdentityProvider} request.identity
-     * @param {object} request.auth
-     * @param {string} request.database
-     * @param {string} request.appName
-     * @param {number} request.deadline The budget's end, on the clock's monotonic scale.
-     * @param {AbortSignal} [request.signal]
-     * @param {boolean} [request.refusalExpected] The login may lack access to this database, so a refused sign-in
-     *   is an answer: it neither invalidates the principal's credential nor retries.
-     */
     async checkout(request) {
       const { binding, role, settings, database, deadline, signal } = request;
       const environment = binding.environment;
@@ -748,17 +703,6 @@ export function createPoolRegistry({
       return openForPool(pool, request, target);
     },
 
-    /**
-     * Retires one environment and role: idle connections of its pools close now, in-use ones on
-     * release, and waiters are refused. Without replace, new checkouts are refused too; with
-     * replace (a changed connection identity), the next checkout opens a new pool under the same
-     * key, and the replaced pool counts toward maxPools until its last connection closes. Resolves
-     * once its idle connections closed.
-     *
-     * @param {string} environment
-     * @param {'read' | 'write'} role
-     * @param {{ replace?: boolean }} [options]
-     */
     retire(environment, role, { replace = false } = {}) {
       if (!replace) retiredRoles.add(roleKey(environment, role));
       const retiring = [...pools.values()].filter(
@@ -785,13 +729,6 @@ export function createPoolRegistry({
       ).then(() => undefined);
     },
 
-    /**
-     * A reused connection's request was refused as a failed sign-in: the principal's idle
-     * connections close, since they signed in with the same credential, and the login-failure
-     * hook runs inside its window. Resolves true when the hook fetched the credential again.
-     *
-     * @param {{ environment: string, role: 'read' | 'write', auth: object, identity: import('../ports/ports.mjs').IdentityProvider }} request
-     */
     async authFailed({ environment, role, auth, identity }) {
       const pool = pools.get(poolKey(environment, identity.principalKey(auth)));
       if (pool !== undefined)
@@ -799,7 +736,6 @@ export function createPoolRegistry({
       return loginHook(environment, role);
     },
 
-    /** Open connections, idle connections and waiters per key, and calls in flight per host and per environment. */
     stats() {
       return {
         pools: Object.fromEntries(

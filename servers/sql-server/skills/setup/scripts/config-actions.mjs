@@ -10,28 +10,13 @@ import { isInside } from "#src/kernel/session/path-guard.mjs";
 
 import { descriptorFromConfig } from "./register.mjs";
 
-/** The one retained copy of the config a direct write replaces. */
 export const previousConfigPath = (configPath) => `${configPath}.previous`;
 
-/**
- * The config text parsed by the server's own parser: literal-secret scan, schema and cross-key
- * rules. Throws the parser's ConfigError, which names a path and rule, never a value.
- *
- * @param {string | Uint8Array} text
- * @param {string} source
- */
 export const parseText = (text, source) =>
   parseConfigBytes(typeof text === "string" ? Buffer.from(text, "utf8") : text, source);
 
-/** The config as JSON text the way setup writes it. */
 export const configText = (config) => `${JSON.stringify(config, null, 2)}\n`;
 
-/**
- * The next config after an environment action, as plain JSON (not the frozen parsed model).
- *
- * @param {object} current The current config as plain JSON.
- * @param {{ action: 'add-environment' | 'edit-environment' | 'remove-environment', environment: string, entry?: object }} change
- */
 export function nextConfig(current, { action, environment, entry }) {
   const environments = { ...(current.environments ?? {}) };
   const present = Object.hasOwn(environments, environment);
@@ -48,7 +33,6 @@ export function nextConfig(current, { action, environment, entry }) {
   return { ...current, environments };
 }
 
-/** Each change in a diff as one line: direction, JSON pointer, kind and rule; never a value. */
 export function diffLines(previous, next) {
   const { narrowing, widening } = classifyConfigDiff(previous, next);
   return [
@@ -57,33 +41,16 @@ export function diffLines(previous, next) {
   ];
 }
 
-/** Whether any key of the change widens, which apply_config refuses. */
 export const widens = (previous, next) => classifyConfigDiff(previous, next).widening.length > 0;
 
-/** What setup prints in place of apply_config arguments for a widening change. */
 export const handEditLine = (configPath) =>
   `This change widens the config, so apply_config refuses it; edit ${configPath} by hand, then restart the MCP server.`;
 
-/**
- * The apply_config arguments for a running registration: the new text and the fingerprint of the
- * file as it is now, so the server refuses the write if the file changed since.
- *
- * @param {string} configPath
- * @param {string} text
- */
 export const applyRequest = (configPath, text) => ({
   configText: text,
   expectedFingerprint: fileFingerprint(readFileSync(configPath)),
 });
 
-/**
- * Writes the config directly, only after the parser accepts the text: the replaced text is
- * kept as `<config>.previous`, each file goes in by temporary file and rename in its own directory
- * with mode 0600, and a config whose directory resolves inside the project directory is refused.
- *
- * @param {{ configPath: string, text: string, projectDir: string }} input
- * @returns {{ ok: true, kept?: string } | { ok: false, reason: string }}
- */
 export function writeConfig({ configPath, text, projectDir }) {
   try {
     parseText(text, `the new text for ${configPath}`);
@@ -118,10 +85,6 @@ export function writeConfig({ configPath, text, projectDir }) {
   return { ok: true, ...(kept === undefined ? {} : { kept }) };
 }
 
-/**
- * Builds the registration descriptor for a config, deriving write/localWriteOnly flags from the
- * selected environments per ADR 0002.
- */
 export const registrationPlan = (input) => descriptorFromConfig(input);
 
 const canonical = (path) => {
@@ -146,13 +109,6 @@ const configArgsOf = (args) =>
     )
     .filter((path) => typeof path === "string" && path !== "");
 
-/**
- * Whether a stored registration names this config: any `--config <path>` or `--config=<path>` in
- * its arguments is the same file, compared by real path, or is relative.
- *
- * @param {{ args?: string[] } | undefined} entry
- * @param {string} configPath
- */
 export function namesConfig(entry, configPath, platform = process.platform) {
   const norm = (path) => canonical(path).replaceAll("\\", "/");
   const same = (path) =>

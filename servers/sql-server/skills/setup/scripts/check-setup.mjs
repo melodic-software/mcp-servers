@@ -111,7 +111,6 @@ const TRANSIENT_NODE = /[\\/]fnm_multishells[\\/]/;
 const formatRow = ({ status, item, detail }) => `${status.padEnd(4)}  ${item}: ${detail}`;
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 
-/** Each secret reference of a principal, described by kind and variable or argument count; never a value. */
 function secretRows(name, role, auth, env) {
   if (auth?.type !== "sql-login") {
     return [
@@ -142,7 +141,6 @@ function secretRows(name, role, auth, env) {
   });
 }
 
-/** Pending widening the running server published under the state dir. */
 function pendingWideningRow(stateDir) {
   if (stateDir === undefined) {
     return { status: "INFO", item: "pending widening", detail: "unknown (no state dir)" };
@@ -170,7 +168,6 @@ function pendingWideningRow(stateDir) {
   }
 }
 
-/** Claude Code registration rows, read from disk when Claude config is present. */
 function registrationRows({ name, configPath, projectDir, env, platform, run }) {
   const rows = [];
   let found;
@@ -333,9 +330,6 @@ function environmentRows(config, names, env) {
   return rows;
 }
 
-/**
- * Every check row; changes nothing: no write, no subprocess registration call.
- */
 export async function checkSetup({
   configPath,
   environments,
@@ -386,9 +380,6 @@ export async function checkSetup({
   return rows;
 }
 
-/**
- * One `EFFECTIVE  <env>: <json>` line per environment: merged settings, no secret values.
- */
 export function effectiveLines({ configPath, environments, projectDir }) {
   let config;
   try {
@@ -432,7 +423,6 @@ export function effectiveLines({ configPath, environments, projectDir }) {
   });
 }
 
-/** JSON lines for `status`: counts and names only, never statement text or a value. */
 function statusLines({ configPath, stateDir, name, projectDir, env, platform }) {
   const lines = [];
   const config = (() => {
@@ -724,9 +714,6 @@ async function environmentChange(ctx, action) {
   return offerRegistration({ ...ctx, environments }, next, { allowApply: false });
 }
 
-/**
- * The setup CLI. Exit 0 done, 1 a FAIL row or a refused action, 2 a usage error.
- */
 export async function runSetup(argv, io = {}) {
   const out = io.out ?? ((line) => process.stdout.write(`${line}\n`));
   const err = io.err ?? ((line) => process.stderr.write(`${line}\n`));

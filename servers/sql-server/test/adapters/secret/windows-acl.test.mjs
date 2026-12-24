@@ -122,11 +122,6 @@ describe("owner handling under an elevated token", () => {
     assert.equal(checkSddl(parsed.sddl, parsed.userSid), false);
   });
 
-  /**
-   * A scripted Windows: icacls calls are recorded, and each object reads its own owner, by default
-   * Administrators (what an elevated token's new objects get), until /setowner runs on it.
-   * `setOwnerWorks: false` models a /setowner that exits 0 and changes nothing.
-   */
   function elevatedWindows({ owners = {}, setOwnerWorks = true } = {}) {
     const icaclsCalls = [];
     const scripts = [];
@@ -218,7 +213,6 @@ const run = promisify(execFile);
 const SYSTEM32 = WIN ? join(process.env.SystemRoot, "System32") : "";
 const icacls = (...args) => run(join(SYSTEM32, "icacls.exe"), args, { windowsHide: true });
 
-/** An independent read of a descriptor with SID aliases resolved: the test's own PowerShell call, not the module's. */
 async function descriptorOf(target) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"),
@@ -252,7 +246,6 @@ const tempDir = () => {
   return dir;
 };
 
-/** The real helper, with every icacls call recorded by its arguments. */
 function recordedAcl() {
   const icaclsCalls = [];
   const recording = (file, args, options, callback) => {

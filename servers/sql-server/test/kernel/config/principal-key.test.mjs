@@ -111,8 +111,7 @@ describe("S108 the principal key, per secret kind", () => {
     });
   });
 
-  // Off a managed or workload identity, DefaultAzureCredential falls through to a developer credential whatever clientId says:
-  // https://learn.microsoft.com/en-us/javascript/api/@azure/identity/defaultazurecredential
+  // DefaultAzureCredential fallback: https://learn.microsoft.com/en-us/javascript/api/@azure/identity/defaultazurecredential
   const RULE = [
     [
       "no tenant against a named tenant, no clientId",

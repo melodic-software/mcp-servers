@@ -1,9 +1,3 @@
-/**
- * The engine edition (5 is Azure SQL Database) and, off Azure SQL Database, whether the login holds a
- * permission that lets sys.databases show it every database: ALTER ANY DATABASE, VIEW ANY DATABASE, or
- * CREATE DATABASE in master. Azure SQL Database accepts no server-level class in HAS_PERMS_BY_NAME, so
- * there it reports no answer.
- */
 export const DATABASE_SCOPE = `IF CAST(SERVERPROPERTY('EngineEdition') AS int) = 5
   SELECT 5 AS [engineEdition], CAST(NULL AS int) AS [seesEvery];
 ELSE
@@ -16,7 +10,6 @@ export const LIST_DATABASES = `SELECT name AS [name]
 FROM sys.databases
 ORDER BY name;`;
 
-/** `WHERE <column> IN (@schema0, ...)` for count schema parameters, or nothing for none. */
 const inSchemas = (column, count) =>
   count === 0
     ? ""
@@ -32,15 +25,10 @@ export const listObjects = (
 FROM INFORMATION_SCHEMA.TABLES${inSchemas("TABLE_SCHEMA", count)}
 ORDER BY TABLE_SCHEMA, TABLE_NAME;`;
 
-/**
- * The named schema; without one, the login's default schema when it holds the name, else the one
- * schema that does. Several candidates and no default match resolve to NULL, so nothing is described.
- */
 const OBJECT_SCHEMA = `COALESCE(@schema,
   (SELECT TABLE_SCHEMA FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = SCHEMA_NAME() AND TABLE_NAME = @name),
   (SELECT MIN(TABLE_SCHEMA) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = @name HAVING COUNT(*) = 1))`;
 
-/** Every schema holding the name, read only when no schema was given. */
 export const DESCRIBE_CANDIDATES = `SELECT TABLE_SCHEMA AS [schema]
 FROM INFORMATION_SCHEMA.TABLES
 WHERE @schema IS NULL AND TABLE_NAME = @name

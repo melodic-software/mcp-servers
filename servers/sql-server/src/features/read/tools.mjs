@@ -9,7 +9,6 @@ import {
 } from "../../kernel/policy/tool-registry.mjs";
 import { checkStatement } from "./statement.mjs";
 
-/** @type {import('../../kernel/policy/tool-registry.mjs').ToolEntry[]} */
 export const READ_TOOLS = [
   {
     definition: {
@@ -103,7 +102,6 @@ function skipQuotedToken(sql, start) {
   return j + 1;
 }
 
-/** The offset just past the last character of code that is not a semicolon: comments and trailing blanks fall after it. */
 function codeEnd(sql) {
   let end = 0;
   let i = 0;
@@ -124,11 +122,6 @@ function codeEnd(sql) {
   return end;
 }
 
-/**
- * The statement with the environment's limits.maxDop and limits.maxGrantPercent appended as an
- * OPTION clause on a line of its own, after any trailing semicolons and comments are cut;
- * unchanged when neither is set.
- */
 function appendQueryHints(sql, { maxDop, maxGrantPercent } = {}) {
   const hints = [
     ...(maxDop === undefined ? [] : [`MAXDOP ${maxDop}`]),
@@ -138,7 +131,6 @@ function appendQueryHints(sql, { maxDop, maxGrantPercent } = {}) {
   return `${sql.slice(0, codeEnd(sql))}\nOPTION (${hints.join(", ")})`;
 }
 
-/** @param {import('../../kernel/session/session.mjs').Session} session */
 export const readOperations = (session) => ({
   async query({ database, sql }, { signal, startedAt, maxChars } = {}) {
     const charBound =

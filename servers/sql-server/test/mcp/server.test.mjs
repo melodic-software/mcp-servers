@@ -120,7 +120,6 @@ describe("tools/list", () => {
 });
 
 describe("list_databases", () => {
-  /** A server whose one environment allows databases and whose read login sees names. */
   function listing(databases, seen) {
     const executor = fakeExecutor();
     executor.listDatabases = async (request) => {

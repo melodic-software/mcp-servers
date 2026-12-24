@@ -12,13 +12,8 @@ import { configFingerprint } from "../../kernel/session/config-fingerprint.mjs";
 import { checkScript } from "./statement.mjs";
 import { createTokenStore, scriptDigest } from "./token-store.mjs";
 
-/** The clock of a call whose server was given none. */
 const PROCESS_CLOCK = Object.freeze({ monotonic: () => performance.now() });
 
-/**
- * One token store per clock: a process has one clock, so one store, and a restart knows no earlier
- * token. Every token lives SCRIPT_TOKEN_LIFETIME_MS; no config sets another lifetime.
- */
 const STORES = new WeakMap();
 const storeFor = (clock = PROCESS_CLOCK) => {
   if (!STORES.has(clock))
@@ -32,7 +27,6 @@ const storeFor = (clock = PROCESS_CLOCK) => {
   return STORES.get(clock);
 };
 
-/** The refusal code for each way a token fails to redeem; a token not yet completed reads as unknown. */
 const TOKEN_REFUSALS = Object.freeze({
   unknown: [
     "script-token-unknown",
@@ -52,7 +46,6 @@ const TOKEN_REFUSALS = Object.freeze({
 
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 
-/** What a token binds: the exact script, where it runs, who runs it, and the environment's config in force. */
 function tokenBinding(binding, database, scriptText) {
   const data = JSON.parse(JSON.stringify(binding));
   return {
@@ -68,7 +61,6 @@ function tokenBinding(binding, database, scriptText) {
   };
 }
 
-/** The script's batches, or its static refusal. */
 function checked(binding, scriptText, settings) {
   const verdict = checkScript(scriptText, { maxBytes: settings.maxBytes });
   if (!verdict.ok) {
@@ -84,7 +76,6 @@ function checked(binding, scriptText, settings) {
   return { batches: verdict.batches };
 }
 
-/** acceptedClients is a heuristic: the client reports its own name. */
 function acceptClient({ environment, acceptedClients }, client) {
   if (acceptedClients === undefined || (client !== undefined && acceptedClients.includes(client)))
     return;
@@ -94,7 +85,6 @@ function acceptClient({ environment, acceptedClients }, client) {
   );
 }
 
-/** Refuses an environment that is not local and has no audit sink. */
 function requireAudit(binding, audit) {
   if (audit !== undefined || binding.local) return;
   throw new ToolInputError(
@@ -106,11 +96,9 @@ function requireAudit(binding, audit) {
   );
 }
 
-/** Reads a property from a caught error value without assuming it is a non-null object. */
 const errorField = (error, key) =>
   typeof error === "object" && error !== null ? error[key] : undefined;
 
-/** Opens the pending record before anything is sent; a sink that cannot record refuses the run. */
 async function openRecord(binding, audit, fields) {
   if (audit === undefined) return undefined;
   try {
@@ -129,7 +117,6 @@ async function openRecord(binding, audit, fields) {
   }
 }
 
-/** @returns {Promise<boolean>} false when the sink could not record the outcome. */
 async function closeRecord(audit, pendingId, fields) {
   if (pendingId === undefined) return true;
   try {
@@ -140,12 +127,6 @@ async function closeRecord(audit, pendingId, fields) {
   }
 }
 
-/**
- * Runs one script call: the checks, the pending record, the run and the outcome record.
- * @param {object} context The registry's call context.
- * @param {'script_dry_run' | 'script_commit'} tool
- * @param {(prepared: object) => Promise<object>} body
- */
 async function runCall({ binding, database, args, client, audit }, tool, body) {
   const settings = scriptSettings(binding);
   acceptClient(binding, client);
@@ -198,7 +179,6 @@ const SCRIPT_REFUSALS =
   "Any trigger, or a procedure the script reaches at any depth, that holds its own transaction control or dynamic SQL, and a called name that is not " +
   "a SQL module in the database, refuse the script before it runs. ";
 
-/** @type {import('../../kernel/policy/tool-registry.mjs').ToolEntry[]} */
 export const SCRIPT_TOOLS = [
   {
     definition: {

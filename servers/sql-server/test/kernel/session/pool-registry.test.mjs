@@ -598,7 +598,6 @@ describe("the breaker", () => {
   });
 
   describe("an expected refusal (a read of master on Azure SQL Database)", () => {
-    /** app fails to connect while appFails; master always refuses the login with 4060. */
     function refusing(breaker) {
       const state = { appFails: true };
       const h = harness({
@@ -847,7 +846,6 @@ describe("connect retry", () => {
 });
 
 describe("S87 (2) an authentication error on a reused connection", () => {
-  /** A harness whose password rotates when the hook re-fetches, and whose connection 1 refuses its second guard batch as a rotated login. */
   function rotating({ hook = true } = {}) {
     let password = "before-rotation";
     const guards = new Map();

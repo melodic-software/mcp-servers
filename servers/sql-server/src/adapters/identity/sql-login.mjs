@@ -4,11 +4,9 @@ import { MIN_SUBSTRING_LENGTH } from "../../kernel/policy/redactor.mjs";
 
 const FIELDS = ["user", "password"];
 
-/** The config pointer of one secret reference; it also keys the provider's memo and single flight. */
 const pointer = (environment, role, field) =>
   `environments.${environment}.${role === "write" ? "write.auth" : "auth"}.${field}`;
 
-/** A secret command failure as a call outcome: a helper timeout, clean or not, is a timeout, any other failure a failed sign-in. */
 function outcomeOf(error, environment) {
   if (error?.name !== "SecretCommandError") return error;
   const timedOut = Boolean(error.timedOut);
@@ -20,18 +18,6 @@ function outcomeOf(error, environment) {
   });
 }
 
-/**
- * Resolves the user and password the config names each time a connection opens. Only the
- * password is handed to register, so the redactor scrubs it from every output and a login
- * name stays readable. A password shorter than the redactor's substring minimum gets one warning
- * per principal through warn, naming its config pointer, never the value or its length. A
- * last-known-good entry is named by the server (case-blind), port, principal, the reference's
- * argv and the field (the secret providers add the listed env names and a hash of their values),
- * so repointing any of them misses the old entry.
- *
- * @param {{ secrets: import('../../kernel/ports/ports.mjs').SecretProvider & { invalidate?: (key: string) => void }, register?: (value: string) => void, warn?: (line: string) => void }} options
- * @returns {import('../../kernel/ports/ports.mjs').IdentityProvider & { invalidate: (environment: string, auth: object, options?: { role?: string }) => boolean }}
- */
 export function createSqlLoginIdentity({ secrets, register = () => {}, warn = () => {} }) {
   const warned = new Set();
   return {
@@ -67,7 +53,6 @@ export function createSqlLoginIdentity({ secrets, register = () => {}, warn = ()
       }
     },
     principalKey,
-    /** Drops the remembered values of the principal's command refs; true when there was one to drop. */
     invalidate(environment, auth, { role = "read" } = {}) {
       const commands = FIELDS.filter((field) => Array.isArray(auth?.[field]?.command));
       for (const field of commands) secrets.invalidate?.(pointer(environment, role, field));

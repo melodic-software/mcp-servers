@@ -14,18 +14,15 @@ export const APP_NAME = "sql-server-plugin (agent session)";
 
 export const TRANCOUNT_CHECK = "SELECT @@TRANCOUNT AS trancount;";
 
-/** The server error numbers the guard batch raises when a connection is not the one expected. */
 const IDENTITY_DRIFT = 51000;
 const EXPECT_MISMATCH = 51001;
 const LOCK_TIMEOUT = 1222;
 
 const DEADLOCK_PRIORITIES = /^(LOW|NORMAL|HIGH|-?(10|[0-9]))$/;
 
-/** Whether the server refused a request as a failed sign-in. */
 const refusedSignIn = (error) =>
   error?.kind === "login" || (error?.kind === "server" && error.number === LOGIN_FAILED);
 
-/** A reused connection refused the call's first batch as a failed sign-in; the cause is the driver's error. */
 class StaleSignIn extends Error {
   constructor(cause) {
     super("a reused connection refused the sign-in", { cause });
@@ -36,17 +33,8 @@ class StaleSignIn extends Error {
 const nString = (value) => `N'${String(value).replaceAll("'", "''")}'`;
 const bracketed = (name) => `[${String(name).replaceAll("]", "]]")}]`;
 
-/** First 16 hex digits of the statement's SHA-256: names a statement in a log line without its text. */
 const queryHash = (sql) => createHash("sha256").update(sql).digest("hex").slice(0, 16);
 
-/**
- * The batch every call opens with: rolls back a transaction left open, sets the session state
- * a read relies on, and, when expect is set, refuses a server that is not the expected one.
- * It also reports the engine edition, so the TargetProfile costs no extra round trip.
- *
- * @param {number} lockTimeoutMs
- * @param {{ deadlockPriority?: string, expect?: { serverName?: string, engineEdition?: number } }} [options]
- */
 export function guardBatch(lockTimeoutMs, { deadlockPriority = DEADLOCK_PRIORITY, expect } = {}) {
   if (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < -1)
     throw new Error(`lockTimeoutMs must be an integer, not ${lockTimeoutMs}`);
@@ -81,33 +69,11 @@ export function guardBatch(lockTimeoutMs, { deadlockPriority = DEADLOCK_PRIORITY
   return lines.join("\n");
 }
 
-/** Request 1 of an impersonated read: switches to the reader user and returns the cookie. */
 const impersonateBatch = (reader) =>
   `DECLARE @c varbinary(100);\nEXECUTE AS USER = ${nString(reader)} WITH COOKIE INTO @c;\nSELECT @c AS cookie;`;
 
-/** Request 3 of an impersonated read: back to the connection's login, from the database the read ran in. */
 const revertBatch = (database, cookie) =>
   `USE ${bracketed(database)};\nREVERT WITH COOKIE = ${cookie};\nSELECT CASE WHEN SUSER_SNAME() = ORIGINAL_LOGIN() THEN 1 ELSE 0 END AS reverted;`;
-
-/**
- * @typedef {{ columns: string[], rows: unknown[][], truncated: boolean, truncatedBy?: 'rows' | 'chars', sets?: { columns: string[], rows: unknown[][] }[] }} ResultSet
- * @typedef {{ sql?: string, hashText?: string, params?: Record<string, string | undefined>, batch?: boolean, multiSet?: boolean, keepSet?: (columns: string[]) => boolean, rowLimit?: number, trackSent?: boolean, resolve?: (previous: (ResultSet | null)[]) => Promise<Statement | null> | Statement | null }} Statement
- *   batch sends the text as a plain batch rather than a parameterized statement, so a transaction it opens
- *   may stay open into the next statement.
- * @typedef {object} RunOptions
- * @property {AbortSignal} [signal] Aborting cancels the call, unless holdAfterSend and the statement was sent.
- * @property {number} [startedAt] When the call's budget started, on the clock's monotonic scale; now when left out.
- * @property {boolean} [holdAfterSend] Once a statement is sent, a cancel no longer interrupts it.
- * @property {{ max: number, envelope: (columns: string[]) => number }} [charBound]
- *   Stops the first statement before the JSON text of its rows, plus envelope(columns), passes max.
- * @property {boolean} [refusalExpected] The login may lack access to the database, so a new connection's refused
- *   sign-in fails the call without invalidating the credential, retrying or counting against the circuit breaker.
- * @typedef {object} Session
- * @property {(database: string, statements: Statement[], options?: RunOptions) => Promise<ResultSet[]>} run
- *   Runs the statements on one connection inside the per-call guards; stops after a result a bound truncated.
- * @property {(database: string, options?: RunOptions) => Promise<object>} lease
- * @property {() => Promise<void>} close
- */
 
 const toJson = (value) => {
   if (Buffer.isBuffer(value)) return `0x${value.toString("hex")}`;
@@ -120,9 +86,7 @@ const withTimedOut = (error) =>
 
 class RunState {
   #flags = new Set();
-  /** @type {number | undefined} */
   statement = undefined;
-  /** @type {unknown} */
   rowError = undefined;
 
   #setFlag(name, value) {
@@ -166,7 +130,6 @@ class RunState {
 function makeStatementCollector(resolved, context) {
   const { multiSet = false, keepSet, rowLimit = context.rowCap } = resolved;
   const { index, state, charBound, cancel, environment } = context;
-  /** @type {ResultSet} */
   const result = {
     columns: [],
     rows: [],
@@ -270,7 +233,6 @@ const stackFrames = (error) =>
     .filter((line) => /^\s+at /.test(line))
     .map((line) => line.trim());
 
-/** A path or file URL as a decoded path with forward slashes, compared case-blind on a Windows drive. */
 function normalizedPath(location) {
   let path = location;
   if (path.startsWith("file:")) {
@@ -284,7 +246,6 @@ function normalizedPath(location) {
   return /^[A-Za-z]:/.test(path) ? path.toLowerCase() : path;
 }
 
-/** Whether one stack frame lies in this server's source directory, wherever it is installed. */
 export function isServerFrame(frame, root = SOURCE_ROOT) {
   const call = (frame ?? "").trimStart();
   const position = call.search(/(?::\d+){1,2}\)?$/);
@@ -297,7 +258,6 @@ export function isServerFrame(frame, root = SOURCE_ROOT) {
 
 const thrownByServer = (frames) => isServerFrame(frames[0]);
 
-/** An error's class and frames, plus its message when its first frame is server source. */
 export function describeError(error) {
   if (!(error instanceof Error)) return JSON.stringify(typeof error);
   const frames = stackFrames(error);
@@ -306,10 +266,6 @@ export function describeError(error) {
   return JSON.stringify(`${error.name || "Error"}${message} | ${frames.join(" | ")}`);
 }
 
-/**
- * One stderr line per event: names, numbers and server constants only. An error is logged as
- * its class and stack frames; its message only when server code threw it.
- */
 export function formatEvent({ error, ...fields }) {
   const parts = Object.entries(fields)
     .filter(([, value]) => value !== undefined)
@@ -318,25 +274,6 @@ export function formatEvent({ error, ...fields }) {
   return `sql-server: ${parts.join(" ")}`;
 }
 
-/**
- * The per-call guard and outcome layer over a PoolRegistry: budget from call entry,
- * execution timer min(requestTimeoutMs, budget left), discard rule, row and character bounds,
- * cancellation and typed outcomes.
- *
- * @param {import('../config/registration.mjs').BoundEnvironment} binding
- * @param {object} ports
- * @param {ReturnType<typeof createPoolRegistry>} [ports.registry] Shared by every environment of one process.
- * @param {import('../ports/ports.mjs').Driver} [ports.driver] Builds a private registry when no registry is given.
- * @param {import('../ports/ports.mjs').IdentityProvider} ports.identity
- * @param {import('../ports/ports.mjs').Clock} ports.clock
- * @param {'read' | 'write'} [ports.role] A write session runs under write.limits over the read limits. Script runs lease
- *   a write session too, so write.limits.wallClockMs bounds their connection wait and write.limits.lockTimeoutMs is the
- *   lock timeout their session starts under, before scripts.limits governs each batch.
- * @param {(line: string) => void} [ports.log]
- * @param {number} [ports.maxConnections] Overrides connection.poolMax.
- * @param {number} [ports.idleTimeoutMs] Overrides connection.idleTimeoutMs.
- * @returns {Session}
- */
 export function createSession(
   binding,
   {
@@ -456,16 +393,9 @@ export function createSession(
     });
   }
 
-  /** Runs one request; an exception thrown before the driver returns its promise becomes a rejection. */
   const send = (connection, sql, options) =>
     Promise.resolve().then(() => connection.runBatch(sql, options));
 
-  /**
-   * One call. When a reused connection refuses the call's first batch as a failed sign-in (a
-   * rotated password, an expired token), that connection is discarded and the credential fetched
-   * again; a read then runs once more on a fresh connection, inside the same budget and as its
-   * one retry. A write never runs again.
-   */
   async function run(database, statements, options = {}) {
     const startedAt = options.startedAt ?? clock.monotonic();
     try {
@@ -728,11 +658,6 @@ export function createSession(
       throw withTimedOut(new Error("the request ran past its time limit and was cancelled"));
   }
 
-  /**
-   * One connection across several requests, for a caller that runs its own transaction: each
-   * request is one round trip with its own timer, which cancels it when it runs out, and the
-   * connection is discarded at the end whatever happened. No request is ever retried.
-   */
   async function lease(database, { signal, startedAt } = {}) {
     const { deadline, lease: pending } = checkout(database, { signal, startedAt });
     const held = await pending;
@@ -778,13 +703,6 @@ export function createSession(
     }
     return {
       sent: () => sent,
-      /**
-       * One round trip. With timeoutMs, a timer cancels the request when it runs out, and the
-       * rejection carries timedOut: true.
-       * @param {string} sql
-       * @param {{ onColumns?: (columns: string[]) => void, onRow?: (values: unknown[]) => void, statement?: boolean,
-       *   params?: Record<string, string | undefined>, timeoutMs?: number }} [options]
-       */
       async request(sql, options = {}) {
         if (ended) throw new Error("the lease has ended");
         sent = true;

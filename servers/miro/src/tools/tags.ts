@@ -5,8 +5,7 @@ import { z } from "zod";
 import { errorResponse, jsonResponse } from "../response.ts";
 import { hasCapability } from "./capability.ts";
 
-// The Miro create-tag API accepts exactly these fillColor values.
-// Ref: https://developers.miro.com/reference/create-tag
+// Tag colors: https://developers.miro.com/reference/create-tag
 export const TAG_COLORS = [
   "red",
   "light_green",

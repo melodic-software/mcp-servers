@@ -6,7 +6,6 @@ import { describeError } from "../kernel/session/session.mjs";
 
 export const PROTOCOL_VERSION = "2026-07-28";
 export const LEGACY_PROTOCOL_VERSION = "2025-11-25";
-/** The versions a stateless request may name; 2025-11-25 is reached through initialize. */
 const SUPPORTED_VERSIONS = Object.freeze([PROTOCOL_VERSION]);
 
 const SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
@@ -19,23 +18,8 @@ const CAPABILITIES = Object.freeze({
   extensions: Object.freeze({ [SKILLS_EXTENSION]: Object.freeze({}) }),
 });
 
-/**
- * Fixed for every registration, so every caller may share a cached list. ttlMs bounds how long a
- * client may keep serving a cached list after the server is upgraded.
- */
 export const CACHE_HINTS = Object.freeze({ ttlMs: 300_000, cacheScope: "public" });
 
-/**
- * Served skill files, built once at start.
- *
- * @typedef {object} SkillCatalog
- * @property {readonly { uri: string, name: string, description?: string, mimeType: string, size: number }[]} resources
- * @property {readonly { uri: string, frontmatter: Record<string, string | boolean>, resources: readonly { uri: string, digest: string, size: number }[] }[]} skills
- * @property {(uri: unknown) => { uri: string, mimeType: string, text: string } | undefined} read Exact lookup of a served file.
- * @property {(uri: unknown) => SkillCatalog['skills'][number] | undefined} get Exact lookup of a skill by its SKILL.md URI.
- */
-
-/** @type {SkillCatalog} */
 const NO_SKILLS = Object.freeze({
   resources: Object.freeze([]),
   skills: Object.freeze([]),
@@ -48,7 +32,6 @@ const META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
 const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 const META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo";
 
-/** A client's self-reported name, or undefined; never a control (MCP base protocol, _meta: clientInfo is self-reported). */
 const clientName = (info) =>
   isObject(info) && typeof info.name === "string" && info.name !== "" ? info.name : undefined;
 
@@ -90,7 +73,6 @@ function toolResult(data) {
   };
 }
 
-/** A result's data with the config notes beside it; unchanged when there is no note. */
 const withNotes = (data, notes) =>
   Object.keys(notes).length === 0 || !isObject(data) ? data : { ...data, ...notes };
 
@@ -152,18 +134,6 @@ function validateEnvelope(message) {
   return { id: message.id, method: message.method, params };
 }
 
-/**
- * @param {object} options
- * @param {ReturnType<typeof import('../kernel/policy/tool-registry.mjs').createToolRegistry>} options.registry
- * @param {import('../kernel/policy/tool-registry.mjs').ServerState | { current: () => import('../kernel/policy/tool-registry.mjs').ServerState,
- *   notes: () => object }} options.state
- * @param {{ name: string, version: string }} [options.serverInfo]
- * @param {(line: string) => void} [options.log] Where an unexpected error is reported; never stdout.
- * @param {{ monotonic: () => number }} [options.clock] Stamps each tools/call when it arrives: its budget starts there.
- * @param {SkillCatalog} [options.skills] The skill files served as skill:// resources.
- * @param {{ record: (fields: object) => void }} [options.stats] Hears one record per tools/call; best effort.
- * @param {import('../kernel/policy/project-fence.mjs').ProjectInside} [options.fence]
- */
 export function createServer({
   registry,
   state,
@@ -175,10 +145,8 @@ export function createServer({
   fence,
 }) {
   const generations = typeof state.current === "function" ? state : undefined;
-  /** The name a 2025-11-25 client gave in initialize; a 2026-07-28 request carries its own. */
   let initializedClient;
 
-  /** The isError result for a failed call: a catalog code, the environment and a next step. */
   function failure(name, error, notes) {
     const refused = (message, refusal) =>
       toolError(message, refusal === undefined ? undefined : { ...refusal, ...notes });
@@ -290,12 +258,6 @@ export function createServer({
     return dispatchReadOnly(method, params, { modern, complete, cacheable });
   }
 
-  /**
-   * The response to one message, or null for a notification or a cancelled call.
-   *
-   * @param {unknown} message
-   * @param {{ signal?: AbortSignal }} [context] Aborted when the client cancels the request.
-   */
   async function handle(message, context = {}) {
     const validated = validateEnvelope(message);
     if ("response" in validated) return validated.response;
@@ -317,7 +279,6 @@ export function createServer({
   return { handle };
 }
 
-/** How long calls in flight at stdin's end may finish and answer before they are cancelled. */
 const EOF_GRACE_MS = 1_000;
 
 const isCancel = (message) =>
@@ -325,7 +286,6 @@ const isCancel = (message) =>
   message.method === "notifications/cancelled" &&
   !Object.hasOwn(message, "id");
 
-/** A copy of a JSON value with every string passed through redact. */
 const mapStrings = (value, redact) => {
   if (typeof value === "string") return redact(value);
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, redact));
@@ -336,12 +296,6 @@ const mapStrings = (value, redact) => {
     : value;
 };
 
-/**
- * A copy of a message with every string value passed through redact.
- *
- * @param {unknown} value
- * @param {{ redact: (text: string) => string, redactValues: (text: string) => string }} redactor
- */
 function scrubStrings(value, redactor) {
   if (typeof value === "string") return redactor.redact(value);
   if (Array.isArray(value)) return value.map((item) => scrubStrings(item, redactor));
@@ -355,7 +309,6 @@ function scrubStrings(value, redactor) {
     : { ...scrubbed, content: [{ ...scrubbed.content[0], text }, ...scrubbed.content.slice(1)] };
 }
 
-/** The scrubbed text of a toolResult or toolError result, or undefined for any other value. */
 function scrubbedResultText(value, scrubbed, redactor) {
   const text = value.content?.[0]?.text;
   if (typeof text !== "string") return undefined;
@@ -396,9 +349,6 @@ function trackToolCall(message, calls) {
   return call;
 }
 
-/**
- * Serves newline-delimited JSON-RPC.
- */
 export function serveStdio(
   server,
   { input = process.stdin, output = process.stdout, redact, redactValues = redact } = {},

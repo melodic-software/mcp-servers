@@ -37,7 +37,6 @@ const RECORD = {
   expectedRows: 1,
 };
 
-/** Every string field but `environment` holds a sentinel, valid for its field's form. */
 const SENTINEL_RECORD = {
   callId: SENTINEL,
   environment: "alpha",
@@ -82,7 +81,6 @@ const holdsNoSentinel = (text, what) => {
 const namePattern = (pid) =>
   new RegExp(`^audit-2026-12-01-${pid}-[0-9]+-[0-9a-f]{8}\\.jsonl$`, "u");
 
-/** node:fs/promises with a log of each file-handle write, fsync and close, and an optional fault at one call. */
 function seamFs(fault, log = []) {
   return {
     ...fsp,
@@ -122,7 +120,6 @@ async function rejectsUnavailable(promise, causeClass) {
   });
 }
 
-/** Runs ESM code in a child node, with no shell; argv[1..] are the arguments. */
 function runChild(code, args) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", code, ...args], {

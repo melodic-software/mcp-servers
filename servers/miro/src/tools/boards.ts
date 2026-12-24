@@ -12,8 +12,7 @@ const sharingAccessEnum = z
   .optional()
   .describe("Board link access level. 'view' makes the board public (anyone with link can view)");
 
-// Maps user-facing access level to Miro API inviteToAccountAndBoardLinkAccess
-// Ref: https://developers.miro.com/reference/update-board
+// Sharing policy values: https://developers.miro.com/reference/update-board-1
 const INVITE_LEVEL_MAP: Record<SharingAccess, string> = {
   private: "no_access",
   view: "viewer",

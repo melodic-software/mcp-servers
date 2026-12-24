@@ -416,7 +416,6 @@ describe("the request timeout and the row cap", () => {
 });
 
 describe("list_databases", () => {
-  /** A server reporting edition, where the login may see every database, whose sys.databases shows each database the names listed for it. */
   const server = (edition, shows) =>
     fakeTedious({
       answer: (request, connection) => {
@@ -551,7 +550,6 @@ describe("list_objects and describe_object", () => {
 });
 
 describe("the guarded write batch", () => {
-  /** Answers the write batch with its verdict and the COMMIT round trip with whether it committed. */
   const verdict = (matched, affected) => (request, connection) => {
     if (/BEGIN TRANSACTION;/.test(request.sql)) connection.respond([{ matched, affected }]);
     else if (request.sql === COMMIT_BATCH) connection.respond([{ committed: matched }]);

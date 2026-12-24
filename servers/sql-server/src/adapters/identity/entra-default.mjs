@@ -18,14 +18,6 @@ async function defaultAzureCredential(clientId, tenantId) {
   );
 }
 
-/**
- * One token credential per identity (client id and tenant, case-blind) for the process, built on
- * first use and shared by every environment and connection with that identity. A failed build is
- * forgotten, so the next call builds again.
- *
- * @param {{ createCredential?: (clientId?: string, tenantId?: string) => object | Promise<object> }} [options]
- * @returns {import('../../kernel/ports/ports.mjs').IdentityProvider & { invalidate: () => boolean }}
- */
 export function createEntraDefaultIdentity({ createCredential = defaultAzureCredential } = {}) {
   const credentials = new Map();
   return {
@@ -44,7 +36,6 @@ export function createEntraDefaultIdentity({ createCredential = defaultAzureCred
       return { type: "token-credential", options: { credential: await credential } };
     },
     principalKey,
-    /** A token credential refreshes itself, so a refused sign-in has nothing to re-fetch. */
     invalidate: () => false,
   };
 }

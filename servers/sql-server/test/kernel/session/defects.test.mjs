@@ -7,7 +7,6 @@ import { createTediousExecutor } from "#src/main.mjs";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-/** Resolves with how the promise settled, or with settled false once ms of real time pass first. */
 function settleWithin(promise, ms) {
   const started = performance.now();
   let timer;
@@ -21,11 +20,6 @@ function settleWithin(promise, ms) {
   return Promise.race([outcome, deadline]).finally(() => clearTimeout(timer));
 }
 
-/**
- * A tedious-shaped module owned by this file. connect() calls back only when hangConnects is
- * false; a statement (execSql) waits until the test answers it; batches finish at once and the
- * @@TRANCOUNT probe reports 0. close() never reports the end of a connection whose connect hung.
- */
 function ownTedious({ hangConnects = false } = {}) {
   const state = { connections: [], statements: [] };
 

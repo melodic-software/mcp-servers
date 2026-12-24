@@ -20,13 +20,6 @@ const INPUTS = [
   ["an array", [1, 2]],
 ];
 
-/**
- * The StatsSink port contract on `record` alone: it never throws and never hands back a thenable a
- * caller could await, for valid input and for junk.
- *
- * @param {string} name
- * @param {() => { record: (fields: unknown) => unknown }} makeSink
- */
 export function statsSinkContract(name, makeSink) {
   for (const [label, input] of INPUTS) {
     it(`STATS-SINK contract (${name}): record never throws and returns no thenable for ${label}`, () => {

@@ -57,10 +57,6 @@ const TWO_ENVIRONMENTS = writeConfig("two.json", {
   },
 });
 
-/**
- * Runs main over stdio with a fake driver and sends each call, a [tool, arguments] pair or
- * 'tools/list'. Returns the answers in order, the connections opened and their driver configs.
- */
 async function serve(argv, calls) {
   const fake = createFakeDriver({
     answer: (sql, { batch }) => {

@@ -43,7 +43,6 @@ function isTypePosition(tokens, k) {
   );
 }
 
-/** A word, or a bracketed or quoted name as SQL Server resolves it: case-insensitive, trailing spaces dropped. */
 const nameOf = (t) => (t.kind === "ident" ? t.value.trimEnd().toUpperCase() : t.value);
 
 const OUTSIDE_PREFIXES = Object.freeze([
@@ -62,7 +61,6 @@ const OUTSIDE_PREFIXES = Object.freeze([
 const OUTSIDE_NAMES = new Set(["DM_OS_LIST_FILES", "FN_DBLOG"]);
 const REMOTE_NAMES = new Map(REMOTE_REFUSALS);
 
-/** A refusal any word or delimited name earns by its name alone, wherever it stands. */
 function nameRefusal(tokens, k) {
   const t = tokens[k];
   if (t.kind === "string")
@@ -88,7 +86,6 @@ function nameRefusal(tokens, k) {
 const isNamePart = (t) => t?.kind === "word" || t?.kind === "ident";
 const isDot = (t) => t?.kind === "punct" && t.value === ".";
 
-/** True when a dotted name has four parts or more (server.database.schema.object), empty parts included. */
 function hasFourPartName(tokens) {
   let dots = 0;
   for (let k = 0; k < tokens.length; k += 1) {
@@ -122,14 +119,12 @@ function hasPrecedingOffset(tokens, start) {
   return false;
 }
 
-/** FETCH is legal only as OFFSET <count> ROW|ROWS FETCH NEXT|FIRST, where <count> is one token or one parenthesized expression. */
 function isOffsetFetch(tokens, k) {
   if (!isWord(tokens[k - 1], "ROW") && !isWord(tokens[k - 1], "ROWS")) return false;
   if (!isWord(tokens[k + 1], "NEXT") && !isWord(tokens[k + 1], "FIRST")) return false;
   return hasPrecedingOffset(tokens, k - 2);
 }
 
-/** A refused call by its word, or by a bracketed or quoted name, which SQL Server calls the same function. */
 function functionRefusal(tokens, k) {
   const { kind } = tokens[k];
   const value = nameOf(tokens[k]);
@@ -145,7 +140,6 @@ function functionRefusal(tokens, k) {
   return undefined;
 }
 
-// An allow-list on purpose: a word missing here refuses a valid read, which is visible and fixable; a word missing from a deny-list would let a second statement run.
 const OPERAND_KEYWORDS = new Set([
   "ALL",
   "AND",
@@ -245,7 +239,6 @@ const RESERVED = new Set([
 
 const READ_RESERVED_KEYWORDS = new Set([...RESERVED_KEYWORDS, "WITHIN"]);
 
-/** The reserved keywords a single SELECT may hold outside parentheses. */
 export const SELECT_RESERVED_KEYWORDS = Object.freeze([
   "ALL",
   "AND",
@@ -332,7 +325,6 @@ const NOT_IN_A_SELECT = new Set(
 );
 const READ_STATEMENT_WORDS = new Set(["CONVERSATION", "RECEIVE", "SEND", "THROW"]);
 
-/** A word refused by name at depth 0: a reserved keyword no SELECT uses, or a word that leads or carries another statement. */
 function namedWordRefusal(word) {
   if (READ_STATEMENT_WORDS.has(word))
     return `${word} is not allowed: only one read statement may run`;
@@ -364,22 +356,15 @@ const FOR_OPTIONS = new Set([
   "ABSENT",
 ]);
 
-/**
- * True when the parenthesis at k, through any further opening parentheses, starts a query. After a
- * complete term no call, hint list or column list starts that way, so the server would run it as a
- * second statement.
- */
 function opensQuery(tokens, k) {
   let j = k + 1;
   while (isOpenParen(tokens[j])) j += 1;
   return isWord(tokens[j], "SELECT") || isWord(tokens[j], "WITH");
 }
 
-/** True for the TO of FOR SYSTEM_TIME FROM <start> TO <end>, the one place a SELECT uses TO. */
 const isTemporalTo = (tokens, k) =>
   isWord(tokens[k], "TO") && isWord(tokens[k - 2], "FROM") && isWord(tokens[k - 3], "SYSTEM_TIME");
 
-/** True when the parenthesis at k opens a list of column names, as after a derived table's alias. */
 function opensColumnList(tokens, k) {
   for (let j = k + 1; j < tokens.length; j += 2) {
     const name = tokens[j];
@@ -510,7 +495,6 @@ function checkWordContinuation(state, tokens, k, afterAs) {
   return checkClauseWordContinuation(state, word, afterAs);
 }
 
-/** Tracks the depth-0 words of one SELECT and names the token that starts a second statement. */
 function createContinuationCheck() {
   const state = {
     afterTerm: false,

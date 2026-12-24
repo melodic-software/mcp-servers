@@ -1,31 +1,12 @@
-/** @typedef {{ kind: string, value: string }} Token */
-
-/** @param {Token | undefined} t */
 export const isName = (t) =>
   t?.kind === "ident" || (t?.kind === "word" && !t.value.startsWith("@"));
-/** @param {Token | undefined} t */
 export const isVariable = (t) => t?.kind === "word" && t.value.startsWith("@");
-/** @param {Token | undefined} t @param {string} value */
 export const isPunct = (t, value) => t?.kind === "punct" && t.value === value;
-/** @param {Token | undefined} t @param {string[]} values */
 export const isWord = (t, ...values) => t?.kind === "word" && values.includes(t.value);
 
-/**
- * A name part as names are compared: upper-cased, without trailing spaces. Judgment: SQL Server
- * compares names the way it compares strings, ignoring trailing spaces
- * (https://learn.microsoft.com/sql/t-sql/language-elements/string-comparison-assignment), so
- * [x ] names x.
- * @param {string} value
- */
+// Trailing spaces: https://learn.microsoft.com/sql/t-sql/language-elements/string-comparison-assignment
 export const namePart = (value) => value.toUpperCase().replace(/ +$/u, "");
 
-/**
- * Reads a dotted name starting at a name token, and the index after it; an empty part sits only
- * between two dots.
- * @param {Token[]} tokens
- * @param {number} start
- * @returns {{ parts: string[], next: number }}
- */
 export function readNameAt(tokens, start) {
   if (!isName(tokens[start])) return { parts: [], next: start };
   const parts = [namePart(tokens[start].value)];
@@ -44,19 +25,11 @@ export function readNameAt(tokens, start) {
   return { parts, next: i };
 }
 
-/** @param {Token[]} tokens @param {number} start */
 export const readName = (tokens, start) => readNameAt(tokens, start).parts;
 
 const OPERATOR_PUNCT = ["+", "-", "*", "/", "%", "=", "<", ">", "!", "&", "|", "^", "~"];
 const OPERATOR_WORDS = ["AND", "OR", "LIKE", "IN", "BETWEEN", "ESCAPE", "NOT"];
 
-/**
- * Index after the parenthesized group opening at i, or the token that may not stand in it: a
- * group never holds NEXT, since a sequence value it draws survives the rollback.
- * @param {Token[]} tokens
- * @param {number} i
- * @returns {{ next: number } | { bad: Token }}
- */
 export function skipGroup(tokens, i) {
   let depth = 0;
   for (let j = i; j < tokens.length; j += 1) {
@@ -68,13 +41,6 @@ export function skipGroup(tokens, i) {
   return { bad: tokens[i] };
 }
 
-/**
- * Index after the CASE expression starting at i, through the END that closes it; nested CASE
- * expressions count. Like a group, it never holds NEXT.
- * @param {Token[]} tokens
- * @param {number} i
- * @returns {{ next: number } | { bad: Token }}
- */
 function skipCase(tokens, i) {
   let depth = 0;
   for (let j = i; j < tokens.length; j += 1) {
@@ -128,14 +94,6 @@ function skipAfterOperand(tokens, i) {
   return undefined;
 }
 
-/**
- * Index after the expression starting at i: operands (a literal, a variable, a name with an
- * optional call, a group or a CASE expression) joined by operators. The expression ends at the first token that
- * neither continues it nor joins another operand, so a statement after it is read as a statement.
- * @param {Token[]} tokens
- * @param {number} i
- * @returns {{ next: number } | { bad: Token }}
- */
 export function skipExpression(tokens, i) {
   let operand = true;
   for (;;) {

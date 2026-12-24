@@ -1,10 +1,3 @@
-/**
- * A clock that runs a timer only when advance() passes its deadline. now() starts at the
- * given epoch milliseconds and moves with monotonic().
- *
- * @param {{ epochMs?: number }} [options]
- * @returns {import('../../kernel/ports/ports.mjs').Clock & { advance: (ms: number) => void, pending: () => number }}
- */
 export function createFakeClock({ epochMs = Date.UTC(2026, 0, 1) } = {}) {
   let now = 0;
   let sequence = 0;

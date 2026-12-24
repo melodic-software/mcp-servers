@@ -13,7 +13,6 @@ const inside = join(allowedRoot, "repo");
 const outside = join(base, "elsewhere", "repo");
 for (const dir of [inside, outside, join(base, "other-root"), join(base, "third")])
   mkdirSync(dir, { recursive: true });
-/** A directory link: a junction on Windows, which needs no privilege, a symlink elsewhere. */
 const link = (target, path) =>
   symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
 const linkedOutside = join(allowedRoot, "link");

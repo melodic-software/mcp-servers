@@ -1,5 +1,5 @@
 // TOP positions: https://learn.microsoft.com/en-us/sql/t-sql/queries/update-transact-sql, https://learn.microsoft.com/en-us/sql/t-sql/statements/delete-transact-sql
-// and https://learn.microsoft.com/en-us/sql/t-sql/statements/merge-transact-sql (read 2026-12-01).
+// and https://learn.microsoft.com/en-us/sql/t-sql/statements/merge-transact-sql
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -127,7 +127,6 @@ const COMMENTED_CASES = [
   ],
 ];
 
-/** Statements whose FROM, WHERE, OPTION, table hint, CTE or trailing comment sits after the main DML word. */
 const PLACEMENT_CASES = [
   ["a simple UPDATE", "UPDATE t SET a = 1 WHERE id = 2"],
   [
@@ -150,7 +149,6 @@ const PLACEMENT_CASES = [
   ["an UPDATE with OPTION and no WHERE", "UPDATE t SET a = 1 OPTION (MAXDOP 1)"],
 ];
 
-/** One sample per refusal class in write-statement.test.mjs. */
 const REFUSAL_SAMPLES = [
   "SELECT * FROM t",
   "DROP TABLE t",
@@ -187,11 +185,6 @@ const sameTokens = (actual, expected, message) =>
     message,
   );
 
-/**
- * The prepared text is the source with the inserted texts added and nothing else: removing them
- * gives the source byte for byte, and the tokens are the source's with the inserted tokens spliced
- * in where the inserted text sits.
- */
 function assertInsertedOnly(sql, statement, insertions) {
   let rest = statement;
   const positions = [];

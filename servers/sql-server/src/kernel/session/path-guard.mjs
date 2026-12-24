@@ -9,6 +9,5 @@ export function isInside(child, dir) {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
-/** On POSIX, a directory the current user owns that grants no other user anything; Windows checks its ACL instead. */
 export const ownedPrivately = (stats) =>
   process.platform === "win32" || (stats.uid === process.getuid?.() && (stats.mode & 0o077) === 0);

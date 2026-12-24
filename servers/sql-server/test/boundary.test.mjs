@@ -108,7 +108,6 @@ describe("the boundary check refuses", () => {
 });
 
 describe("the setup scripts", () => {
-  /** A package-shaped tree: src/ with a slice, a kernel module and an adapter, and one setup script. */
   function checkPackage(setupScript) {
     const root = tree({
       "src/main.mjs": "",

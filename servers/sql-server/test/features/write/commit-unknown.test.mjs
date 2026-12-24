@@ -15,7 +15,6 @@ const isGuard = (sql) => sql.startsWith("IF @@TRANCOUNT > 0 ROLLBACK;");
 const isWriteBatch = (sql) => /BEGIN TRANSACTION/.test(sql);
 const isCommit = (sql) => /COMMIT TRANSACTION/.test(sql) && !isWriteBatch(sql);
 
-/** Answers the guard batch, the write batch and, when sent on its own, the COMMIT round trip. */
 function driver({ guard, write, matched = true, commit } = {}) {
   return {
     answer: (sql) => {
@@ -27,7 +26,6 @@ function driver({ guard, write, matched = true, commit } = {}) {
   };
 }
 
-/** An AuditSink that keeps what it is given. */
 function recordingAudit() {
   const records = [];
   return {

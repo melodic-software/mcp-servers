@@ -22,10 +22,6 @@ const BINARY_EXTENSIONS = new Set([
   ".otf",
 ]);
 
-/**
- * Banned patterns representing personal/host/org/tool-lock-in literals that must never leak into
- * public, vendor-agnostic packages or servers.
- */
 export const BANNED_PATTERNS = Object.freeze([
   { rule: "tool-ghq", regex: /\bghq\b/g, message: "references personal ghq layout" },
   { rule: "tool-vault-exec", regex: /vault-exec/g, message: "hardcodes vault-exec wrapper" },
@@ -61,19 +57,7 @@ export const BANNED_PATTERNS = Object.freeze([
   },
 ]);
 
-/**
- * @typedef {{ file: string; line: number; rule: string; match: string; message: string }} AgnosticViolation
- */
-
-/**
- * Scans text content line-by-line for banned vendor/host/user literals.
- *
- * @param {string} text
- * @param {string} file
- * @returns {AgnosticViolation[]}
- */
 export function scanText(text, file) {
-  /** @type {AgnosticViolation[]} */
   const violations = [];
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
@@ -128,16 +112,8 @@ function collectFiles(rootDir, currentDir, results) {
   }
 }
 
-/**
- * Scans target subdirectories (`packages/`, `servers/` by default) under `repoRoot`.
- *
- * @param {string} repoRoot
- * @param {{ scanDirs?: readonly string[] }} [options]
- * @returns {{ scannedFiles: number; violations: AgnosticViolation[] }}
- */
 export function scanRepository(repoRoot, { scanDirs = DEFAULT_SCAN_DIRS } = {}) {
   const resolvedRoot = resolve(repoRoot);
-  /** @type {string[]} */
   const files = [];
   for (const dirName of scanDirs) {
     const targetDir = join(resolvedRoot, dirName);
@@ -149,7 +125,6 @@ export function scanRepository(repoRoot, { scanDirs = DEFAULT_SCAN_DIRS } = {}) 
     collectFiles(resolvedRoot, targetDir, files);
   }
 
-  /** @type {AgnosticViolation[]} */
   const violations = [];
   let scannedFiles = 0;
   for (const filePath of files) {

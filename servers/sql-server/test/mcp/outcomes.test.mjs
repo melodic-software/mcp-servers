@@ -30,7 +30,6 @@ const WRITER_AUTH = {
   password: { env: "ALPHA_WRITE_PASSWORD" },
 };
 
-/** Answers the guard batch, the write batch and the COMMIT round trip of one write. */
 const writeDriver = ({ guard, write, matched = true } = {}) => ({
   answer: (sql) => {
     if (sql.startsWith("IF @@TRANCOUNT > 0 ROLLBACK;")) return guard;
@@ -53,7 +52,6 @@ const writeResult = (options, environment = {}, args = WRITE, audit) =>
   );
 const confirming = (fields = {}) => ({ write: { auth: WRITER_AUTH, confirmAbove: 0, ...fields } });
 
-/** A write whose preview token, issued with a 1 ms lifetime, is past it. */
 async function expiredToken() {
   const s = stack({
     driver: writeDriver(),
@@ -71,7 +69,6 @@ const SCRIPT = { scriptText: "UPDATE dbo.t SET a = 1;", database: "app" };
 const dryRunToken = async (s) =>
   JSON.parse((await toolResult(s, "script_dry_run", SCRIPT)).content[0].text).token;
 
-/** How each code a shipped path raises is raised, through tools/call. */
 const RAISED = {
   "identity-drift": () =>
     toolResult(

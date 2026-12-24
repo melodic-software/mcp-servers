@@ -33,7 +33,6 @@ const base = () => ({
   },
 });
 
-/** A deep copy of `from` with `edit` applied to it. */
 const edited = (edit, from = base()) => {
   const copy = structuredClone(from);
   edit(copy);

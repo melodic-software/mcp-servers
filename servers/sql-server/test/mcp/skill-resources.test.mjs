@@ -22,7 +22,6 @@ const modernMeta = {
 };
 const sha256 = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
-/** Every file under the fixture root, as POSIX paths relative to it, read straight off disk. */
 function filesOnDisk(dir, prefix = "") {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
     entry.isDirectory()
@@ -32,7 +31,6 @@ function filesOnDisk(dir, prefix = "") {
 }
 const fileOf = (uri) => join(FIXTURE_ROOT, ...uri.slice("skill://".length).split("/"));
 
-/** Runs requests over serveStdio against one server and returns the responses in request order. */
 async function exchange(server, requests) {
   const input = new PassThrough();
   const output = new PassThrough();

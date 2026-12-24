@@ -1,9 +1,3 @@
-/**
- * Values by variable name for env refs, and by the argv joined with spaces for command refs.
- *
- * @param {Record<string, string>} [values]
- * @returns {import('../../kernel/ports/ports.mjs').SecretProvider & { calls: object[] }}
- */
 export function createFakeSecretProvider(values = {}) {
   const calls = [];
   return {

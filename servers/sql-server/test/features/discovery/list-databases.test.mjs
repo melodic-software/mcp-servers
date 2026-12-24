@@ -10,11 +10,6 @@ import { bind, harness, requests } from "../../kernel/session/harness.mjs";
 const BOX_EDITION = 3;
 const AZURE_SQL_DATABASE = 5;
 
-/**
- * A server reporting edition. Off Azure SQL Database the scope statement reports seesEvery; on it,
- * master is read. sys.databases shows each database the names listed for it, or fails with the
- * error listed.
- */
 function server({ edition, seesEvery = 1, shows, connectError, onLoginFailure }) {
   const answer = (sql, { batch, connection }) => {
     if (batch) return undefined;

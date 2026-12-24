@@ -9,7 +9,6 @@ const APPEND_FLAGS =
   constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0);
 const OWNER_ONLY = 0o600;
 const OWNER_ONLY_DIRECTORY = 0o700;
-/** The sink's own subdirectory of the configured directory: the files live there, and only it is ever made owner-only. */
 export const STATS_HOME = "sql-server";
 
 class StatsRefusal extends Error {
@@ -19,21 +18,6 @@ class StatsRefusal extends Error {
   }
 }
 
-/**
- * A best-effort StatsSink appending JSON lines to `stats-<UTC date>-<pid>.jsonl` in the `sql-server`
- * subdirectory of `dir`. `record` queues the line and returns at once; a failed or refused append is
- * reported to `onError` and the line is dropped. `close` resolves once every queued append has settled.
- *
- * The subdirectory is made owner-only before any file is created in it (mode 0700, a POSIX one owned
- * by another user or open to others is refused, and `protectDirectory`, the Windows ACL helper, runs
- * on it); each file is created with mode 0600, and `protectFile` runs on it, still empty, before its
- * first line is written. `dir` itself is never changed.
- *
- * @param {{ dir: string, pid: number, now: () => number, refuseInside?: string[], fs?: object, onError?: (error: Error) => void,
- *   protectDirectory?: (dir: string) => Promise<void>, protectFile?: (file: string) => Promise<void> }} options
- *   `now` is ms since the epoch; `refuseInside` lists roots the directory may not resolve inside,
- *   and each must resolve; `fs` is the subset of node:fs/promises this calls.
- */
 export function createJsonlStatsSink({
   dir,
   pid,

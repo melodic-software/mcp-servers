@@ -9,7 +9,6 @@ import { createToolRegistry } from "#src/kernel/policy/tool-registry.mjs";
 const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
 const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
 
-/** Each equivalence class of an environment's config the policy reads. */
 const ENVIRONMENT_CLASSES = {
   "one exact database": { databases: ["app"] },
   "several databases": { databases: ["app", "reporting"] },
@@ -54,11 +53,6 @@ function bind(shape, { readMode, local, writeConfigured, writeFlag }) {
   return bindRegistration(config, "alpha", { write: writeFlag && writeConfigured });
 }
 
-/**
- * The expected decision, written from the launch and policy contract: a config failure refuses
- * everything; an environment resolves first against the launch allow-list, then the write
- * opt-in, then the database against that environment's list.
- */
 function expected({ statementClass, size, environment, database, binding, writeBound }) {
   if (environment === undefined && size > 1) return "environment-required";
   if (environment !== undefined && environment !== "alpha") return "environment-not-allowed";

@@ -1,15 +1,6 @@
 import { isPattern, unsafeNameReason } from "./patterns.mjs";
 import { ToolInputError, WRITE_NOT_OPTED_IN } from "./refusals.mjs";
 
-/**
- * @typedef {object} PolicyState
- * @property {string} [failure] Why no config is in force; every call refuses with it.
- * @property {boolean} [write] Whether the registration was started with --write.
- * @property {ReadonlyMap<string, import('../config/registration.mjs').BoundEnvironment>} environments
- *   The launch allow-list, each name bound to its environment.
- * @property {ReadonlyMap<string, string>} [closed] The allow-list names closed until the next start, each with its reason.
- */
-
 const listed = (names) => [...names].join(", ");
 const UNTIL_RESTART = "until the next server start (an /mcp reconnect)";
 
@@ -45,12 +36,6 @@ function resolveEnvironment({ environments, closed = new Map() }, requested) {
 
 const several = (databases) => databases.length > 1 || isPattern(databases[0]);
 
-/**
- * Whether a write that names no database is refused: the list allows more than one, or it did when
- * the server started (a reload that leaves one name keeps the rule until the next start).
- *
- * @param {import('../config/registration.mjs').BoundEnvironment} binding
- */
 export const writeMustNameDatabase = (binding) =>
   Boolean(binding.writeNeedsDatabase) || several(binding.databases);
 
@@ -85,17 +70,6 @@ function resolveDatabase(binding, statementClass, requested) {
   return requested;
 }
 
-/**
- * Where a call runs, decided from the launch allow-list, the bound config and the
- * call's own arguments only, before any connection opens.
- *
- * @param {PolicyState} state
- * @param {'read' | 'write'} statementClass
- * @param {{ environment?: string, database?: string, expectedRows?: number, scriptText?: string }} args Arguments the tool
- *   schema accepted; a write-class call with scriptText is a script, which also needs scripts.mode approve.
- * @returns {{ environment: string, database: string }}
- * @throws {ToolInputError} the refusal, when the call may not run.
- */
 export function decide(state, statementClass, args) {
   if (state.failure !== undefined)
     throw new ToolInputError(state.failure, { code: "config-invalid" });

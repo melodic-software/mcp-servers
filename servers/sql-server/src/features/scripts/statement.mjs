@@ -16,7 +16,6 @@ const GO_PAGE =
 const SQLCMD_COMMANDS_PAGE = "https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-commands";
 const PARITY = "parity with the static refusals of the script tier this server replaces";
 
-/** Rule ids are kebab-case so a refusal catalog can map each to one code. */
 export const SCRIPT_RULES = Object.freeze({
   "script-bom": Object.freeze({
     reason: "the script starts with a byte order mark; send UTF-8 text without one",
@@ -169,16 +168,6 @@ export const SCRIPT_RULES = Object.freeze({
 
 const BIDI_CONTROL = /\p{Bidi_Control}/u;
 
-/**
- * @typedef {{ text: string, line: number }} Batch
- * @typedef {{ ok: false, rule: string, reason: string, batch?: number, line?: number }} ScriptRefusal
- */
-
-/**
- * @param {string} rule
- * @param {{ batch?: number, line?: number, keyword?: string }} [where]
- * @returns {ScriptRefusal}
- */
 function refuseScript(rule, { batch, line, keyword } = {}) {
   const base = SCRIPT_RULES[rule].reason;
   return {
@@ -308,20 +297,11 @@ function processScriptLine(text, lineStart, lineEnd, lineNo, ctx) {
   return undefined;
 }
 
-/**
- * Splits a script on GO lines the way sqlcmd does, keeping each batch's text as written. A GO
- * line is one that starts outside any string literal, delimited identifier or block comment and
- * holds only GO, whitespace and comments.
- * @param {string} text
- * @param {{ maxBytes: number }} options
- * @returns {{ ok: true, batches: Batch[] } | ScriptRefusal}
- */
 export function splitScript(text, { maxBytes } = {}) {
   const headerRefusal = validateScriptHeader(text, maxBytes);
   if (headerRefusal !== undefined) return headerRefusal;
 
   const ctx = {
-    /** @type {Batch[]} */
     batches: [],
     state: { mode: "code", depth: 0, openedAt: 0 },
     batchStart: 0,
@@ -351,9 +331,6 @@ export function splitScript(text, { maxBytes } = {}) {
   return { ok: true, batches: ctx.batches };
 }
 
-/** @typedef {import('../../kernel/policy/tokens.mjs').Token} Token */
-
-/** @param {string[]} parts */
 function isSystemProcedure(parts) {
   const last = parts.at(-1) ?? "";
   return last.startsWith("SP_") || last.startsWith("XP_") || parts.at(-2) === "SYS";
@@ -375,21 +352,13 @@ const DBCC_ALLOWED = [
   "INPUTBUFFER",
   "SQLPERF",
 ];
-/** A DBCC option that changes server or database state the dry run's rollback does not cover: CLEAR resets statistics, REPAIR_* repairs. */
 const isStateOption = (t) =>
   t?.kind === "word" && (t.value === "CLEAR" || t.value.startsWith("REPAIR_"));
 const TRANSACTION_END = ["COMMIT", "ROLLBACK"];
 const TRAN = ["TRAN", "TRANSACTION"];
 const IMPLICIT_ON = ["IMPLICIT_TRANSACTIONS", "ANSI_DEFAULTS"];
-/** The statements that may follow a COMMIT or ROLLBACK. */
 const AFTER_END = ["RAISERROR", "THROW", "PRINT", ...TRANSACTION_END];
-/**
- * Structure read around allowed statements after a COMMIT or ROLLBACK: END bare or before TRY or
- * CATCH, BEGIN bare or before TRY or CATCH, ELSE, and IF with a condition that holds no statement.
- * Each one is a deliberate widening of AFTER_END.
- */
 const AFTER_END_WIDENINGS = Object.freeze(["END", "BEGIN", "ELSE", "IF"]);
-/** Keywords a refusal may name; any other first token is named by its kind, so no name from a script reaches a reason. */
 const NAMED_WORDS = [
   ...AFTER_END,
   ...AFTER_END_WIDENINGS,
@@ -461,7 +430,6 @@ const NAMED_WORDS = [
 ];
 const RAISERROR_OPTIONS = ["LOG", "NOWAIT", "SETERROR"];
 
-/** @param {Token} t */
 const tokenName = (t) =>
   t.kind === "word" && NAMED_WORDS.includes(t.value)
     ? t.value
@@ -528,13 +496,6 @@ function stepAfterEnd(tokens, i, starts) {
   return { bad: t };
 }
 
-/**
- * The first token, from `start` on, that neither AFTER_END nor AFTER_END_WIDENINGS lets follow a
- * COMMIT or ROLLBACK, or undefined when every statement is allowed.
- * @param {Token[]} tokens
- * @param {number} start
- * @returns {Token | undefined}
- */
 function afterEndRefusal(tokens, start) {
   const starts = [...AFTER_END, ...AFTER_END_WIDENINGS];
   let i = start;
@@ -546,18 +507,12 @@ function afterEndRefusal(tokens, start) {
   return undefined;
 }
 
-/** @param {Token[]} tokens */
 const firstStatement = (tokens) => {
   let i = 0;
   while (isPunct(tokens[i], ";")) i += 1;
   return i;
 };
 
-/**
- * Index of the object kind word in a batch that starts with CREATE, ALTER or CREATE OR ALTER, or
- * the batch length when it starts otherwise.
- * @param {Token[]} tokens
- */
 function createdKindAt(tokens) {
   const i = firstStatement(tokens);
   if (isWord(tokens[i], "CREATE") && isWord(tokens[i + 1], "OR") && isWord(tokens[i + 2], "ALTER"))
@@ -565,12 +520,6 @@ function createdKindAt(tokens) {
   return isWord(tokens[i], "CREATE", "ALTER") ? i + 1 : tokens.length;
 }
 
-/**
- * Index where a module body starts: a batch that creates or alters a procedure, function or
- * trigger holds that one statement, and everything after its first AS is the body. A batch that
- * creates no module has no body.
- * @param {Token[]} tokens
- */
 function bodyStart(tokens) {
   const i = createdKindAt(tokens);
   if (!isWord(tokens[i], ...MODULE_KINDS)) return tokens.length;
@@ -637,11 +586,6 @@ function matchDbcc(tokens) {
   return undefined;
 }
 
-/**
- * Per-batch rules in table order; each returns the matched keyword, true, or undefined.
- * Only the BEGIN TRAN and COMMIT counts carry across batches.
- * @type {[string, (tokens: Token[], count: { begins: number, commits: number }) => string | true | undefined][]}
- */
 const BATCH_RULES = [
   [
     "four-part-name",
@@ -785,13 +729,6 @@ const BATCH_RULES = [
   ["dbcc", matchDbcc],
 ];
 
-/**
- * Splits a script on GO lines, then checks every batch against the static rules, returning the
- * batches or the first refusal.
- * @param {string} text
- * @param {{ maxBytes: number }} options
- * @returns {{ ok: true, batches: Batch[] } | ScriptRefusal}
- */
 export function checkScript(text, options) {
   const split = splitScript(text, options);
   if (!split.ok) return split;
@@ -817,12 +754,6 @@ export function checkScript(text, options) {
   return split;
 }
 
-/**
- * The name parts of every procedure call in a batch or module definition: the name after EXEC or
- * EXECUTE (past a return-code variable), and a name that opens the text.
- * @param {Token[]} tokens
- * @returns {string[][]}
- */
 function callNames(tokens) {
   const calls = [];
   if (!isWord(tokens[firstStatement(tokens)], ...NAMED_WORDS))
@@ -836,15 +767,6 @@ function callNames(tokens) {
   return calls.filter((parts) => parts.length > 0 && parts.at(-1) !== "");
 }
 
-/**
- * The last part of each procedure name the batches call, upper-cased, for the runner's module
- * check. The schema part is dropped, so the check reads every procedure of that name in the
- * database, never fewer; a name with a database part never gets here (cross-database-call, and
- * moduleTransactionControl for a module definition).
- * @param {{ text: string }[]} batches Batches checkScript accepted, or module definitions with strict false.
- * @param {{ strict?: boolean }} [options]
- * @returns {string[]}
- */
 export function calledProcedures(batches, { strict = true } = {}) {
   const names = new Set();
   for (const { text } of batches) {
@@ -855,12 +777,6 @@ export function calledProcedures(batches, { strict = true } = {}) {
   return [...names].sort(compareText);
 }
 
-/**
- * The last part of each procedure name a CREATE or ALTER PROCEDURE in the batches defines,
- * upper-cased: a call to one of these needs no row in the database before the script runs.
- * @param {{ text: string }[]} batches Batches checkScript accepted.
- * @returns {string[]}
- */
 export function createdProcedures(batches) {
   const names = new Set();
   for (const { text } of batches) {
@@ -874,11 +790,6 @@ export function createdProcedures(batches) {
   return [...names].sort(compareText);
 }
 
-/**
- * How many COMMIT words the batches hold: the most the script can lower @@TRANCOUNT by COMMIT,
- * whichever BEGIN TRAN an IF, an error or a RETURN skips at run time.
- * @param {{ text: string }[]} batches Batches checkScript accepted.
- */
 export function commitCount(batches) {
   let commits = 0;
   for (const { text } of batches)
@@ -901,15 +812,6 @@ function matchModuleControlAt(tokens, i) {
   return undefined;
 }
 
-/**
- * The transaction control a module definition holds (COMMIT, ROLLBACK, BEGIN TRAN, BEGIN
- * DISTRIBUTED, SAVE TRAN, or dynamic SQL that could run any of them), or undefined. A definition
- * that is missing (NULL for an encrypted or CLR module, or one the login may not see), that the
- * lexer cannot read, or that calls a procedure named with a database part, which the module
- * check cannot read, counts as holding it.
- * @param {string} definition
- * @returns {string | undefined}
- */
 export function moduleTransactionControl(definition) {
   if (typeof definition !== "string" || definition.trim() === "")
     return "a definition this login cannot read";
@@ -924,11 +826,6 @@ export function moduleTransactionControl(definition) {
   return undefined;
 }
 
-/**
- * Closed set of atomic server-level DDL trigger events modeled for triggers whose SQL definition
- * cannot be read (encrypted or CLR). Any event outside this set, any event group, or an empty
- * event list fails closed.
- */
 export const SERVER_TRIGGER_EVENTS = Object.freeze([
   "CREATE_DATABASE",
   "ALTER_DATABASE",
@@ -1073,11 +970,6 @@ function matchDdlAt(events, tokens, i) {
   if (verbs.includes("ALTER") && isWord(t0, "ROLE")) matchAlterRoleDdl(events, tokens, j);
 }
 
-/**
- * Validates the sys.server_trigger_events rows collected for an unreadable server trigger.
- * @param {{ typeDesc?: string | null, eventGroupType?: unknown }[]} events
- * @returns {{ ok: true, events: string[] } | { ok: false, reason: string }}
- */
 export function validateServerTriggerEvents(events) {
   if (!Array.isArray(events) || events.length === 0) return { ok: false, reason: "no event rows" };
   const modeled = new Set();
@@ -1110,13 +1002,6 @@ function collectTokenTriggerEvents(events, tokens, i) {
   matchDdlAt(events, tokens, i);
 }
 
-/**
- * Returns the closed-set server trigger events that `text` could potentially fire, tokenized
- * non-strictly (ignoring comments and literals), or `{ unreadable: true }` if tokenization
- * fails so callers fail closed.
- * @param {string} text
- * @returns {{ unreadable: true } | { unreadable: false, events: Set<string> }}
- */
 export function potentialServerTriggerEvents(text) {
   if (typeof text !== "string") return { unreadable: true };
   const tokenized = tokenizeOrRefuse(text, { strict: false });

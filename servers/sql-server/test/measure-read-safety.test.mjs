@@ -195,7 +195,6 @@ describe("scripts/measure-read-safety.mjs", () => {
   });
 });
 
-/** The results block from a heading to the next heading. */
 function section(heading) {
   const block = resultsBlock();
   const start = block.indexOf(heading);
@@ -204,7 +203,6 @@ function section(heading) {
   return block.slice(start, next < 0 ? undefined : next);
 }
 
-/** The body rows of the first table in a section, each as its trimmed cells. */
 function tableRows(text) {
   const lines = text.split("\n").filter((line) => line.startsWith("|"));
   return lines.slice(2).map((line) =>
