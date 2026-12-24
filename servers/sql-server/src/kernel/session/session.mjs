@@ -81,7 +81,7 @@ export function guardBatch(lockTimeoutMs, { deadlockPriority = DEADLOCK_PRIORITY
   return lines.join("\n");
 }
 
-/** Request 1 of an impersonated read: switches to the reader user and hands the plugin the cookie. */
+/** Request 1 of an impersonated read: switches to the reader user and returns the cookie. */
 const impersonateBatch = (reader) =>
   `DECLARE @c varbinary(100);\nEXECUTE AS USER = ${nString(reader)} WITH COOKIE INTO @c;\nSELECT @c AS cookie;`;
 
@@ -284,8 +284,8 @@ function normalizedPath(location) {
   return /^[A-Za-z]:/.test(path) ? path.toLowerCase() : path;
 }
 
-/** Whether one stack frame lies in the plugin's source directory, wherever it is installed. */
-export function isPluginFrame(frame, root = SOURCE_ROOT) {
+/** Whether one stack frame lies in this server's source directory, wherever it is installed. */
+export function isServerFrame(frame, root = SOURCE_ROOT) {
   const call = (frame ?? "").trimStart();
   const position = call.search(/(?::\d+){1,2}\)?$/);
   if (!call.startsWith("at ") || position < 0) return false;
@@ -295,20 +295,20 @@ export function isPluginFrame(frame, root = SOURCE_ROOT) {
   return normalizedPath(location).startsWith(base);
 }
 
-const thrownByPlugin = (frames) => isPluginFrame(frames[0]);
+const thrownByServer = (frames) => isServerFrame(frames[0]);
 
-/** An error's class and frames, plus its message when its first frame is plugin source. */
+/** An error's class and frames, plus its message when its first frame is server source. */
 export function describeError(error) {
   if (!(error instanceof Error)) return JSON.stringify(typeof error);
   const frames = stackFrames(error);
   const message =
-    thrownByPlugin(frames) && error.name !== "DriverError" ? `: ${error.message}` : "";
+    thrownByServer(frames) && error.name !== "DriverError" ? `: ${error.message}` : "";
   return JSON.stringify(`${error.name || "Error"}${message} | ${frames.join(" | ")}`);
 }
 
 /**
- * One stderr line per event: names, numbers and plugin constants only. An error is logged as
- * its class and stack frames; its message only when plugin code threw it.
+ * One stderr line per event: names, numbers and server constants only. An error is logged as
+ * its class and stack frames; its message only when server code threw it.
  */
 export function formatEvent({ error, ...fields }) {
   const parts = Object.entries(fields)

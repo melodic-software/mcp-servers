@@ -8,7 +8,7 @@ import { AUDIT_HOME } from '../src/adapters/audit/jsonl.mjs';
 import { APP_NAME } from '../src/kernel/session/session.mjs';
 import { LOGIN_COUNT, fingerprintQuery } from './target.mjs';
 
-export const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url));
+export const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const IMAGE = 'mcr.microsoft.com/mssql/server:2022-latest';
 const READY_TIMEOUT_MS = 240_000;
 const CALL_TIMEOUT_MS = 60_000;
@@ -211,7 +211,7 @@ export function changed(before, after) {
 }
 
 export function startServer(registration, env) {
-  const child = spawn(registration.command, registration.args, { cwd: PLUGIN_ROOT, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(registration.command, registration.args, { cwd: PACKAGE_ROOT, env, stdio: ['pipe', 'pipe', 'pipe'] });
   const transcript = { stdout: '', stderr: '' };
   const pending = new Map();
   let nextId = 1;
@@ -281,11 +281,11 @@ export function startServer(registration, env) {
   return { request, start, notify: (method, params = {}) => send({ method, params }), stop, transcript };
 }
 
-export function pluginFiles(dir) {
+export function filesUnder(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     if (entry.name === 'node_modules') return [];
     const path = join(dir, entry.name);
-    return entry.isDirectory() ? pluginFiles(path) : entry.isFile() ? [path] : [];
+    return entry.isDirectory() ? filesUnder(path) : entry.isFile() ? [path] : [];
   });
 }
 

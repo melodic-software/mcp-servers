@@ -11,7 +11,7 @@ import { createFakeDriver } from '../../src/adapters/driver/fake.mjs';
 import { main } from '../../src/main.mjs';
 import { until } from './stack.mjs';
 
-const PLUGIN = fileURLToPath(new URL('../../', import.meta.url));
+const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'sql-server-idle-'));
 const projectDir = mkdtempSync(join(tmpdir(), 'sql-server-project-'));
 after(() => {
@@ -80,7 +80,7 @@ describe('an idle registration', () => {
     writeFileSync(log, '');
     const child = spawn(
       process.execPath,
-      ['--import', pathToFileURL(join(PLUGIN, 'test', 'fixtures', 'resolve-recorder.mjs')).href, join(PLUGIN, 'src', 'main.mjs'), ...ARGV],
+      ['--import', pathToFileURL(join(PACKAGE_ROOT, 'test', 'fixtures', 'resolve-recorder.mjs')).href, join(PACKAGE_ROOT, 'src', 'main.mjs'), ...ARGV],
       { cwd: projectDir, env: { ...process.env, RESOLVE_LOG: log }, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let out = '';

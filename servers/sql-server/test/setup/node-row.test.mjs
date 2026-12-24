@@ -23,7 +23,7 @@ describe('the node row names the node path, its version and the engines floor', 
     assert.ok(row.detail.includes('>=22.20'), row.detail);
   });
 
-  it('defaults to the running node and the floor in the plugin package.json', () => {
+  it('defaults to the running node and the floor in package.json', () => {
     const engines = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).engines.node;
     const row = nodeRow();
     assert.ok(row.detail.includes(process.execPath), row.detail);

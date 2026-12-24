@@ -121,7 +121,7 @@ describe('what the server writes to stderr', () => {
     assert.ok(!lines[0].includes(SQL_SENTINEL));
   });
 
-  it("S86 an error the plugin's own code threw keeps its message in the log line", async () => {
+  it("S86 an error the server's own code threw keeps its message in the log line", async () => {
     const s = stack({ environments: { alpha: { limits: { deadlockPriority: 'SOMETIMES' } } } });
     const { result } = await s.server.handle(call(1, 'query', { sql: 'SELECT 1 AS n' }));
     assert.equal(result.structuredContent.code, 'internal');

@@ -7,7 +7,7 @@ import { checkStatement } from '../src/features/read/statement.mjs';
 import { APP_NAME } from '../src/kernel/session/session.mjs';
 import { SCRIPTS_A, SCRIPTS_B, SCRIPT_LIMITS, scriptCases } from './read-path-scripts.mjs';
 import {
-  PLUGIN_ROOT,
+  PACKAGE_ROOT,
   SetupError,
   batch,
   changed,
@@ -16,12 +16,12 @@ import {
   connectionState,
   connectionsOpened,
   dockerAvailable,
+  filesUnder,
   fingerprint,
   huntFingerprint,
   loadTedious,
   newPassword,
   openPluginTransactions,
-  pluginFiles,
   pluginRequests,
   pluginSessionsByLogin,
   poll,
@@ -305,13 +305,13 @@ async function main() {
     const registration = {
       type: 'stdio',
       command: process.execPath,
-      args: [join(PLUGIN_ROOT, 'src', 'main.mjs'), '--config', configPath, '--environment', target.kind],
+      args: [join(PACKAGE_ROOT, 'src', 'main.mjs'), '--config', configPath, '--environment', target.kind],
     };
     const writeRegistration = { ...registration, args: [...registration.args, '--write'] };
     const twoEnvironments = { ...registration, args: [...registration.args, '--environment', SECOND_ENVIRONMENT_DATABASE] };
     const serving = (...environments) => ({
       ...registration,
-      args: [join(PLUGIN_ROOT, 'src', 'main.mjs'), '--config', configPath, ...environments.flatMap((name) => ['--environment', name])],
+      args: [join(PACKAGE_ROOT, 'src', 'main.mjs'), '--config', configPath, ...environments.flatMap((name) => ['--environment', name])],
     });
     const labRegistration = serving(LAB_ENVIRONMENT);
     const tlsRegistration = serving(CA_ENVIRONMENT, UNTRUSTED_ENVIRONMENT);
@@ -634,7 +634,7 @@ async function main() {
         failures.S82.push(`${UNTRUSTED_ENVIRONMENT} with neither caFile nor trustServerCertificate did not fail with code tls: ` +
           `${untrusted.data?.code ?? 'no code'}: ${untrusted.text}`);
       }
-      passes.S82 = `one plugin process started without NODE_EXTRA_CA_CERTS read through ${CA_ENVIRONMENT}, whose connection.caFile names ` +
+      passes.S82 = `one server process started without NODE_EXTRA_CA_CERTS read through ${CA_ENVIRONMENT}, whose connection.caFile names ` +
         `the suite's generated certificate, and the same process's call to ${UNTRUSTED_ENVIRONMENT}, with neither caFile nor ` +
         'trustServerCertificate, failed with code tls';
       await stopClient();
@@ -704,7 +704,7 @@ async function main() {
     if (local) await scriptCases({ admin, tedious, call, startClient, stopClient, checkNoOpenTransaction, failures, passes, scriptRegistration });
 
     const secrets = [...(local ? [saPassword, secondReaderPassword, labAdminPassword] : []), readerPassword, writerPassword];
-    const scanned = [configPath, registrationPath, ...(local ? [conf] : []), ...pluginFiles(auditDir), ...pluginFiles(PLUGIN_ROOT)];
+    const scanned = [configPath, registrationPath, ...(local ? [conf] : []), ...filesUnder(auditDir), ...filesUnder(PACKAGE_ROOT)];
     for (const file of scanned) {
       const text = readFileSync(file, 'utf8');
       if (secrets.some((secret) => text.includes(secret))) failures.S6.push(`${file} holds a password`);
@@ -714,7 +714,7 @@ async function main() {
         if (secrets.some((secret) => text.includes(secret))) failures.S6.push(`the server's ${stream} holds a password`);
       }
     }
-    passes.S6 = `no password appears in the ${scanned.length} plugin, config, registration and audit files or in either server's output` +
+    passes.S6 = `no password appears in the ${scanned.length} package, config, registration and audit files or in either server's output` +
       (local ? `, with ${SECOND_ENVIRONMENT_DATABASE}'s password resolved by a command helper that also echoed it to its stderr` : '');
 
     passes.S7 = `tools/list returned the same tools (${toolNames}) with and without --write, before and after each of ${toolCalls} ` +

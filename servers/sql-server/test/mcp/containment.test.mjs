@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DriverError } from '../../src/kernel/session/driver-error.mjs';
 import { call, stack, until } from './stack.mjs';
 
-const PLUGIN = fileURLToPath(new URL('../../', import.meta.url));
+const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const faults = { uncaughtException: 0, unhandledRejection: 0 };
 const spies = {
   uncaughtException: () => {
@@ -124,7 +124,7 @@ describe('a fault no path handles', () => {
     writeFileSync(config, JSON.stringify({ schemaVersion: 1, environments: { alpha: { server: 'localhost', databases: ['app'], auth: { type: 'sql-login', user: { env: 'U' }, password: { env: 'P' } } } } }));
     const child = spawn(
       process.execPath,
-      ['--import', pathToFileURL(join(PLUGIN, 'test', 'fixtures', 'plant-unhandled-rejection.mjs')).href, join(PLUGIN, 'src', 'main.mjs'), '--config', config, '--environment', 'alpha'],
+      ['--import', pathToFileURL(join(PACKAGE_ROOT, 'test', 'fixtures', 'plant-unhandled-rejection.mjs')).href, join(PACKAGE_ROOT, 'src', 'main.mjs'), '--config', config, '--environment', 'alpha'],
       { cwd: projectDir, env: { ...process.env, PLANT_FAULT: '1' }, stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let stderr = '';
@@ -136,6 +136,6 @@ describe('a fault no path handles', () => {
     assert.notEqual(code, 0);
     assert.equal(lines.length, 1, `one line, got: ${stderr}`);
     assert.match(lines[0], /^sql-server: event=unhandled-rejection error="Error \| at /);
-    assert.ok(!stderr.includes('planted fault'), 'the fault text came from outside plugin code, so it is not logged');
+    assert.ok(!stderr.includes('planted fault'), 'the fault text came from outside server code, so it is not logged');
   });
 });
