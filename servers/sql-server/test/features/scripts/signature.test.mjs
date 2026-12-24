@@ -11,6 +11,8 @@ const RESOURCE = 32767;
 
 const row = (databaseId, records, bytes = 0) => ({ databaseId, records, bytes });
 
+const finished = (after) => ({ after, completed: true, resultSets: [] });
+
 const oneBatch = (baseline, after, { completed = true, resultSets = [] } = {}) =>
   buildSignature({ baseline, batches: [{ after, completed, resultSets }] });
 
@@ -19,13 +21,9 @@ describe("buildSignature", () => {
     const signature = buildSignature({
       baseline: [row(USER_DB, 0, 0), row(TEMPDB, 0, 0), row(RESOURCE, 0, 0)],
       batches: [
-        {
-          after: [row(USER_DB, 101, 12920), row(TEMPDB, 0, 0), row(RESOURCE, 0, 0)],
-          completed: true,
-          resultSets: [],
-        },
-        { after: [row(USER_DB, 151, 18920), row(MASTER, 0, 0)], completed: true, resultSets: [] },
-        { after: [row(USER_DB, 161, 20120), row(MASTER, 0, 0)], completed: true, resultSets: [] },
+        finished([row(USER_DB, 101, 12920), row(TEMPDB, 0, 0), row(RESOURCE, 0, 0)]),
+        finished([row(USER_DB, 151, 18920), row(MASTER, 0, 0)]),
+        finished([row(USER_DB, 161, 20120), row(MASTER, 0, 0)]),
       ],
     });
     assert.deepEqual(signature, {
@@ -72,10 +70,7 @@ describe("buildSignature", () => {
   it("throws a TypeError for a database id repeated within one reading", () =>
     assert.throws(() => oneBatch([], [row(USER_DB, 1), row(USER_DB, 2)]), TypeError));
   it("throws a TypeError when the baseline is missing", () =>
-    assert.throws(
-      () => buildSignature({ batches: [{ after: [], completed: true, resultSets: [] }] }),
-      TypeError,
-    ));
+    assert.throws(() => buildSignature({ batches: [finished([])] }), TypeError));
   it("throws a TypeError for a reading that is not an array", () =>
     assert.throws(() => oneBatch([], {}), TypeError));
   it("throws a TypeError for a batch without a boolean completed flag", () =>
@@ -105,7 +100,7 @@ describe("compareSignatures matches", () => {
     const build = () =>
       buildSignature({
         baseline: [row(USER_DB, 0, 0)],
-        batches: readings.map((after) => ({ after, completed: true, resultSets: [] })),
+        batches: readings.map(finished),
       });
     assert.deepEqual(compareSignatures(build(), build()), { match: true, advisory: [] });
   });
@@ -174,12 +169,7 @@ describe("compareSignatures refuses", () => {
       [{ batch: 1, kind: "records", databaseId: OTHER_USER_DB, dry: 0, commit: 4 }],
     ));
   it("a different batch count", () => {
-    const batches = (n) =>
-      Array.from({ length: n }, (_, i) => ({
-        after: [row(USER_DB, i + 1)],
-        completed: true,
-        resultSets: [],
-      }));
+    const batches = (n) => Array.from({ length: n }, (_, i) => finished([row(USER_DB, i + 1)]));
     const result = compareSignatures(
       buildSignature({ baseline: [], batches: batches(3) }),
       buildSignature({ baseline: [], batches: batches(2) }),
@@ -218,37 +208,12 @@ describe("compareSignatures refuses", () => {
 
 describe("buildSignature leaves tempdb out before it checks a count", () => {
   it("reads a tempdb record count that went down without throwing, and keeps it out of the signature", () => {
-    const signature = buildSignature({
-      baseline: [
-        { databaseId: 2, records: 30, bytes: 900 },
-        { databaseId: USER_DB, records: 10, bytes: 100 },
-      ],
-      batches: [
-        {
-          after: [
-            { databaseId: 2, records: 28, bytes: 800 },
-            { databaseId: USER_DB, records: 13, bytes: 400 },
-          ],
-          completed: true,
-          resultSets: [],
-        },
-      ],
-    });
+    const signature = oneBatch(
+      [row(TEMPDB, 30, 900), row(USER_DB, 10, 100)],
+      [row(TEMPDB, 28, 800), row(USER_DB, 13, 400)],
+    );
     assert.deepEqual(signature.batches[0].records, { [USER_DB]: 3 });
   });
   it("still refuses a user database count that went down", () =>
-    assert.throws(
-      () =>
-        buildSignature({
-          baseline: [{ databaseId: USER_DB, records: 10, bytes: 1 }],
-          batches: [
-            {
-              after: [{ databaseId: USER_DB, records: 9, bytes: 1 }],
-              completed: true,
-              resultSets: [],
-            },
-          ],
-        }),
-      RangeError,
-    ));
+    assert.throws(() => oneBatch([row(USER_DB, 10, 1)], [row(USER_DB, 9, 1)]), RangeError));
 });

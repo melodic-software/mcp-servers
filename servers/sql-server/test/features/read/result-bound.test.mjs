@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
+import { createFakeDriver } from "#src/adapters/driver/fake.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { createServer, createTediousExecutor } from "#src/main.mjs";
+
+import { call } from "../../mcp/stack.mjs";
 
 const SNAPSHOT = JSON.parse(
   readFileSync(new URL("../../fixtures/read-result-before-bound.json", import.meta.url), "utf8"),
@@ -16,88 +18,25 @@ const decode = (value) => {
   return value;
 };
 
-function snapshotTedious({ columns, rows }) {
-  const state = { cancels: 0 };
-  class Request extends EventEmitter {
-    constructor(sql, callback) {
-      super();
-      this.sql = sql;
-      this.callback = callback;
-    }
+const limitedTo = (limits) => ({
+  ...SNAPSHOT.config,
+  environments: { alpha: { ...SNAPSHOT.config.environments.alpha, limits } },
+});
 
-    addParameter() {}
-  }
-  class Connection extends EventEmitter {
-    constructor(config) {
-      super();
-      this.config = config;
-    }
-
-    connect(callback) {
-      setImmediate(() => callback(null));
-    }
-
-    execSqlBatch(request) {
-      setImmediate(() => {
-        if (/@@TRANCOUNT AS trancount/.test(request.sql)) {
-          request.emit("columnMetadata", [{ colName: "trancount" }]);
-          request.emit("row", [{ value: 0 }]);
-        }
-        request.callback(null, 0);
-      });
-    }
-
-    execSql(request) {
-      this.current = request;
-      setImmediate(() => {
-        request.emit(
-          "columnMetadata",
-          columns.map((colName) => ({ colName })),
-        );
-        for (const row of rows) {
-          if (request.canceled) break;
-          request.emit(
-            "row",
-            row.map((value) => ({ value: decode(value) })),
-          );
-        }
-        this.current = null;
-        request.callback(
-          request.canceled ? Object.assign(new Error("Canceled."), { code: "ECANCEL" }) : null,
-          rows.length,
-        );
-      });
-    }
-
-    cancel() {
-      state.cancels += 1;
-      if (this.current) this.current.canceled = true;
-      return this.current !== null;
-    }
-
-    close() {
-      setImmediate(() => this.emit("end"));
-    }
-  }
-  return { module: { Connection, Request, TYPES: { NVarChar: "NVarChar" } }, state };
-}
+const cancelsOf = (fake) => fake.log.filter(({ event }) => event === "cancel").length;
 
 async function callQuery(config, input, sql) {
   const binding = bindRegistration(config, "alpha");
-  const fake = snapshotTedious(input);
+  const reply = { columns: input.columns, rows: input.rows.map((row) => row.map(decode)) };
+  const fake = createFakeDriver({ answer: (_sql, { batch }) => (batch ? undefined : reply) });
   const executor = createTediousExecutor(binding, {
-    driver: fake.module,
+    driver: await fake.load(),
     env: { TEST_USER: "u", TEST_PASSWORD: "p" },
   });
   const server = createServer({
     state: { environments: new Map([["alpha", { binding, executor }]]) },
   });
-  const response = await server.handle({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name: "query", arguments: { sql } },
-  });
+  const response = await server.handle(call(1, "query", { sql }));
   await executor.close();
   return { response, fake };
 }
@@ -115,15 +54,11 @@ describe("the result bound", () => {
     columns: ["id", "body"],
     rows: Array.from({ length: count }, (_, i) => [i, `${"x".repeat(180)}${i}`]),
   });
-  const config = (limits) => ({
-    ...SNAPSHOT.config,
-    environments: { alpha: { ...SNAPSHOT.config.environments.alpha, limits } },
-  });
 
   it("S135 a result that would cross limits.maxResultChars stops at the crossing row, cancels it and says truncatedBy chars", async () => {
     const bound = 2_000;
     const { response, fake } = await callQuery(
-      config({ rowCap: 1_000, maxResultChars: bound }),
+      limitedTo({ rowCap: 1_000, maxResultChars: bound }),
       wide(500),
       "SELECT id, body FROM shop_notes",
     );
@@ -137,7 +72,7 @@ describe("the result bound", () => {
       text.length + nextRow.length + 1 > bound,
       "one more row would have crossed the bound",
     );
-    assert.equal(fake.state.cancels, 1, "the request was cancelled at the crossing row");
+    assert.equal(cancelsOf(fake), 1, "the request was cancelled at the crossing row");
     assert.equal(result.rowCount, result.rows.length);
   });
 
@@ -150,7 +85,7 @@ describe("the result bound", () => {
       truncatedBy: "chars",
     }).length;
     const { response } = await callQuery(
-      config({ rowCap: 1_000, maxResultChars }),
+      limitedTo({ rowCap: 1_000, maxResultChars }),
       input,
       "SELECT id, body FROM shop_notes",
     );
@@ -160,20 +95,20 @@ describe("the result bound", () => {
 
   it("S135 the row cap stops a result with truncatedBy rows", async () => {
     const { response, fake } = await callQuery(
-      config({ rowCap: 3 }),
+      limitedTo({ rowCap: 3 }),
       wide(10),
       "SELECT id, body FROM shop_notes",
     );
     const result = JSON.parse(response.result.content[0].text);
     assert.deepEqual([result.rowCount, result.truncated, result.truncatedBy], [3, true, "rows"]);
-    assert.equal(fake.state.cancels, 1);
+    assert.equal(cancelsOf(fake), 1);
   });
 
   it("S135 a result whose column names alone cross limits.maxResultChars refuses with result-too-wide, with or without rows, and reads no row", async () => {
     const columns = Array.from({ length: 40 }, (_, i) => `column_${String(i).padStart(3, "0")}`);
     for (const rows of [[], [columns.map((_, i) => i)]]) {
       const { response, fake } = await callQuery(
-        config({ rowCap: 1_000, maxResultChars: 200 }),
+        limitedTo({ rowCap: 1_000, maxResultChars: 200 }),
         { columns, rows },
         "SELECT * FROM shop_notes",
       );
@@ -181,13 +116,13 @@ describe("the result bound", () => {
       assert.equal(response.result.isError, true, text);
       assert.equal(response.result.structuredContent.code, "result-too-wide");
       assert.ok(!text.includes("column_039"), "no column name reaches the result");
-      assert.equal(fake.state.cancels, 1, "the request was cancelled at the column metadata");
+      assert.equal(cancelsOf(fake), 1, "the request was cancelled at the column metadata");
     }
   });
 
   it("S135 with no maxResultChars configured the default bound of 50000 characters applies", async () => {
     const { response } = await callQuery(
-      config({ rowCap: 1_000 }),
+      limitedTo({ rowCap: 1_000 }),
       wide(400),
       "SELECT id, body FROM shop_notes",
     );
@@ -199,43 +134,14 @@ describe("the result bound", () => {
 });
 
 describe("the query hints", () => {
-  async function sentStatement(limits, sql, validate = true) {
-    const statements = [];
-    const fake = snapshotTedious({ columns: ["n"], rows: [[1]] });
-    const Connection = class extends fake.module.Connection {
-      execSql(request) {
-        statements.push(request.sql);
-        super.execSql(request);
-      }
-    };
-    const binding = bindRegistration(
-      {
-        schemaVersion: 1,
-        environments: {
-          alpha: {
-            ...SNAPSHOT.config.environments.alpha,
-            limits,
-            ...(validate ? {} : { read: { validate: false } }),
-          },
-        },
-      },
-      "alpha",
+  async function sentStatement(limits, sql) {
+    const { response, fake } = await callQuery(
+      limitedTo(limits),
+      { columns: ["n"], rows: [[1]] },
+      sql,
     );
-    const executor = createTediousExecutor(binding, {
-      driver: { ...fake.module, Connection },
-      env: { TEST_USER: "u", TEST_PASSWORD: "p" },
-    });
-    const server = createServer({
-      state: { environments: new Map([["alpha", { binding, executor }]]) },
-    });
-    const response = await server.handle({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "query", arguments: { sql } },
-    });
-    await executor.close();
-    return { statement: statements[0], response };
+    const sent = fake.log.find(({ event, batch }) => event === "request" && !batch);
+    return { statement: sent?.sql, response };
   }
 
   it("S134 both keys append OPTION on its own line after the statement", async () => {

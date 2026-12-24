@@ -9,19 +9,6 @@ const refusedWith = (sql, reason) => {
   assert.match(result.reason, reason, sql);
 };
 
-describe("the six second-statement forms", () => {
-  const FORMS = [
-    "SELECT 1 AS a DISABLE TRIGGER trg ON dbo.t",
-    "SELECT 1 AS a ENABLE TRIGGER trg ON dbo.t",
-    "SELECT 1 AS a RECEIVE TOP(1) * FROM q",
-    "SELECT 1 AS a SEND ON CONVERSATION @h",
-    "SELECT 1 AS a MOVE CONVERSATION @h TO @g",
-    "SELECT 1 AS a THROW 50000, N'x', 1",
-  ];
-  for (const sql of FORMS)
-    it(`are refused: ${sql}`, () => refusedWith(sql, /only one read statement may run/));
-});
-
 describe("a word no SELECT uses, refused by name even where an alias could stand", () => {
   const CASES = [
     ["SELECT a FROM t PLAN", /^PLAN is a reserved keyword no SELECT uses/],

@@ -26,21 +26,6 @@ function driver({ guard, write, matched = true, commit } = {}) {
   };
 }
 
-function recordingAudit() {
-  const records = [];
-  return {
-    records,
-    pending: async (record) => {
-      records.push({ type: "pending", ...record });
-      return { id: `pending-${records.length}` };
-    },
-    outcome: async (record) => {
-      records.push({ type: "outcome", ...record });
-    },
-    unresolved: async () => ({ records: [], corruptLines: 0 }),
-  };
-}
-
 const outcomeOf = (result) =>
   result.isError ? result.structuredContent?.code : JSON.parse(result.content[0].text).outcome;
 
@@ -176,11 +161,11 @@ const ROWS = [
 describe("S88 a write reports what it knows about its commit", () => {
   for (const { title, options, environment = {}, outcome, commitSent = false } of ROWS) {
     it(`S88 ${title}, in the result and the audit outcome record, ${commitSent ? "with" : "and no"} COMMIT round trip sent`, async () => {
-      const audit = recordingAudit();
+      const audit = createFakeAuditSink();
       const s = stack({ driver: options, environments: { alpha: environment }, audit });
       const { result } = await s.server.handle(call(1, "write", WRITE));
       assert.equal(outcomeOf(result), outcome);
-      assert.equal(audit.records.filter(({ type }) => type === "outcome").at(-1)?.outcome, outcome);
+      assert.equal(audit.events.filter(({ type }) => type === "outcome").at(-1)?.outcome, outcome);
       const commits = s.fake.log.filter(
         (entry) => entry.event === "request" && isCommit(entry.sql),
       );

@@ -24,15 +24,13 @@ link(outside, linkedOut);
 const linkedIn = join(outside, "link-in");
 link(project, linkedIn);
 
-const allowed = (projectDir, roots) => {
-  const fence = resolveFences(
-    { environments: { e: { allowedProjectRoots: roots } } },
-    resolveProjectRoot,
-  ).get("e");
-  return (
-    fenceRefusal("e", fence, (resolved) => projectInsideRoots(projectDir, resolved)) === undefined
+const fenceOf = (roots) =>
+  resolveFences({ environments: { e: { allowedProjectRoots: roots } } }, resolveProjectRoot).get(
+    "e",
   );
-};
+const refusalOf = (projectDir, fence) =>
+  fenceRefusal("e", fence, (resolved) => projectInsideRoots(projectDir, resolved));
+const allowed = (projectDir, roots) => refusalOf(projectDir, fenceOf(roots)) === undefined;
 
 describe("resolveProjectRoot and projectInsideRoots", () => {
   it("allows a project inside a root, at any depth, and the root itself", () => {
@@ -104,13 +102,10 @@ describe("resolveProjectRoot and projectInsideRoots", () => {
       true,
       "a missing root next to one that holds the project",
     );
-    const fence = resolveFences(
-      { environments: { e: { allowedProjectRoots: [missing] } } },
-      resolveProjectRoot,
-    ).get("e");
+    const fence = fenceOf([missing]);
     mkdirSync(join(missing, "repo"), { recursive: true });
     assert.equal(
-      fenceRefusal("e", fence, (resolved) => projectInsideRoots(join(missing, "repo"), resolved)),
+      refusalOf(join(missing, "repo"), fence),
       undefined,
       "a folder created after the roots resolved is inside by text",
     );
@@ -118,15 +113,9 @@ describe("resolveProjectRoot and projectInsideRoots", () => {
 
   it("on Windows, compares a root kept as its text without regard to case", windowsOnly, () => {
     const missing = join(base, "Cased-Later");
-    const fence = resolveFences(
-      { environments: { e: { allowedProjectRoots: [missing.toUpperCase()] } } },
-      resolveProjectRoot,
-    ).get("e");
+    const fence = fenceOf([missing.toUpperCase()]);
     mkdirSync(join(missing, "repo"), { recursive: true });
-    assert.equal(
-      fenceRefusal("e", fence, (resolved) => projectInsideRoots(join(missing, "repo"), resolved)),
-      undefined,
-    );
+    assert.equal(refusalOf(join(missing, "repo"), fence), undefined);
   });
 
   it("refuses every project when no root is usable, naming counts and never a root", () => {
@@ -135,10 +124,7 @@ describe("resolveProjectRoot and projectInsideRoots", () => {
       projectDir: project,
     }));
     assert.equal(refusal?.code, "project-not-allowed");
-    const fence = resolveFences(
-      { environments: { e: { allowedProjectRoots: ["relative-a", "relative-b"] } } },
-      resolveProjectRoot,
-    ).get("e");
+    const fence = fenceOf(["relative-a", "relative-b"]);
     assert.equal(
       fenceRefusal("e", fence, () => ({ allowed: true, projectDir: project }))?.code,
       "project-not-allowed",

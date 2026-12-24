@@ -25,6 +25,26 @@ const TEDIOUS_LOGIN_CAPTURE = JSON.parse(
   ),
 );
 
+const coded = (message, fields) => Object.assign(new Error(message), fields);
+
+function replay(errorMessages, { message, name, code }) {
+  class CapturedConnection extends EventEmitter {
+    connect(callback) {
+      setImmediate(() => {
+        for (const token of errorMessages) this.emit("errorMessage", { ...token });
+        callback(coded(message, { name, code }));
+      });
+    }
+
+    close() {
+      setImmediate(() => this.emit("end"));
+    }
+  }
+  return createTediousDriver({
+    load: async () => ({ Connection: CapturedConnection, Request: class {}, TYPES: {} }),
+  });
+}
+
 const TARGET = {
   server: "db.example.test",
   port: 1433,
@@ -163,8 +183,7 @@ describe("the tedious options", () => {
   });
 
   it("S82 a TLS failure is classified tls, never unreachable", () => {
-    const socket = (code) =>
-      Object.assign(new Error("Failed to connect"), { code: "ESOCKET", cause: { code } });
+    const socket = (code) => coded("Failed to connect", { code: "ESOCKET", cause: { code } });
     for (const code of [
       "ERR_TLS_CERT_ALTNAME_INVALID",
       "DEPTH_ZERO_SELF_SIGNED_CERT",
@@ -172,35 +191,26 @@ describe("the tedious options", () => {
     ]) {
       assert.equal(classifyConnectError(socket(code)).kind, "tls", code);
     }
-    assert.equal(
-      classifyConnectError(Object.assign(new Error("x"), { code: "EENCRYPT" })).kind,
-      "tls",
-    );
+    assert.equal(classifyConnectError(coded("x", { code: "EENCRYPT" })).kind, "tls");
     assert.equal(classifyConnectError(socket("ECONNREFUSED")).kind, "unreachable");
     const reset = classifyConnectError(
-      Object.assign(new Error("x"), {
+      coded("x", {
         code: "ESOCKET",
         cause: { errors: [{ code: "ECONNRESET" }] },
       }),
     );
     assert.deepEqual([reset.kind, reset.transient], ["unreachable", true]);
-    const login = classifyConnectError(
-      Object.assign(new Error("Login failed"), { code: "ELOGIN" }),
-      18456,
-    );
+    const login = classifyConnectError(coded("Login failed", { code: "ELOGIN" }), 18456);
     assert.deepEqual([login.kind, login.number], ["login", 18456]);
-    const missingDb = classifyConnectError(
-      Object.assign(new Error("Cannot open database"), { code: "ELOGIN" }),
-      4060,
-    );
+    const missingDb = classifyConnectError(coded("Cannot open database", { code: "ELOGIN" }), 4060);
     assert.deepEqual([missingDb.kind, missingDb.number], ["login", 4060]);
     const unavailableDb = classifyConnectError(
-      Object.assign(new Error("Database unavailable"), { code: "ELOGIN" }),
+      coded("Database unavailable", { code: "ELOGIN" }),
       40613,
     );
     assert.deepEqual([unavailableDb.kind, unavailableDb.number], ["login", 40613]);
     const fallbackNum = classifyConnectError(
-      Object.assign(new Error("Cannot open database"), { code: "ELOGIN", number: 4060 }),
+      coded("Cannot open database", { code: "ELOGIN", number: 4060 }),
       18456,
     );
     assert.deepEqual([fallbackNum.kind, fallbackNum.number], ["login", 4060]);
@@ -210,29 +220,7 @@ describe("the tedious options", () => {
     assert.equal(TEDIOUS_LOGIN_CAPTURE.producer, `tedious@${pkg.dependencies.tedious}`);
 
     for (const scenario of TEDIOUS_LOGIN_CAPTURE.scenarios) {
-      const replay = (errorMessages) => {
-        class CapturedConnection extends EventEmitter {
-          connect(callback) {
-            setImmediate(() => {
-              for (const token of errorMessages) this.emit("errorMessage", { ...token });
-              const err = Object.assign(new Error(scenario.connectError.message), {
-                name: scenario.connectError.name,
-                code: scenario.connectError.code,
-              });
-              callback(err);
-            });
-          }
-
-          close() {
-            setImmediate(() => this.emit("end"));
-          }
-        }
-        return createTediousDriver({
-          load: async () => ({ Connection: CapturedConnection, Request: class {}, TYPES: {} }),
-        });
-      };
-
-      const capturedDriver = replay(scenario.errorMessages);
+      const capturedDriver = replay(scenario.errorMessages, scenario.connectError);
       await assert.rejects(capturedDriver.open(TARGET), (error) => {
         assert.equal(error.kind, "login");
         assert.equal(error.code, scenario.connectError.code);
@@ -242,7 +230,7 @@ describe("the tedious options", () => {
       });
 
       if (scenario.errorMessages.length > 1) {
-        const reversedDriver = replay([...scenario.errorMessages].reverse());
+        const reversedDriver = replay([...scenario.errorMessages].reverse(), scenario.connectError);
         await assert.rejects(reversedDriver.open(TARGET), (error) => {
           assert.equal(error.kind, "login");
           assert.equal(error.code, scenario.connectError.code);
@@ -261,26 +249,7 @@ describe("the tedious options", () => {
     assert.equal(selectLoginErrorNumber(undefined, undefined), undefined);
 
     const blankFirstToken = TEDIOUS_LOGIN_CAPTURE.scenarios[0];
-    class MissingNumberConnection extends EventEmitter {
-      connect(callback) {
-        setImmediate(() => {
-          this.emit("errorMessage", {});
-          this.emit("errorMessage", { ...blankFirstToken.errorMessages[0] });
-          callback(
-            Object.assign(new Error(blankFirstToken.connectError.message), {
-              code: blankFirstToken.connectError.code,
-            }),
-          );
-        });
-      }
-
-      close() {
-        setImmediate(() => this.emit("end"));
-      }
-    }
-    const driver = createTediousDriver({
-      load: async () => ({ Connection: MissingNumberConnection, Request: class {}, TYPES: {} }),
-    });
+    const driver = replay([{}, blankFirstToken.errorMessages[0]], blankFirstToken.connectError);
     await assert.rejects(driver.open(TARGET), (error) => {
       assert.equal(error.kind, "login");
       assert.equal(error.code, "ELOGIN");
@@ -302,30 +271,20 @@ describe("the tedious options", () => {
       "ERR_SSL_DECRYPTION_FAILED_OR_BAD_RECORD_MAC",
     ]) {
       assert.equal(
-        classifyRequestError(
-          Object.assign(new Error("Connection lost - read ECONNRESET"), { code }),
-        ).kind,
+        classifyRequestError(coded("Connection lost - read ECONNRESET", { code })).kind,
         "closed",
         code,
       );
     }
     const server = classifyRequestError(
-      Object.assign(new Error("Invalid object name 't'."), { code: "EREQUEST", number: 208 }),
+      coded("Invalid object name 't'.", { code: "EREQUEST", number: 208 }),
     );
     assert.deepEqual([server.kind, server.number], ["server", 208]);
+    assert.equal(classifyRequestError(coded("Timeout", { code: "ETIMEOUT" })).kind, "timeout");
     assert.equal(
-      classifyRequestError(Object.assign(new Error("Timeout"), { code: "ETIMEOUT" })).kind,
-      "timeout",
-    );
-    assert.equal(
-      classifyRequestError(
-        Object.assign(new Error("read EUNLISTED"), { code: "EUNLISTED", syscall: "read" }),
-      ).kind,
+      classifyRequestError(coded("read EUNLISTED", { code: "EUNLISTED", syscall: "read" })).kind,
       "closed",
     );
-    assert.equal(
-      classifyRequestError(Object.assign(new Error("bad parameter"), { code: "EPARAM" })).kind,
-      "server",
-    );
+    assert.equal(classifyRequestError(coded("bad parameter", { code: "EPARAM" })).kind, "server");
   });
 });

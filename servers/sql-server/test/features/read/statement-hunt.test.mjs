@@ -21,6 +21,8 @@ function accepted(sql) {
   assert.deepEqual(checkStatement(sql), { ok: true }, JSON.stringify(sql));
 }
 
+const at = (hex) => String.fromCodePoint(hex);
+
 describe("every input an adversarial hunt found accepted that SQL Server runs as more than one side-effect-free SELECT", () => {
   for (const [id, sql] of hunt.refused) it(`is refused: ${id}`, () => refusedWith(sql));
 });
@@ -208,7 +210,6 @@ describe("a delimited name of a refused word", () => {
 });
 
 describe("a character outside a literal", () => {
-  const at = (hex) => String.fromCodePoint(hex);
   const CASES = {
     "U+2028 in a line comment": `SELECT 1 --x${at(0x2028)}EXEC('x')`,
     "U+2029 in a block comment": `SELECT 1 /* ${at(0x2029)} */`,
@@ -319,7 +320,6 @@ describe("every bypass a four-round adversarial hunt found", () => {
 });
 
 describe("structural rules of the read checker", () => {
-  const ch = (hex) => String.fromCodePoint(hex);
   const TABLE = [
     [
       "a brace",
@@ -357,23 +357,23 @@ describe("structural rules of the read checker", () => {
     [
       "a delimited name holding a character outside printable ASCII",
       [
-        `SELECT * FROM sys.[fn_get_au${ch(0xad)}dit_file](1)`,
-        `SELECT [a${ch(0x200b)}b] FROM t`,
-        `SELECT "a${ch(0xfeff)}" FROM t`,
-        `SELECT [a${ch(0x1)}] FROM t`,
-        `SELECT [${ch(0xff46)}n] FROM t`,
+        `SELECT * FROM sys.[fn_get_au${at(0xad)}dit_file](1)`,
+        `SELECT [a${at(0x200b)}b] FROM t`,
+        `SELECT "a${at(0xfeff)}" FROM t`,
+        `SELECT [a${at(0x1)}] FROM t`,
+        `SELECT [${at(0xff46)}n] FROM t`,
       ],
       /delimited name/,
     ],
     [
       "a control character outside a literal, a bare CR, or one in a comment",
       [
-        `SELECT 1 ${ch(0x1)} AS a`,
-        `SELECT 1 ${ch(0x7f)} AS a`,
-        `SELECT 1 ${ch(0)} AS a`,
+        `SELECT 1 ${at(0x1)} AS a`,
+        `SELECT 1 ${at(0x7f)} AS a`,
+        `SELECT 1 ${at(0)} AS a`,
         "SELECT 1\rAS a",
-        `SELECT 1 -- ${ch(0x1e)}\n`,
-        `SELECT 1 /* ${ch(0x8)} */`,
+        `SELECT 1 -- ${at(0x1e)}\n`,
+        `SELECT 1 /* ${at(0x8)} */`,
         "SELECT 1 --\r'\nAS a",
       ],
       /control character|carriage return/,
@@ -421,7 +421,7 @@ describe("structural rules of the read checker", () => {
   }
 
   const ORDINARY = [
-    "SELECT CAST(x AS int)::text FROM t".replace("::text", ""),
+    "SELECT CAST(x AS int) FROM t",
     "SELECT geography::Point(1, 2, 4326) AS g",
     "SELECT $1.50 AS m, $IDENTITY FROM t",
     "SELECT a FROM t\r\nWHERE b = 1 -- note\r\n",

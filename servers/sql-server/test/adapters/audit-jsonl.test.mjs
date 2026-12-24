@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
@@ -19,6 +18,7 @@ import {
   pendingRecord,
 } from "../../src/kernel/ports/audit-record.mjs";
 import { byCodeUnit } from "../support/by-code-unit.mjs";
+import { linesOf, symlinkFs, trackedTempDirs } from "../support/jsonl-sink.mjs";
 
 const AUDIT_URL = new URL("../../src/adapters/audit/jsonl.mjs", import.meta.url).href;
 const RECORD_URL = new URL("../../src/kernel/ports/audit-record.mjs", import.meta.url).href;
@@ -49,25 +49,13 @@ const SENTINEL_RECORD = {
   dryRunId: SENTINEL,
 };
 
-const dirs = [];
-after(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
-});
-
-function tempDir(purpose) {
-  const dir = mkdtempSync(join(tmpdir(), `sql-server-audit-${purpose}-`));
-  dirs.push(dir);
-  return dir;
-}
+const { tempDir, removeAll } = trackedTempDirs("sql-server-audit");
+after(removeAll);
 
 const sinkFor = (dir, options = {}) =>
   createJsonlAuditSink({ dir, pid: 4242, now: () => FIXED_NOW, ...options });
-const linesOf = (file) =>
-  readFileSync(file, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
 const homeOf = (dir) => join(dir, AUDIT_HOME);
+const imagesIn = (dir) => readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(byCodeUnit);
 const auditFiles = (dir) => readdirSync(homeOf(dir)).filter((name) => name.startsWith("audit-"));
 function fileIn(dir) {
   const names = auditFiles(dir);
@@ -203,12 +191,10 @@ describe("the JSONL audit sink refuses to record", () => {
   ]) {
     it(`SYMLINK refuses to append through a symbolic link or junction at ${where}`, async () => {
       const dir = tempDir("symlink");
-      const fs = {
-        ...fsp,
-        lstat: async (path) =>
-          linked(String(path)) ? { isSymbolicLink: () => true } : fsp.lstat(path),
-      };
-      await rejectsUnavailable(sinkFor(dir, { fs }).pending(record), "symbolic link");
+      await rejectsUnavailable(
+        sinkFor(dir, { fs: symlinkFs(linked) }).pending(record),
+        "symbolic link",
+      );
       assert.deepEqual(auditFiles(dir), []);
     });
   }
@@ -498,13 +484,13 @@ describe("the JSONL audit sink before-images and retention pruning", () => {
       sinkFor(dir, { fs: seamFs("fsync") }).beforeImage(IMAGE),
       "fsync failed",
     );
-    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)), []);
+    assert.deepEqual(imagesIn(dir), []);
   });
 
   it("prunes before-image files strictly older than retentionDays while keeping newer and unrelated files", async () => {
     const dir = tempDir("before-img-prune");
     let clockMs = Date.UTC(2026, 9, 20, 12, 0, 0);
-    const sink = createJsonlAuditSink({ dir, pid: 4242, now: () => clockMs, retentionDays: 30 });
+    const sink = sinkFor(dir, { now: () => clockMs, retentionDays: 30 });
     await sink.beforeImage({ ...IMAGE, pendingId: "old-1" });
     clockMs = Date.UTC(2026, 10, 15, 12, 0, 0);
     await sink.beforeImage({ ...IMAGE, pendingId: "recent-1" });
@@ -512,23 +498,17 @@ describe("the JSONL audit sink before-images and retention pruning", () => {
     clockMs = Date.UTC(2026, 11, 1, 12, 0, 0);
     const { removed } = await sink.pruneBeforeImages();
     assert.equal(removed, 1);
-    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(byCodeUnit), [
-      "before-2026-11-15-recent-1.json",
-      "keep-notes.txt",
-    ]);
+    assert.deepEqual(imagesIn(dir), ["before-2026-11-15-recent-1.json", "keep-notes.txt"]);
     clockMs = Date.UTC(2026, 11, 20, 12, 0, 0);
     await sink.beforeImage({ ...IMAGE, pendingId: "fresh-1" });
-    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(byCodeUnit), [
+    assert.deepEqual(imagesIn(dir), [
       "before-2026-11-15-recent-1.json",
       "before-2026-12-20-fresh-1.json",
       "keep-notes.txt",
     ]);
     const dailyFirst = await sink.pruneBeforeImages({ daily: true });
     assert.equal(dailyFirst.removed, 1);
-    assert.deepEqual(readdirSync(join(homeOf(dir), BEFORE_IMAGES_DIR)).sort(byCodeUnit), [
-      "before-2026-12-20-fresh-1.json",
-      "keep-notes.txt",
-    ]);
+    assert.deepEqual(imagesIn(dir), ["before-2026-12-20-fresh-1.json", "keep-notes.txt"]);
     const dailySameDay = await sink.pruneBeforeImages({ daily: true });
     assert.equal(dailySameDay.removed, 0);
   });

@@ -5,12 +5,12 @@ import { discoveryOperations } from "#src/features/discovery/tools.mjs";
 import { DriverError } from "#src/kernel/session/driver-error.mjs";
 import { CallCancelled } from "#src/kernel/session/pool-registry.mjs";
 
-import { bind, harness, requests } from "../../kernel/session/harness.mjs";
+import { bind, harness, opens, requests } from "../../kernel/session/harness.mjs";
 
 const BOX_EDITION = 3;
 const AZURE_SQL_DATABASE = 5;
 
-function server({ edition, seesEvery = 1, shows, connectError, onLoginFailure }) {
+function server({ edition, seesEvery = 1, shows, connectError, onLoginFailure, limits }) {
   const answer = (sql, { batch, connection }) => {
     if (batch) return undefined;
     if (/SERVERPROPERTY\('EngineEdition'\)/.test(sql))
@@ -24,9 +24,9 @@ function server({ edition, seesEvery = 1, shows, connectError, onLoginFailure })
     throw new Error(`unexpected statement: ${sql}`);
   };
   const h = harness({ driver: { answer, connectError }, onLoginFailure });
-  const databases = () =>
-    h.driver.log.filter((entry) => entry.event === "open").map((entry) => entry.target.database);
-  return { list: discoveryOperations(h.session(bind("alpha"))).listDatabases, databases, h };
+  const databases = () => opens(h.driver).map((entry) => entry.target.database);
+  const session = h.session(bind("alpha", limits && { limits }));
+  return { list: discoveryOperations(session).listDatabases, databases, h };
 }
 
 const refusedTo = (database, number) => (_attempt, target) =>
@@ -59,15 +59,12 @@ describe("listDatabases", () => {
   });
 
   it("marks a list the row cap stopped as incomplete", async () => {
-    const answer = (sql, { batch }) => {
-      if (batch) return undefined;
-      if (/SERVERPROPERTY/.test(sql)) return [{ engineEdition: BOX_EDITION, seesEvery: 1 }];
-      return ["a", "b", "c"].map((name) => ({ name }));
-    };
-    const h = harness({ driver: { answer } });
-    const result = await discoveryOperations(
-      h.session(bind("alpha", { limits: { rowCap: 2 } })),
-    ).listDatabases({ database: "app" });
+    const { list } = server({
+      edition: BOX_EDITION,
+      limits: { rowCap: 2 },
+      shows: { app: ["a", "b", "c"] },
+    });
+    const result = await list({ database: "app" });
     assert.deepEqual([result.names, result.complete], [["a", "b"], false]);
     assert.match(result.reason, /limits\.rowCap/);
   });
@@ -82,9 +79,7 @@ describe("listDatabases", () => {
       complete: true,
     });
     assert.deepEqual(databases(), ["app", "master"]);
-    const masterConnection = h.driver.log.find(
-      (entry) => entry.event === "open" && entry.target.database === "master",
-    ).id;
+    const masterConnection = opens(h.driver).find((entry) => entry.target.database === "master").id;
     const statements = requests(h.driver)
       .filter((entry) => entry.id === masterConnection && !entry.batch)
       .map((entry) => entry.sql);
@@ -93,18 +88,12 @@ describe("listDatabases", () => {
   });
 
   it("on Azure SQL Database, marks a master list the row cap stopped as incomplete", async () => {
-    const answer = (sql, { batch, connection }) => {
-      if (batch) return undefined;
-      if (/SERVERPROPERTY/.test(sql))
-        return [{ engineEdition: AZURE_SQL_DATABASE, seesEvery: null }];
-      return (connection.target.database === "master" ? ["a", "b", "c"] : ["app", "master"]).map(
-        (name) => ({ name }),
-      );
-    };
-    const h = harness({ driver: { answer } });
-    const result = await discoveryOperations(
-      h.session(bind("alpha", { limits: { rowCap: 2 } })),
-    ).listDatabases({ database: "app" });
+    const { list } = server({
+      edition: AZURE_SQL_DATABASE,
+      limits: { rowCap: 2 },
+      shows: { app: ["app", "master"], master: ["a", "b", "c"] },
+    });
+    const result = await list({ database: "app" });
     assert.deepEqual([result.names, result.complete], [["a", "b"], false]);
     assert.match(result.reason, /limits\.rowCap/);
   });
