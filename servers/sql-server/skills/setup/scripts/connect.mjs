@@ -62,6 +62,9 @@ function connectSecrets(env, helperDir) {
   };
 }
 
+const linkedServerRoutes = ({ validate }) =>
+  `a view or synonym over a linked server${validate ? "" : ", and through four-part names because read.validate is false"}`;
+
 const rowsOf = (result) => result?.rows ?? [];
 
 export async function connectRows({
@@ -165,7 +168,7 @@ export async function connectRows({
               row(
                 "WARN",
                 `linked servers ${name}`,
-                `${linked.join(", ")}; a read can reach them through four-part names`,
+                `${linked.join(", ")}; a read can reach them through ${linkedServerRoutes(binding.read)}`,
               );
           }
           if (role === "write" && binding.scripts?.mode === "approve") {

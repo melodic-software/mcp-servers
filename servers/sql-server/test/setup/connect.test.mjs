@@ -114,3 +114,48 @@ describe("connect mode checks the DMV permission script signatures need, by engi
     });
   }
 });
+
+describe("connect mode names the ways a read reaches a linked server", () => {
+  const linkedDetail = async (read) => {
+    const rows = await connectRows({
+      config: {
+        schemaVersion: 1,
+        environments: {
+          lab: {
+            server: "localhost",
+            databases: ["app"],
+            auth: auth("LAB"),
+            local: true,
+            expect: { serverName: "healthy-host" },
+            ...(read === undefined ? {} : { read }),
+          },
+        },
+      },
+      environments: ["lab"],
+      env: { LAB_USER: "r", LAB_PASSWORD: "lab-password-1" },
+      driver: createFakeDriver({
+        answer: (sql) => (sql.includes("sys.servers") ? [["remote-one"]] : answer(sql)),
+      }),
+    });
+    const linked = rows.filter((row) => row.item === "linked servers lab");
+    assert.equal(linked.length, 1, JSON.stringify(rows));
+    assert.equal(linked[0].status, "WARN");
+    return linked[0].detail;
+  };
+
+  for (const read of [undefined, { validate: true }]) {
+    it(`names views and synonyms only when read is ${JSON.stringify(read)}`, async () => {
+      assert.equal(
+        await linkedDetail(read),
+        "remote-one; a read can reach them through a view or synonym over a linked server",
+      );
+    });
+  }
+
+  it("adds four-part names when read.validate is false", async () => {
+    assert.equal(
+      await linkedDetail({ validate: false }),
+      "remote-one; a read can reach them through a view or synonym over a linked server, and through four-part names because read.validate is false",
+    );
+  });
+});
