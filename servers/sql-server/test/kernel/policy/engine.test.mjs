@@ -6,8 +6,7 @@ import { decide } from "#src/kernel/policy/engine.mjs";
 import { ToolInputError } from "#src/kernel/policy/refusals.mjs";
 import { createToolRegistry } from "#src/kernel/policy/tool-registry.mjs";
 
-const READER = { type: "sql-login", user: { env: "R_USER" }, password: { env: "R_PASSWORD" } };
-const WRITER = { type: "sql-login", user: { env: "W_USER" }, password: { env: "W_PASSWORD" } };
+import { READER, WRITER } from "../../support/logins.mjs";
 
 const ENVIRONMENT_CLASSES = {
   "one exact database": { databases: ["app"] },
@@ -35,22 +34,25 @@ const DATABASE_ARGUMENT = {
 const ALLOW_LIST_SIZES = [1, 2];
 const STATEMENT_CLASSES = ["read", "write"];
 
+const bindAlpha = (fields, options) =>
+  bindRegistration(
+    { environments: { alpha: { server: "localhost", auth: READER, ...fields } } },
+    "alpha",
+    options,
+  );
+const BETA = bindRegistration(
+  { environments: { beta: { server: "localhost", databases: ["other"], auth: READER } } },
+  "beta",
+);
+
 function bind(shape, { readMode, local, writeConfigured, writeFlag }) {
   const entry = {
-    server: "localhost",
-    auth: READER,
     readMode,
     ...(local ? { local, expect: { serverName: "alpha-host" } } : {}),
     ...(writeConfigured ? { write: { auth: WRITER } } : {}),
     ...shape,
   };
-  const config = {
-    environments: {
-      alpha: entry,
-      beta: { server: "localhost", databases: ["other"], auth: READER },
-    },
-  };
-  return bindRegistration(config, "alpha", { write: writeFlag && writeConfigured });
+  return bindAlpha(entry, { write: writeFlag && writeConfigured });
 }
 
 function expected({ statementClass, size, environment, database, binding, writeBound }) {
@@ -92,19 +94,10 @@ describe("the policy decision over every class of its inputs", () => {
               const binding = bind(shape, { readMode, local, writeConfigured, writeFlag });
               const writeBound = writeFlag && writeConfigured;
               for (const size of ALLOW_LIST_SIZES) {
-                const environments = new Map([["alpha", binding]]);
-                if (size === 2)
-                  environments.set(
-                    "beta",
-                    bindRegistration(
-                      {
-                        environments: {
-                          beta: { server: "localhost", databases: ["other"], auth: READER },
-                        },
-                      },
-                      "beta",
-                    ),
-                  );
+                const environments = new Map([
+                  ["alpha", binding],
+                  ...(size === 2 ? [["beta", BETA]] : []),
+                ]);
                 for (const statementClass of STATEMENT_CLASSES) {
                   for (const environment of Object.values(ENVIRONMENT_ARGUMENT)) {
                     for (const database of Object.values(DATABASE_ARGUMENT)) {
@@ -148,32 +141,23 @@ describe("the policy decision over every class of its inputs", () => {
 
 describe("the write block of an environment bound with --write", () => {
   const bindWrite = (write) =>
-    bindRegistration(
+    bindAlpha(
       {
-        environments: {
-          alpha: {
-            server: "localhost",
-            databases: ["app"],
-            auth: READER,
-            expect: { serverName: "alpha-host" },
-            write: { auth: WRITER, ...write },
-          },
-        },
+        databases: ["app"],
+        expect: { serverName: "alpha-host" },
+        write: { auth: WRITER, ...write },
       },
-      "alpha",
       { write: true },
     );
-  const decideWrite = (write, args) =>
-    outcome({ write: true, environments: new Map([["alpha", bindWrite(write)]]) }, "write", args);
+  const writeState = (write) => ({
+    write: true,
+    environments: new Map([["alpha", bindWrite(write)]]),
+  });
+  const decideWrite = (write, args) => outcome(writeState(write), "write", args);
 
   it("with mode off refuses every write as not opted in, naming the environment", () => {
     assert.throws(
-      () =>
-        decide(
-          { write: true, environments: new Map([["alpha", bindWrite({ mode: "off" })]]) },
-          "write",
-          {},
-        ),
+      () => decide(writeState({ mode: "off" }), "write", {}),
       (error) =>
         error.code === "write-not-opted-in" &&
         error.environment === "alpha" &&
@@ -205,10 +189,7 @@ describe("the write block of an environment bound with --write", () => {
   });
 
   it("does not limit a read by maxRows", () => {
-    const state = {
-      write: true,
-      environments: new Map([["alpha", bindWrite({ mode: "approve", maxRows: 0 })]]),
-    };
+    const state = writeState({ mode: "approve", maxRows: 0 });
     assert.deepEqual(outcome(state, "read", {}), { environment: "alpha", database: "app" });
   });
 });
@@ -258,19 +239,7 @@ describe("an environment a config change closed", () => {
 });
 
 describe("a requested database name that ends in a space", () => {
-  const state = {
-    environments: new Map([
-      [
-        "alpha",
-        bindRegistration(
-          {
-            environments: { alpha: { server: "localhost", databases: ["tenant?"], auth: READER } },
-          },
-          "alpha",
-        ),
-      ],
-    ]),
-  };
+  const state = { environments: new Map([["alpha", bindAlpha({ databases: ["tenant?"] })]]) };
 
   it("is refused before it reaches a ? pattern, since SQL Server drops the space and opens the excluded database", () => {
     assert.equal(outcome(state, "read", { database: "tenant " }), "database-not-allowed");
@@ -286,10 +255,7 @@ describe("a requested database name that ends in a space", () => {
 
 describe("a fault inside the policy check", () => {
   it("refuses the call with policy-error and never reaches the handler", async () => {
-    const binding = bindRegistration(
-      { environments: { alpha: { server: "localhost", databases: ["app"], auth: READER } } },
-      "alpha",
-    );
+    const binding = bindAlpha({ databases: ["app"] });
     const broken = {
       ...binding,
       allows: () => {

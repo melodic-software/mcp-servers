@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { compileSchema } from "#src/kernel/config/schema-validate.mjs";
@@ -8,6 +7,8 @@ import {
   compileAllowList,
   unsafeNameReason,
 } from "#src/kernel/policy/patterns.mjs";
+
+import { schema } from "../../support/config-schema.mjs";
 
 const MATCHES = [
   ["shop_*", "shop_east", true],
@@ -85,9 +86,6 @@ const INVISIBLE_OR_LOOKALIKE = {
 };
 
 describe("a name holding an invisible format or control character, or a lookalike of a refused one", () => {
-  const schema = JSON.parse(
-    readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),
-  );
   const validate = compileSchema(schema);
   const configWith = (database) => ({
     schemaVersion: 1,

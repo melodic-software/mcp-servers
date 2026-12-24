@@ -1,13 +1,4 @@
-export const READER = {
-  type: "sql-login",
-  user: { env: "R_USER" },
-  password: { env: "R_PASSWORD" },
-};
-export const WRITER = {
-  type: "sql-login",
-  user: { env: "W_USER" },
-  password: { env: "W_PASSWORD" },
-};
+import { READER, WRITER } from "../../support/logins.mjs";
 
 export function mulberry32(seed) {
   let state = seed >>> 0;
@@ -87,9 +78,7 @@ const EDITS = [
     if (connection !== undefined) connection.connectTimeoutMs = pick(next, [2_000, 5_000]);
   },
   (c, next) => {
-    const alpha = c.environments.alpha;
-    if (alpha === undefined) return;
-    alpha.databases = pick(next, [
+    c.environments.alpha.databases = pick(next, [
       ["app", "reporting", "sales"],
       ["app", "reporting"],
       ["app", "sales"],
@@ -99,7 +88,6 @@ const EDITS = [
   },
   (c, next) => {
     const alpha = c.environments.alpha;
-    if (alpha === undefined) return;
     const choice = pick(next, ["off", "approve", "none", "unset"]);
     if (choice === "none") delete alpha.write;
     else {
@@ -108,10 +96,9 @@ const EDITS = [
       else alpha.write.mode = choice;
     }
   },
-  (c, next) => setOrDelete(next, c.environments.alpha?.write, "maxRows", [10, 50, 200]),
+  (c, next) => setOrDelete(next, c.environments.alpha.write, "maxRows", [10, 50, 200]),
   (c, next) => {
     const alpha = c.environments.alpha;
-    if (alpha === undefined) return;
     if (next() < 0.5) delete alpha.expect;
     else alpha.expect = { serverName: "ALPHA" };
   },
@@ -135,16 +122,14 @@ const EDITS = [
     else c.environments.beta ??= structuredClone(PROPERTY_BASE().environments.beta);
   },
   (c, next) =>
-    setOrDelete(next, ensureObject(c.environments.alpha ?? {}, "retry"), "maxRetries", [0, 1, 3]),
+    setOrDelete(next, ensureObject(c.environments.alpha, "retry"), "maxRetries", [0, 1, 3]),
   (c, next) => {
-    const alpha = c.environments.alpha;
-    if (alpha !== undefined)
-      alpha.databases = pick(next, [
-        ["reporting", "sales"],
-        ["sales", "app", "reporting"],
-        ["app"],
-        ["reporting"],
-      ]);
+    c.environments.alpha.databases = pick(next, [
+      ["reporting", "sales"],
+      ["sales", "app", "reporting"],
+      ["app"],
+      ["reporting"],
+    ]);
   },
   (c, next) =>
     setOrDelete(next, c.environments.alpha, "defaultDatabase", ["app", "reporting", "sales"]),
@@ -165,7 +150,7 @@ const EDITS = [
     setOrDelete(next, connectionOf(c, pick(next, ["defaults", "alpha"])), key, values);
   },
   (c, next) => {
-    const write = c.environments.alpha?.write;
+    const write = c.environments.alpha.write;
     if (write !== undefined) write.auth.user = { env: pick(next, ["W_USER", "W_USER_2"]) };
   },
 ];

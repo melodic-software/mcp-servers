@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import * as defaults from "#src/kernel/config/defaults.mjs";
@@ -7,21 +6,7 @@ import { DEFAULT_LIMITS, IDLE_TIMEOUT_MS, POOL_MAX } from "#src/kernel/config/de
 import { guardBatch } from "#src/kernel/session/session.mjs";
 
 import { byCodeUnit } from "../../support/by-code-unit.mjs";
-
-const doc = readFileSync(
-  new URL(import.meta.resolve("#reference/read-safety-measurement.md")),
-  "utf8",
-);
-const section = doc.slice(
-  doc.indexOf("## Chosen defaults"),
-  doc.indexOf("\n## ", doc.indexOf("## Chosen defaults") + 1),
-);
-const chosen = Object.fromEntries(
-  [...section.matchAll(/^\| `(\w+)` \| ([^|]+?) \|/gm)].map(([, name, value]) => [
-    name,
-    value.trim(),
-  ]),
-);
+import { chosen } from "../../support/chosen-defaults.mjs";
 
 describe("defaults match the chosen row of reference/read-safety-measurement.md", () => {
   it("has a chosen row for every default", () => {

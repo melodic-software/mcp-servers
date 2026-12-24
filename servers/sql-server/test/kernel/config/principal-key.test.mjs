@@ -86,21 +86,16 @@ describe("S108 the principal key, per secret kind", () => {
     });
   }
 
+  const both = config({
+    alpha: [login(command("/opt/helper", "reader")), login(command("/opt/helper", "writer"))],
+    beta: [login(command("/opt/helper", "reader")), login(command("/opt/helper", "reader"))],
+  });
+
   it("S108 a two-environment config refuses only the environment whose keys are equal", () => {
-    const errors = validateSemantics(
-      config({
-        alpha: [login(command("/opt/helper", "reader")), login(command("/opt/helper", "writer"))],
-        beta: [login(command("/opt/helper", "reader")), login(command("/opt/helper", "reader"))],
-      }),
-    );
-    assert.deepEqual(errors, [SAME("beta")]);
+    assert.deepEqual(validateSemantics(both), [SAME("beta")]);
   });
 
   it("S108 binding with --write accepts distinct command refs and refuses identical ones", () => {
-    const both = config({
-      alpha: [login(command("/opt/helper", "reader")), login(command("/opt/helper", "writer"))],
-      beta: [login(command("/opt/helper", "reader")), login(command("/opt/helper", "reader"))],
-    });
     assert.equal(
       bindRegistration(both, "alpha", { write: true }).write.auth.user.command[1],
       "writer",
