@@ -1,11 +1,6 @@
 import { writeMustNameDatabase } from "../policy/engine.mjs";
-import { compileAllowList, isPattern } from "../policy/patterns.mjs";
-import {
-  DEFAULT_READ_MODE,
-  maySharePrincipal,
-  mergeDefaults,
-  separateLoginNote,
-} from "./merge.mjs";
+import { compileAllowList, resolvedDefault } from "../policy/patterns.mjs";
+import { mergeDefaults, separateLoginNote, sharesReadPrincipal } from "./merge.mjs";
 import { ConfigError } from "./model.mjs";
 
 export const processLimits = (config) => Object.freeze({ ...config.limits });
@@ -17,7 +12,7 @@ function assertWriteBinding(environment, entry, readMode, write) {
       `--write needs a write principal: environments.${environment}.write.auth is not in the config`,
     );
   }
-  if (readMode === DEFAULT_READ_MODE && maySharePrincipal(entry.auth, entry.write.auth)) {
+  if (sharesReadPrincipal(readMode, entry)) {
     throw new ConfigError(
       `environments.${environment}.write.auth names the read principal; the write principal must be a separate login${separateLoginNote(entry.auth, entry.write.auth)}`,
     );
@@ -52,8 +47,7 @@ export function bindRegistration(config, environment, { write = false } = {}) {
     audit,
   } = mergeDefaults(config.defaults, entry);
   assertWriteBinding(environment, entry, readMode, write);
-  const defaultDatabase =
-    entry.defaultDatabase ?? (isPattern(entry.databases[0]) ? undefined : entry.databases[0]);
+  const defaultDatabase = resolvedDefault(entry);
   const roots = entry.allowedProjectRoots ?? config.allowedProjectRoots;
   return Object.freeze({
     ...(roots === undefined ? {} : { allowedProjectRoots: Object.freeze([...roots]) }),
@@ -119,12 +113,8 @@ export function bindAllowList(config, environments, { write = false } = {}) {
   );
 }
 
-function sharesReadPrincipal(config, entry) {
-  return (
-    mergeDefaults(config.defaults, entry).readMode === DEFAULT_READ_MODE &&
-    maySharePrincipal(entry.auth, entry.write.auth)
-  );
-}
+const reloadSharesReadPrincipal = (config, entry) =>
+  sharesReadPrincipal(mergeDefaults(config.defaults, entry).readMode, entry);
 
 export function reloadProblems(config, environments, { write = false } = {}) {
   if (!write) return [];
@@ -133,7 +123,7 @@ export function reloadProblems(config, environments, { write = false } = {}) {
       (name) =>
         Object.hasOwn(config.environments, name) && config.environments[name].write !== undefined,
     )
-    .filter((name) => sharesReadPrincipal(config, config.environments[name]))
+    .filter((name) => reloadSharesReadPrincipal(config, config.environments[name]))
     .map(
       (name) =>
         `/environments/${name}/write/auth: names the read principal; under read-only-principal the write principal must be a separate login`,
@@ -170,7 +160,7 @@ export function bindReload(
       .map((name) => {
         const entry = config.environments[name];
         const bound = bindRegistration(config, name, {
-          write: write && entry.write !== undefined && !sharesReadPrincipal(config, entry),
+          write: write && entry.write !== undefined && !reloadSharesReadPrincipal(config, entry),
         });
         return [name, keepDatabaseTargets(bound, previous.get(name))];
       }),

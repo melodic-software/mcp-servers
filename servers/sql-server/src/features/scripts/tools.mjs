@@ -27,15 +27,14 @@ const storeFor = (clock = PROCESS_CLOCK) => {
   return STORES.get(clock);
 };
 
+const UNKNOWN_TOKEN = [
+  "script-token-unknown",
+  "the token is not one this server issued, or the server restarted since; run script_dry_run again",
+];
+
 const TOKEN_REFUSALS = Object.freeze({
-  unknown: [
-    "script-token-unknown",
-    "the token is not one this server issued, or the server restarted since; run script_dry_run again",
-  ],
-  incomplete: [
-    "script-token-unknown",
-    "the token is not one this server issued, or the server restarted since; run script_dry_run again",
-  ],
+  unknown: UNKNOWN_TOKEN,
+  incomplete: UNKNOWN_TOKEN,
   reused: ["script-token-reused", "the token was already presented once; run script_dry_run again"],
   expired: ["script-token-expired", "the token is past its lifetime; run script_dry_run again"],
   mismatch: [

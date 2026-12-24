@@ -103,6 +103,9 @@ export const maySharePrincipal = (a, b) =>
     ? sameOrUnset(a.clientId, b.clientId) && sameOrUnset(a.tenantId, b.tenantId)
     : samePrincipal(a, b);
 
+export const sharesReadPrincipal = (readMode, entry) =>
+  readMode === DEFAULT_READ_MODE && maySharePrincipal(entry.auth, entry.write.auth);
+
 export const separateLoginNote = (a, b) =>
   a?.type === "entra-default" && b?.type === "entra-default"
     ? " (the rule compares references, and distinct clientIds count as distinct logins only where a managed or workload identity serves them)"

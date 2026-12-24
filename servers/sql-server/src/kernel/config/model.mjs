@@ -1,3 +1,4 @@
+import { isPlainObject } from "../policy/values.mjs";
 import { compileSchema } from "./schema-validate.mjs";
 import { validateSemantics } from "./semantics.mjs";
 
@@ -104,10 +105,7 @@ function refuseLiteralString(node, path) {
 function refuseLiteralObject(node, path) {
   for (const [key, value] of Object.entries(node)) {
     const at = `${path}/${key}`;
-    if (
-      PASSWORD_KEY.test(key) &&
-      (typeof value !== "object" || value === null || Array.isArray(value))
-    ) {
+    if (PASSWORD_KEY.test(key) && !isPlainObject(value)) {
       throw new ConfigError(`${at}: holds a literal password; use { "env": "<VARIABLE>" }`);
     }
     if (CONNECTION_STRING_KEY.test(key)) {
@@ -135,7 +133,7 @@ function refuseLiterals(node, path) {
 export function createConfigParser(schema) {
   const validateV1 = compileSchema(schema);
   return (config) => {
-    if (typeof config !== "object" || config === null || Array.isArray(config)) {
+    if (!isPlainObject(config)) {
       throw new ConfigError("the config must be a JSON object");
     }
     if (!Object.hasOwn(config, "schemaVersion")) throw new ConfigError("missing schemaVersion");

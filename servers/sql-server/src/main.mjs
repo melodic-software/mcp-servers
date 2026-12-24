@@ -44,6 +44,7 @@ import {
 import { approvalOptOutProblems, processLimits } from "./kernel/config/registration.mjs";
 import { createRedactor } from "./kernel/policy/redactor.mjs";
 import { createToolRegistry } from "./kernel/policy/tool-registry.mjs";
+import { compareCodeUnits } from "./kernel/policy/values.mjs";
 import { PORTS } from "./kernel/ports/ports.mjs";
 import { createConfigGenerations } from "./kernel/session/config-generation.mjs";
 import { createPoolRegistry } from "./kernel/session/pool-registry.mjs";
@@ -164,7 +165,7 @@ export function createSecretProviders({
     const settings = {
       timeoutMs: ref.timeoutMs ?? SECRET_COMMAND_TIMEOUT_MS,
       maxStdoutBytes: ref.maxStdoutBytes ?? SECRET_COMMAND_MAX_STDOUT_BYTES,
-      allowedEnv: [...(ref.allowedEnv ?? [])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)),
+      allowedEnv: [...(ref.allowedEnv ?? [])].sort(compareCodeUnits),
     };
     const id = JSON.stringify([settings, ref.maxAgeMs ?? null]);
     if (!commands.has(id)) {
@@ -374,8 +375,7 @@ export async function main({
 
   const resolvedProjectDir = projectDir ?? projectDirOf(launch.projectDir);
   const protect = buildProtectHooks({ ownerOnly, env });
-  const redactor = REDACTOR;
-  const writeLine = (line) => stderr.write(`${redactor.redact(line)}\n`);
+  const writeLine = (line) => stderr.write(`${REDACTOR.redact(line)}\n`);
   const secrets = createSecretProviders({
     env,
     clock,
@@ -393,14 +393,14 @@ export async function main({
   const identities = createIdentityProviders({
     secrets,
     createCredential,
-    register: redactor.register,
+    register: REDACTOR.register,
     warn: writeLine,
   });
   const makeExecutor = createExecutor ?? createTediousExecutor;
   const sinks = createSinkRegistry({
     projectDir: resolvedProjectDir,
     clock,
-    redact: redactor.redact,
+    redact: REDACTOR.redact,
     protect,
     writeLine,
   });
@@ -503,8 +503,8 @@ export async function main({
     await serveStdio(server, {
       input,
       output,
-      redact: redactor.redact,
-      redactValues: redactor.redactValues,
+      redact: REDACTOR.redact,
+      redactValues: REDACTOR.redactValues,
     });
   } finally {
     generations.close();

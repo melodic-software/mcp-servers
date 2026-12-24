@@ -9,7 +9,7 @@ import {
   writeSettings,
 } from "../config/defaults.mjs";
 import { mergeDefaults, tierDefaultReaches } from "../config/merge.mjs";
-import { compileAllowList, isPattern } from "./patterns.mjs";
+import { compileAllowList, resolvedDefault } from "./patterns.mjs";
 
 const NARROWING = "narrowing";
 const WIDENING = "widening";
@@ -91,9 +91,6 @@ const writeLimit = (key) => (_before, _after, context) => {
   );
   return rises ? [WIDENING, "write-limit-raised"] : [NARROWING, "write-limit-lowered"];
 };
-
-const resolvedDefault = (entry) =>
-  entry.defaultDatabase ?? (isPattern(entry.databases[0]) ? undefined : entry.databases[0]);
 
 const REMOVED = [NARROWING, "database-removed"];
 
