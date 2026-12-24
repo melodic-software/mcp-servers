@@ -29,11 +29,17 @@ const SERVER_INSTRUCTIONS =
   "an error explaining how to configure it.";
 
 export interface CreateMiroServerOptions {
+  /** Override the Miro API token instead of reading `process.env.MIRO_API_TOKEN`. */
   readonly token?: string | undefined;
+  /** Inject prebuilt Miro clients (primarily for testing). */
   readonly clients?: MiroClients | undefined;
+  /** Override the directory containing bundled SEP-2640 skills. */
   readonly skillsDir?: string | undefined;
+  /** Inject a preloaded SEP-2640 skill catalog instead of reading `skillsDir`. */
   readonly skillCatalog?: SkillCatalog | undefined;
+  /** Whether to advertise the SEP-2640 `io.modelcontextprotocol/skills` Beta capability. */
   readonly enableSkillsExtension?: boolean | undefined;
+  /** Diagnostic log sink for skill catalog warnings (defaults to stderr). */
   readonly log?: ((line: string) => void) | undefined;
 }
 
@@ -80,6 +86,9 @@ export interface CreateMiroDescriptorOptions {
   readonly oauth?: boolean;
 }
 
+/**
+ * Creates a `@melodic-software/harness-registrar` descriptor for this Miro MCP server.
+ */
 export function createMiroDescriptor(options: CreateMiroDescriptorOptions = {}): ServerDescriptor {
   if (options.url !== undefined) {
     return builtinDescriptors.miro({

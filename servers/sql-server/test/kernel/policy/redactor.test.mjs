@@ -487,6 +487,12 @@ describe("the output redactor: password pairs", () => {
     });
   }
 
+  for (const text of ["mssql://sa:a/b@host", "mssql://sa:p ss@host/db"]) {
+    it(`REDACT-PAIR misses a URL password with an unescaped / or blank: ${text}`, () => {
+      assert.equal(createRedactor().redact(text), text);
+    });
+  }
+
   it("REDACT-PAIR removes a URL password after a user name of any length", () => {
     const url = `mssql://${"u".repeat(5_000)}:`;
     assert.equal(

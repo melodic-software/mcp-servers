@@ -58,12 +58,11 @@ export function createSecretCache({
   }
 
   async function windowsProtectionRefusal(target) {
-    const verifier = acl;
     if (!directoryVerified) {
-      if (!(await verifier.verify(dir))) return "acl-refused";
+      if (!(await acl.verify(dir))) return "acl-refused";
       directoryVerified = true;
     }
-    return (await verifier.verify(target)) ? undefined : "acl-refused";
+    return (await acl.verify(target)) ? undefined : "acl-refused";
   }
 
   async function posixProtectionRefusal(target) {

@@ -140,7 +140,7 @@ function functionRefusal(tokens, k) {
   return undefined;
 }
 
-const OPERAND_KEYWORDS = new Set([
+const ACCEPTED_OPERAND_KEYWORDS = new Set([
   "ALL",
   "AND",
   "ANY",
@@ -371,7 +371,7 @@ function opensColumnList(tokens, k) {
     const isName =
       name?.kind === "ident" ||
       (name?.kind === "word" &&
-        !OPERAND_KEYWORDS.has(name.value) &&
+        !ACCEPTED_OPERAND_KEYWORDS.has(name.value) &&
         !READ_RESERVED_KEYWORDS.has(name.value));
     if (!isName) return false;
     const next = tokens[j + 1];
@@ -465,7 +465,7 @@ function consumeSpecialWord(state, tokens, k) {
 }
 
 function checkClauseWordContinuation(state, word, afterAs) {
-  if (OPERAND_KEYWORDS.has(word)) {
+  if (ACCEPTED_OPERAND_KEYWORDS.has(word)) {
     if (state.afterTerm && NOT_AFTER_TERM.has(word)) return secondStatement(word);
     if (word === "TOP") state.top = "count";
     clearTerm(state);
