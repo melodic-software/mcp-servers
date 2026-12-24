@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { SCRIPT_TOKEN_LIFETIME_MS, scriptSettings } from "../../kernel/config/defaults.mjs";
+import {
+  acceptClient,
+  closeRecord,
+  openRecord,
+  requireAudit,
+} from "../../kernel/policy/audited-call.mjs";
 import { ToolInputError } from "../../kernel/policy/refusals.mjs";
 import {
   databaseProperty,
@@ -75,61 +81,10 @@ function checked(binding, scriptText, settings) {
   return { batches: verdict.batches };
 }
 
-function acceptClient({ environment, acceptedClients }, client) {
-  if (acceptedClients === undefined || (client !== undefined && acceptedClients.includes(client)))
-    return;
-  throw new ToolInputError(
-    `environment ${environment} takes scripts only from the clients its acceptedClients lists`,
-    { code: "client-not-accepted", environment },
-  );
-}
-
-function requireAudit(binding, audit) {
-  if (audit !== undefined || binding.local) return;
-  throw new ToolInputError(
-    `environment ${binding.environment} does not declare local true, so its scripts need an audit directory (audit.dir), and the config names none`,
-    {
-      code: "audit-unavailable",
-      environment: binding.environment,
-    },
-  );
-}
-
-const errorField = (error, key) =>
-  typeof error === "object" && error !== null ? error[key] : undefined;
-
-async function openRecord(binding, audit, fields) {
-  if (audit === undefined) return undefined;
-  try {
-    return (await audit.pending(fields)).id;
-  } catch (error) {
-    const pendingId = errorField(error, "pendingId");
-    if (pendingId !== undefined)
-      await audit.outcome({ pendingId, outcome: "failed-before-send" }).catch(() => {});
-    throw new ToolInputError(
-      `the audit sink could not record the script, so nothing was sent: ${errorField(error, "message") ?? "unknown failure"}`,
-      {
-        code: "audit-unavailable",
-        environment: binding.environment,
-      },
-    );
-  }
-}
-
-async function closeRecord(audit, pendingId, fields) {
-  if (pendingId === undefined) return true;
-  try {
-    await audit.outcome({ pendingId, ...fields });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function runCall({ binding, database, args, client, audit }, tool, body) {
   const settings = scriptSettings(binding);
-  acceptClient(binding, client);
-  requireAudit(binding, audit);
+  acceptClient(binding, client, "script");
+  requireAudit(binding, audit, "script");
   const redeemed = await body.redeem?.();
   const prepared = checked(binding, args.scriptText, settings);
   const echo = {
@@ -138,25 +93,27 @@ async function runCall({ binding, database, args, client, audit }, tool, body) {
     limits: { ...settings.limits },
     maxBytes: settings.maxBytes,
   };
-  const pendingId = await openRecord(binding, audit, {
-    callId: randomUUID(),
-    environment: binding.environment,
-    database,
-    tool,
-    statementKind: "SCRIPT",
-    statementText: args.scriptText,
-    keepText: Boolean(binding.audit?.scripts?.keepText),
-    ...(binding.expect === undefined ? {} : { serverIdentity: { ...binding.expect } }),
-    ...(redeemed?.dryRunId === undefined ? {} : { dryRunId: redeemed.dryRunId }),
-  });
+  const pendingId = await openRecord(
+    audit,
+    {
+      callId: randomUUID(),
+      environment: binding.environment,
+      database,
+      tool,
+      statementKind: "SCRIPT",
+      statementText: args.scriptText,
+      keepText: Boolean(binding.audit?.scripts?.keepText),
+      ...(binding.expect === undefined ? {} : { serverIdentity: { ...binding.expect } }),
+      ...(redeemed?.dryRunId === undefined ? {} : { dryRunId: redeemed.dryRunId }),
+    },
+    "script",
+  );
   let result;
   try {
     result = await body.run({ ...prepared, settings, redeemed, pendingId });
   } catch (error) {
     const recorded = await closeRecord(audit, pendingId, {
-      outcome: errorField(error, "cancelled")
-        ? "failed-before-send"
-        : (errorField(error, "code") ?? "unknown"),
+      outcome: error?.cancelled ? "failed-before-send" : (error?.code ?? "unknown"),
     });
     if (!recorded && typeof error === "object" && error !== null && !Object.isFrozen(error))
       error.auditFailed = true;

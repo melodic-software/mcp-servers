@@ -10,7 +10,7 @@ import {
 } from "../config/defaults.mjs";
 import { mergeDefaults, tierDefaultReaches } from "../config/merge.mjs";
 import { compileAllowList, resolvedDefault } from "./patterns.mjs";
-import { compareCodeUnits } from "./values.mjs";
+import { compareCodeUnits, isPlainObject } from "./values.mjs";
 
 const NARROWING = "narrowing";
 const WIDENING = "widening";
@@ -25,7 +25,6 @@ const LIMIT_KEYS = [
   "maxStatementChars",
 ];
 
-const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const ceiling = (value) => value ?? Number.POSITIVE_INFINITY;
 const escapeSegment = (key) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -377,7 +376,7 @@ function deepEqual(a, b) {
   if (a === b) return true;
   if (Array.isArray(a))
     return Array.isArray(b) && a.length === b.length && a.every((item, i) => deepEqual(item, b[i]));
-  if (!isObject(a) || !isObject(b)) return false;
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
   const keys = Object.keys(a);
   return (
     keys.length === Object.keys(b).length &&
@@ -385,7 +384,7 @@ function deepEqual(a, b) {
   );
 }
 
-const objectOrAbsent = (value) => value === undefined || isObject(value);
+const objectOrAbsent = (value) => value === undefined || isPlainObject(value);
 
 function compareMembers(before, after, at, context, changes) {
   const keys = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
@@ -408,7 +407,7 @@ function compare(before, after, at, context, changes) {
   if (
     row === LEAVES
       ? objectOrAbsent(before) && objectOrAbsent(after)
-      : row !== undefined && isObject(before) && isObject(after)
+      : row !== undefined && isPlainObject(before) && isPlainObject(after)
   ) {
     compareMembers(before, after, at, context, changes);
     return;
@@ -459,7 +458,7 @@ const segmentsOf = (pointer) =>
     .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"));
 const valueAt = (config, segments) =>
   segments.reduce(
-    (node, key) => (isObject(node) && Object.hasOwn(node, key) ? node[key] : undefined),
+    (node, key) => (isPlainObject(node) && Object.hasOwn(node, key) ? node[key] : undefined),
     config,
   );
 
@@ -489,7 +488,7 @@ function withChange(config, next, { pointer, rule }) {
   const parents = [copy];
   for (const key of segments.slice(0, -1)) {
     const parent = parents.at(-1);
-    if (!isObject(parent[key])) parent[key] = {};
+    if (!isPlainObject(parent[key])) parent[key] = {};
     parents.push(parent[key]);
   }
   const part = NARROWING_PART[rule];

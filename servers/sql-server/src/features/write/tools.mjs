@@ -2,6 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import { PREVIEW_TOKEN_LIFETIME_MS } from "../../kernel/config/defaults.mjs";
 import { WRITE_MAX_ROWS_CEILING } from "../../kernel/config/semantics.mjs";
+import {
+  acceptClient,
+  closeRecord,
+  openRecord,
+  requireAudit,
+} from "../../kernel/policy/audited-call.mjs";
 import { OutcomeError } from "../../kernel/policy/outcomes.mjs";
 import { ToolInputError } from "../../kernel/policy/refusals.mjs";
 import {
@@ -11,6 +17,13 @@ import {
   REQUIRES_USER_INTERACTION,
   schemaProperty,
 } from "../../kernel/policy/tool-registry.mjs";
+import {
+  anyTruncated,
+  displayName,
+  notVisible,
+  padSets,
+  toObjects,
+} from "../../kernel/session/result-sets.mjs";
 import { createPreviewTokens } from "./preview-token.mjs";
 import {
   BEFORE_IMAGE_VAR,
@@ -54,15 +67,6 @@ function prepared(binding, sql, expectedRows) {
 const needsToken = (binding, expectedRows) =>
   binding.write?.confirmAbove !== undefined && expectedRows > binding.write.confirmAbove;
 
-function acceptClient({ environment, acceptedClients }, client) {
-  if (acceptedClients === undefined || (client !== undefined && acceptedClients.includes(client)))
-    return;
-  throw new ToolInputError(
-    `environment ${environment} takes writes only from the clients its acceptedClients lists, and this client ${client === undefined ? "reported no name" : "is not listed"}`,
-    { code: "client-not-accepted", environment },
-  );
-}
-
 function requireToken(binding, args) {
   if (!needsToken(binding, args.expectedRows) || args.previewToken !== undefined) return;
   throw new ToolInputError(
@@ -98,37 +102,6 @@ function takeToken(binding, database, args, now) {
   }
 }
 
-const errorField = (error, key) =>
-  typeof error === "object" && error !== null ? error[key] : undefined;
-
-async function openRecord(audit, fields) {
-  try {
-    return (await audit.pending(fields)).id;
-  } catch (error) {
-    const pendingId = errorField(error, "pendingId");
-    if (pendingId !== undefined)
-      await audit.outcome({ pendingId, outcome: "failed-before-send" }).catch(() => {});
-    throw new ToolInputError(
-      `the audit sink could not record the write, so nothing was sent: ${errorField(error, "message") ?? "unknown failure"}`,
-      {
-        code: "audit-unavailable",
-        environment: fields.environment,
-      },
-    );
-  }
-}
-
-function requireAuditForWrite(binding, audit) {
-  if (audit !== undefined || binding.local) return;
-  throw new ToolInputError(
-    `environment ${binding.environment} does not declare local true, so its writes need an audit directory (audit.dir), and the config names none`,
-    {
-      code: "audit-unavailable",
-      environment: binding.environment,
-    },
-  );
-}
-
 function buildBeforeImageOption({
   capturePlan,
   pendingId,
@@ -159,7 +132,7 @@ async function executeWriteCall({ writeExecutor, audit, pendingId, request, opti
   try {
     return await writeExecutor.write(request, options);
   } catch (error) {
-    const cancelled = Boolean(errorField(error, "cancelled"));
+    const cancelled = Boolean(error?.cancelled);
     await closeRecord(
       audit,
       pendingId,
@@ -189,16 +162,6 @@ async function finalizeWriteOutcome({ audit, pendingId, result }) {
   }
   if (!recorded) result.error.auditFailed = true;
   throw result.error;
-}
-
-async function closeRecord(audit, pendingId, fields) {
-  if (audit === undefined) return true;
-  try {
-    await audit.outcome({ pendingId, ...fields });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export const WRITE_TOOLS = [
@@ -305,29 +268,35 @@ export const WRITE_TOOLS = [
     }) => {
       const { environment } = binding;
       const statement = prepared(binding, args.sql, args.expectedRows);
-      acceptClient(binding, client);
+      acceptClient(
+        binding,
+        client,
+        "write",
+        `, and this client ${client === undefined ? "reported no name" : "is not listed"}`,
+      );
       requireToken(binding, args);
-      requireAuditForWrite(binding, audit);
+      requireAudit(binding, audit, "write");
       const sql = statement.terminated ? statement.statement : `${statement.statement}\n;`;
       const capturePlan =
         audit?.beforeImage === undefined
           ? undefined
           : prepareBeforeImageCapture(sql, statement.kind);
       const callId = randomUUID();
-      const pendingId =
-        audit === undefined
-          ? undefined
-          : await openRecord(audit, {
-              callId,
-              environment,
-              database,
-              tool: "write",
-              statementKind: statement.kind,
-              statementText: args.sql,
-              keepText: Boolean(binding.audit?.keepText),
-              expectedRows: args.expectedRows,
-              ...(binding.expect === undefined ? {} : { serverIdentity: { ...binding.expect } }),
-            });
+      const pendingId = await openRecord(
+        audit,
+        {
+          callId,
+          environment,
+          database,
+          tool: "write",
+          statementKind: statement.kind,
+          statementText: args.sql,
+          keepText: Boolean(binding.audit?.keepText),
+          expectedRows: args.expectedRows,
+          ...(binding.expect === undefined ? {} : { serverIdentity: { ...binding.expect } }),
+        },
+        "write",
+      );
       try {
         takeToken(binding, database, args, nowOf(clock));
       } catch (error) {
@@ -362,11 +331,6 @@ export const WRITE_TOOLS = [
   },
 ];
 
-const toObjects = ({ columns, rows }) =>
-  rows.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]])));
-const NO_ROWS = Object.freeze({ columns: [], rows: [], truncated: false });
-const displayName = (schema, name) => (schema === undefined ? name : `${schema}.${name}`);
-
 export const previewOperations = (session) => ({
   async previewWrite({ database, schema, name }, { signal, startedAt } = {}) {
     const params = { schema, name };
@@ -378,22 +342,19 @@ export const previewOperations = (session) => ({
       ],
       { signal, startedAt },
     );
-    const [reached, triggers] = [sets[0] ?? NO_ROWS, sets[1] ?? NO_ROWS];
+    const [reached, triggers] = padSets(sets, 2);
     const tables = toObjects(reached);
     const target = tables.find((row) => row.depth === 0);
     if (target === undefined) {
-      throw Object.assign(
-        new Error(
-          `${database} has no table named ${displayName(schema, name)} that this login can see`,
-        ),
-        { outcome: "server-error" },
+      throw notVisible(
+        `${database} has no table named ${displayName(schema, name)} that this login can see`,
       );
     }
     return {
       table: target.table,
       cascades: tables.filter((row) => row.depth > 0),
       triggers: toObjects(triggers),
-      truncated: sets.some((set) => set.truncated),
+      truncated: anyTruncated(sets),
     };
   },
 });
@@ -508,7 +469,7 @@ async function runPlainWrite(session, { database, sql, expectedRows, kind, unapp
       { ...options, holdAfterSend: true },
     );
   } catch (error) {
-    if (errorField(error, "cancelled")) throw error;
+    if (error?.cancelled) throw error;
     return failed(error);
   }
   const [verdictSet, commitSet] = sets;
@@ -602,7 +563,7 @@ function interpretCaptureFailure(state, finalized) {
     return {
       outcome: "audit-unavailable",
       error: new ToolInputError(
-        `the before-image could not be saved, so the write was rolled back: ${errorField(state.saveError, "message") ?? "unknown failure"}`,
+        `the before-image could not be saved, so the write was rolled back: ${state.saveError?.message ?? "unknown failure"}`,
         { code: "audit-unavailable" },
       ),
     };
@@ -683,7 +644,7 @@ async function runBeforeImageWrite(session, request, options) {
       { ...options, holdAfterSend: true },
     );
   } catch (error) {
-    if (errorField(error, "cancelled")) throw error;
+    if (error?.cancelled) throw error;
     return failed(error, { writeStatementIndex: 1, saved: state.saved });
   }
   return interpretBeforeImageOutcome(sets, state, expectedRows);
