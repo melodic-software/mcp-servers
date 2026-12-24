@@ -20,6 +20,14 @@ Local Miro REST API MCP server ([README](servers/miro/README.md)):
 - Bundles the `miro-boards` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://miro-boards/SKILL.md` + `io.modelcontextprotocol/skills`).
 - Enforces a pure `MIRO_API_TOKEN` environment-variable boundary with lazy credential checks so discovery works even before credentials are configured.
 
+### `@melodic-software/host-inspect-mcp` (`servers/host-inspect`)
+
+Pull-on-demand, read-only local and SSH host inspection MCP server ([README](servers/host-inspect/README.md)):
+
+- Exposes 4 read-only tools (`list_targets`, `get_host_health`, `get_active_processes`, `get_git_workspaces`) over an explicit target allowlist with zero idle overhead on remote machines.
+- Bundles the `host-inspect` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://host-inspect/SKILL.md` + `io.modelcontextprotocol/skills`).
+- Enforces fixed read-only probes (no arbitrary shell execution), strict SSH option-injection rejection, redacted process output (no `argv` or environment variables), and read-only Git workspace scans with zero network fetches.
+
 ## Packages
 
 ### `@melodic-software/mcp-skills` (`packages/mcp-skills`)

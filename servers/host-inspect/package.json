@@ -1,0 +1,35 @@
+{
+  "name": "@melodic-software/host-inspect-mcp",
+  "version": "0.1.0",
+  "description": "Vendor-agnostic, pull-on-demand read-only MCP server for inspecting local and SSH-reachable host health, redacted processes, and Git workspaces with zero idle remote overhead.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "bin": {
+    "host-inspect-mcp": "./dist/index.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "node --test 'src/*.test.ts' 'src/probes/*.test.ts'"
+  },
+  "dependencies": {
+    "@melodic-software/harness-registrar": "^0.1.0",
+    "@melodic-software/mcp-skills": "^0.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  }
+}
