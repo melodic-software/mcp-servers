@@ -56,10 +56,6 @@ function isAlreadyExistsFailure(stderr: string, stdout: string): boolean {
   return /already exists/i.test(`${stderr}\n${stdout}`);
 }
 
-/**
- * Codex adapter. Delegates exclusively to native `codex mcp add` and `codex mcp remove` commands
- * and never hand-edits `~/.codex/config.toml`.
- */
 export function createCodexAdapter(exec: ExecPort): HarnessAdapter {
   const adapter: HarnessAdapter = {
     id: "codex",

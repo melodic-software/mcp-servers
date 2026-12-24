@@ -34,15 +34,7 @@ export interface HttpTransport {
 export type ServerTransport = StdioTransport | HttpTransport;
 
 export interface ServerCapabilities {
-  /**
-   * True when the server exposes write-class or config-mutating tools guarded by per-call
-   * interactive user approval (`anthropic/requiresUserInteraction`).
-   */
   readonly requiresInteractiveApproval?: boolean;
-  /**
-   * True when registering globally warrants warning the user about eager system-prompt tool
-   * injection on harnesses that load all global MCP servers into every session.
-   */
   readonly eagerContextWarning?: boolean;
 }
 
@@ -161,10 +153,6 @@ export interface BuiltinDescriptorHelpers {
   }): ServerDescriptor;
 }
 
-/**
- * Convenience builders for first-party server descriptors with accurate safety capabilities.
- * All paths, commands, and credentials remain caller-supplied.
- */
 export const builtinDescriptors: BuiltinDescriptorHelpers = Object.freeze<BuiltinDescriptorHelpers>(
   {
     sqlServer({

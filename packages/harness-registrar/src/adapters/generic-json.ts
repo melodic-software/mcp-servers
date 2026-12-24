@@ -26,10 +26,6 @@ function toGenericEntry(transport: ServerTransport): Record<string, unknown> {
   };
 }
 
-/**
- * Generic JSON adapter. Emits standard `mcpServers` JSON to stdout for harnesses without a native
- * registration CLI or dedicated plugin layout.
- */
 export function createGenericJsonAdapter(): HarnessAdapter {
   const adapter: HarnessAdapter = {
     id: "json",

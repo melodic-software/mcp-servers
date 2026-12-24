@@ -1,9 +1,5 @@
 import { RegistrarError, type ServerTransport } from "./descriptor.ts";
 
-/**
- * Prepends an arbitrary caller-supplied command wrapper onto a stdio transport without assuming
- * any specific wrapper binary or secret-injection tool.
- */
 export function composeWrapper(
   transport: ServerTransport,
   wrapper?: readonly string[],
