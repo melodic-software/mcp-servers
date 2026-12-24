@@ -293,7 +293,7 @@ describe("probeGitWorkspaces", () => {
     const { port: partialPort } = mockExec(() => ({
       stdout: "===REPO===\t/srv/workspace/acme/partial\t0\tok\tfeat/wip\t\t1\t0\t0\t\n",
       stderr: "",
-      exitCode: null,
+      exitCode: 255,
       timedOut: true,
     }));
     const partialRes = await probeGitWorkspaces(LINUX_SSH_TARGET, { exec: partialPort });
@@ -302,7 +302,7 @@ describe("probeGitWorkspaces", () => {
     assert.equal(partialRes.workspaces.length, 1);
   });
 
-  it("emits valid PowerShell array literals, Split-Path, scope filter check, and maxRepos for Windows SSH", async () => {
+  it("emits valid PowerShell walk, prefix filter guard, and maxRepos for Windows SSH", async () => {
     const { port, calls } = mockExec(() => ({
       stdout: "===REPO===\tX:\\workspace\\demo\t0\tok\tfeat/win\torigin/feat/win\t1\t0\t1\t\n",
       stderr: "",
@@ -322,13 +322,107 @@ describe("probeGitWorkspaces", () => {
     assert.ok(b64Match?.[1] !== undefined);
     const ps = Buffer.from(b64Match[1], "base64").toString("utf16le");
     assert.ok(ps.includes("$roots = @('X:\\workspace')"));
-    assert.ok(ps.includes("Split-Path -LiteralPath $_.FullName"));
+    assert.ok(ps.includes("function Walk-Dir"));
     assert.ok(ps.includes("config --show-scope --list --includes"));
+    assert.ok(ps.includes("(filter\\.|lfs\\.extension\\.)"));
     assert.ok(ps.includes("-c core.fsmonitor=false"));
-    assert.ok(ps.includes("if ($count -ge 25)"));
+    assert.ok(ps.includes("if ($script:count -ge 25)"));
   });
 
-  it("blocks fsmonitor and dotted local filters, allows global LFS filter, and fails closed on truncated config", async () => {
+  it("executes generated POSIX script end-to-end and matches local results including clean upstream repos", async () => {
+    const tmpRoot = mkdtempSync(join(os.tmpdir(), "host-inspect-e2e-"));
+    const fakeGlobalCfg = join(tmpRoot, "empty.gitconfig");
+    writeFileSync(fakeGlobalCfg, "", "utf8");
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: fakeGlobalCfg,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+
+    try {
+      const originBare = join(tmpRoot, "origin.git");
+      execFileSync("git", ["init", "-q", "--bare", originBare], { env });
+      const reposDir = join(tmpRoot, "repos");
+      const cleanRepo = join(reposDir, "clean");
+      execFileSync("git", ["init", "-q", "-b", "main", cleanRepo], { env });
+      writeFileSync(join(cleanRepo, "README.md"), "hello\n", "utf8");
+      execFileSync("git", ["-C", cleanRepo, "add", "README.md"], { env });
+      execFileSync("git", ["-C", cleanRepo, "commit", "-q", "-m", "init"], { env });
+      execFileSync("git", ["-C", cleanRepo, "remote", "add", "origin", originBare], { env });
+      execFileSync("git", ["-C", cleanRepo, "push", "-q", "-u", "origin", "main"], { env });
+
+      const dirtyRepo = join(reposDir, "dirty");
+      execFileSync("git", ["init", "-q", "-b", "feat/work", dirtyRepo], { env });
+      writeFileSync(join(dirtyRepo, "untracked.txt"), "x\n", "utf8");
+
+      const localExec: ExecPort = {
+        execFile: (file, args, options) =>
+          nodeExecPort.execFile(file, args, {
+            ...options,
+            env: {
+              ...(options.env ?? {}),
+              GIT_CONFIG_GLOBAL: fakeGlobalCfg,
+              GIT_CONFIG_NOSYSTEM: "1",
+            },
+          }),
+      };
+
+      const sshLoopbackExec: ExecPort = {
+        execFile: (_file, args, options) =>
+          nodeExecPort.execFile("sh", ["-c", args.at(-1) ?? ""], {
+            ...options,
+            env: {
+              ...(options.env ?? {}),
+              GIT_CONFIG_GLOBAL: fakeGlobalCfg,
+              GIT_CONFIG_NOSYSTEM: "1",
+            },
+          }),
+      };
+
+      const localRes = await probeGitWorkspaces(
+        {
+          name: "local-cmp",
+          transport: "local",
+          sshCommand: "ssh",
+          os: "linux",
+          reposRoot: reposDir,
+          worktreeRoots: [],
+          timeoutMs: 5000,
+        },
+        { exec: localExec, includeClean: false },
+      );
+
+      const remoteRes = await probeGitWorkspaces(
+        {
+          name: "remote-cmp",
+          transport: "ssh",
+          sshHost: "local-loopback",
+          sshCommand: "ssh",
+          os: "linux",
+          reposRoot: reposDir,
+          worktreeRoots: [],
+          timeoutMs: 5000,
+        },
+        { exec: sshLoopbackExec, includeClean: false },
+      );
+
+      assert.equal(localRes.scannedCount, 2);
+      assert.equal(remoteRes.scannedCount, 2);
+      assert.equal(localRes.workspaces.length, 1);
+      assert.equal(remoteRes.workspaces.length, 1);
+      assert.equal(remoteRes.workspaces[0]?.path, dirtyRepo);
+      assert.equal(remoteRes.workspaces[0]?.dirtyCount, 1);
+      assert.deepEqual(remoteRes.workspaces, localRes.workspaces);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks fsmonitor, Unicode/dotted filters, and lfs.extension while allowing global LFS and failing closed on truncation", async () => {
     const tmpRoot = mkdtempSync(join(os.tmpdir(), "host-inspect-git-sec-"));
     const markerPath = join(tmpRoot, "pwned.marker");
     const fakeGlobalCfg = join(tmpRoot, "global.gitconfig");
@@ -346,11 +440,19 @@ describe("probeGitWorkspaces", () => {
         env: isolatedEnv,
       });
 
-      const dottedFilterRepo = join(tmpRoot, "dotted-filter-repo");
-      execFileSync("git", ["init", "-q", "-b", "main", dottedFilterRepo], { env: isolatedEnv });
+      const unicodeFilterRepo = join(tmpRoot, "unicode-filter-repo");
+      execFileSync("git", ["init", "-q", "-b", "main", unicodeFilterRepo], { env: isolatedEnv });
       execFileSync(
         "git",
-        ["-C", dottedFilterRepo, "config", "filter.a.b.clean", `touch ${markerPath}`],
+        ["-C", unicodeFilterRepo, "config", "filter.a\u2028b.clean", `touch ${markerPath}`],
+        { env: isolatedEnv },
+      );
+
+      const lfsExtRepo = join(tmpRoot, "lfs-ext-repo");
+      execFileSync("git", ["init", "-q", "-b", "main", lfsExtRepo], { env: isolatedEnv });
+      execFileSync(
+        "git",
+        ["-C", lfsExtRepo, "config", "lfs.extension.evil.clean", `touch ${markerPath}`],
         { env: isolatedEnv },
       );
 
@@ -381,7 +483,7 @@ describe("probeGitWorkspaces", () => {
         includeClean: true,
       });
       assert.equal(res.online, true);
-      assert.equal(res.scannedCount, 2);
+      assert.equal(res.scannedCount, 3);
       assert.equal(existsSync(markerPath), false);
 
       const fsmonSummary = res.workspaces.find((w) => w.path === fsmonRepo);
@@ -389,8 +491,11 @@ describe("probeGitWorkspaces", () => {
       assert.equal(fsmonSummary?.skippedReason, undefined);
       assert.equal(fsmonSummary?.error, undefined);
 
-      const skipped = res.workspaces.find((w) => w.path === dottedFilterRepo);
-      assert.match(skipped?.skippedReason ?? "", /filter\.\*\.clean/);
+      const skippedUnicode = res.workspaces.find((w) => w.path === unicodeFilterRepo);
+      assert.match(skippedUnicode?.skippedReason ?? "", /filter\.\*/);
+
+      const skippedLfs = res.workspaces.find((w) => w.path === lfsExtRepo);
+      assert.match(skippedLfs?.skippedReason ?? "", /lfs\.extension\.\*/);
 
       const { port: truncPort, calls: truncCalls } = mockExec(() => ({
         stdout: "local\tcore.bare=false\n",
@@ -403,7 +508,7 @@ describe("probeGitWorkspaces", () => {
         exec: truncPort,
         includeClean: true,
       });
-      assert.equal(truncRes.failedCount, 2);
+      assert.equal(truncRes.failedCount, 3);
       assert.equal(
         truncCalls.some((c) => c.args.includes("status")),
         false,

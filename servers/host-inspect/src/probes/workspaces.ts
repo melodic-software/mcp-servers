@@ -45,9 +45,9 @@ export interface ProbeWorkspacesOptions {
 const DEFAULT_BRANCHES = new Set(["main", "master"]);
 const MAX_SCAN_DEPTH = 4;
 const LOCAL_GIT_CONCURRENCY = 8;
-const REPO_FILTER_HOOK_PATTERN = /^(local|worktree)\tfilter\..*\.(clean|process)=/m;
+const REPO_FILTER_HOOK_PATTERN = /^(local|worktree)\t(filter\.|lfs\.extension\.)/m;
 const FILTER_SKIP_REASON =
-  "Repository defines repo-local Git filter hooks (filter.*.clean or filter.*.process); skipped for read-only safety.";
+  "Repository defines repo-local Git filter or LFS extension hooks (filter.* / lfs.extension.*); skipped for read-only safety.";
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
@@ -201,8 +201,14 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
     '  printf "===REPO===\\t%s\\t%s\\tconfig-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$crc"',
     "  exit 0",
     "fi",
-    'if printf "%s\\n" "$cfg" | grep -Eq "^(local|worktree)[[:space:]]+filter\\..*\\.(clean|process)="; then',
+    'printf "%s\\n" "$cfg" | LC_ALL=C grep -Eq "^(local|worktree)[[:space:]]+(filter\\.|lfs\\.extension\\.)"',
+    "grc=$?",
+    'if [ "$grc" -eq 0 ]; then',
     '  printf "===REPO===\\t%s\\t%s\\tfilter\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
+    "  exit 0",
+    "fi",
+    'if [ "$grc" -gt 1 ]; then',
+    '  printf "===REPO===\\t%s\\t%s\\tfilter-check-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$grc"',
     "  exit 0",
     "fi",
     'out="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -c core.fsmonitor=false -C "$d" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
@@ -211,7 +217,7 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
     '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
     "  exit 0",
     "fi",
-    'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15)} /^# branch\\.upstream /{u=substr($0,19)} /^# branch\\.ab /{gsub(/[^0-9 -]/,"",$0); split($0,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t\\n", p, w, b, u, a, bh, dc}\'',
+    'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t\\n", p, w, b, u, a, bh, dc}\'',
   ].join("\n");
 
   return [
@@ -271,44 +277,60 @@ function buildWindowsWorkspaceScript(roots: readonly string[], maxRepos: number)
 $ProgressPreference = 'SilentlyContinue'
 $env:GIT_NO_LAZY_FETCH = '1'
 $roots = @(${literalList})
+$skip = @('node_modules','.git','dist','bin','obj','target','.work','.venv','__pycache__')
 $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$count = 0
+$script:count = 0
+function Inspect-Repo([string]$d, [string]$wt) {
+  $cfgLines = @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>$null)
+  if ($LASTEXITCODE -ne 0) {
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tconfig-exit-" + $LASTEXITCODE + "\`t\`t\`t0\`t0\`t0\`t")
+    return
+  }
+  $cfg = $cfgLines -join "\`n"
+  if ($cfg -match '(?m)^(local|worktree)\\t(filter\\.|lfs\\.extension\\.)') {
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t")
+    return
+  }
+  $lines = @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>$null)
+  if ($LASTEXITCODE -ne 0) {
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`texit-" + $LASTEXITCODE + "\`t\`t\`t0\`t0\`t0\`t")
+    return
+  }
+  $b = '(unknown)'; $u = ''; $a = 0; $bh = 0; $dc = 0
+  foreach ($ln in $lines) {
+    if ($ln.StartsWith('# branch.head ')) { $b = $ln.Substring(14).Trim() }
+    elseif ($ln.StartsWith('# branch.upstream ')) { $u = $ln.Substring(18).Trim() }
+    elseif ($ln -match '\\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
+    elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { $dc++ }
+  }
+  Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t")
+}
+function Walk-Dir([string]$dir, [int]$depth) {
+  if ($script:count -ge ${maxRepos}) { return }
+  $gitPath = Join-Path -Path $dir -ChildPath '.git'
+  if (Test-Path -LiteralPath $gitPath) {
+    if ($seen.Add($dir)) {
+      $script:count++
+      $wt = if (Test-Path -LiteralPath $gitPath -PathType Container) { '0' } else { '1' }
+      Inspect-Repo $dir $wt
+    }
+    return
+  }
+  if ($depth -ge ${MAX_SCAN_DEPTH}) { return }
+  Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($script:count -ge ${maxRepos}) { return }
+    if ($_.Name.StartsWith('.') -or ($skip -contains $_.Name)) { return }
+    if ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return }
+    Walk-Dir $_.FullName ($depth + 1)
+  }
+}
 foreach ($root in $roots) {
-  if ($count -ge ${maxRepos}) { break }
+  if ($script:count -ge ${maxRepos}) { break }
   if (-not (Test-Path -LiteralPath $root -PathType Container)) {
     Write-Output ("===UNAVAILABLE===\`t" + $root)
     continue
   }
-  Get-ChildItem -LiteralPath $root -Force -Recurse -Depth ${MAX_SCAN_DEPTH} -Filter '.git' -ErrorAction SilentlyContinue | ForEach-Object {
-    if ($count -ge ${maxRepos}) { return }
-    $d = Split-Path -LiteralPath $_.FullName
-    if ([string]::IsNullOrEmpty($d) -or -not $seen.Add($d)) { return }
-    $count++
-    $wt = if ($_.PSIsContainer) { '0' } else { '1' }
-    $cfgLines = @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>$null)
-    if ($LASTEXITCODE -ne 0) {
-      Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tconfig-exit-" + $LASTEXITCODE + "\`t\`t\`t0\`t0\`t0\`t")
-      return
-    }
-    $cfg = $cfgLines -join "\`n"
-    if ($cfg -match '(?m)^(local|worktree)\\tfilter\\..*\\.(clean|process)=') {
-      Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t")
-      return
-    }
-    $lines = @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>$null)
-    if ($LASTEXITCODE -ne 0) {
-      Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`texit-" + $LASTEXITCODE + "\`t\`t\`t0\`t0\`t0\`t")
-      return
-    }
-    $b = '(unknown)'; $u = ''; $a = 0; $bh = 0; $dc = 0
-    foreach ($ln in $lines) {
-      if ($ln.StartsWith('# branch.head ')) { $b = $ln.Substring(14).Trim() }
-      elseif ($ln.StartsWith('# branch.upstream ')) { $u = $ln.Substring(18).Trim() }
-      elseif ($ln -match '\\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
-      elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { $dc++ }
-    }
-    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t")
-  }
+  Walk-Dir $root 0
 }
 `.trim();
 }
@@ -535,7 +557,6 @@ export async function probeGitWorkspaces(
   if (res.timedOut || res.truncated || res.exitCode !== 0) {
     const canReturnPartial =
       (res.timedOut || res.truncated) &&
-      res.exitCode !== 255 &&
       (parsed.workspaces.length > 0 || parsed.unavailableRoots.length > 0);
     if (canReturnPartial) {
       return finalizeWorkspaceResult(

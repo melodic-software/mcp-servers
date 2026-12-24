@@ -141,6 +141,23 @@ describe("parseHostInspectConfig", () => {
         ),
       /tilde/i,
     );
+    assert.throws(
+      () =>
+        parseHostInspectConfig(
+          JSON.stringify({
+            targets: [
+              {
+                name: "relative-path",
+                transport: "local",
+                os: "linux",
+                reposRoot: "relative/workspace",
+              },
+            ],
+          }),
+          "linux",
+        ),
+      /absolute path/i,
+    );
   });
 
   it("requires sshHost for ssh targets", () => {

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, posix as posixPath, win32 as win32Path } from "node:path";
 
 import { z } from "zod";
 
@@ -52,7 +52,7 @@ function detectLocalOs(platform: NodeJS.Platform): TargetOs {
   return "linux";
 }
 
-function validateSafePath(value: string, fieldName: string): void {
+function validateSafePath(value: string, fieldName: string, targetOs: TargetOs): void {
   const trimmed = value.trim();
   if (trimmed === "" || UNSAFE_PATH_CHARS.test(value)) {
     throw new Error(`Invalid ${fieldName}: contains empty value or forbidden shell characters.`);
@@ -61,6 +61,11 @@ function validateSafePath(value: string, fieldName: string): void {
     throw new Error(
       `Invalid ${fieldName}: tilde (~) paths are not expanded; specify an absolute path instead.`,
     );
+  }
+  const isAbs =
+    targetOs === "windows" ? win32Path.isAbsolute(trimmed) : posixPath.isAbsolute(trimmed);
+  if (!isAbs) {
+    throw new Error(`Invalid ${fieldName}: must be an absolute path for ${targetOs}.`);
   }
 }
 
@@ -108,21 +113,22 @@ function normalizeTarget(
     );
   }
 
+  const resolvedOs: TargetOs =
+    raw.os ?? (raw.transport === "local" ? detectLocalOs(defaults.platform) : "linux");
+
   if (raw.reposRoot !== undefined) {
-    validateSafePath(raw.reposRoot, "reposRoot");
+    validateSafePath(raw.reposRoot, "reposRoot", resolvedOs);
   }
 
   const worktreeRoots = raw.worktreeRoots ?? [];
   for (const root of worktreeRoots) {
-    validateSafePath(root, "worktreeRoots");
+    validateSafePath(root, "worktreeRoots", resolvedOs);
   }
 
   const targetSshCommand = validateCommandString(
     raw.sshCommand ?? defaults.topSshCommand,
     `for target "${raw.name}"`,
   );
-  const resolvedOs: TargetOs =
-    raw.os ?? (raw.transport === "local" ? detectLocalOs(defaults.platform) : "linux");
 
   return {
     name: raw.name,
