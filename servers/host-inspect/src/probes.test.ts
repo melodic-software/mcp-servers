@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import type { TargetConfig } from "./config.ts";
@@ -49,6 +53,7 @@ const WINDOWS_SSH_TARGET: TargetConfig = {
   sshHost: "dev-laptop-win",
   sshCommand: "/usr/bin/ssh",
   os: "windows",
+  reposRoot: "D:\\repos",
   worktreeRoots: [],
   timeoutMs: 5000,
 };
@@ -89,6 +94,7 @@ describe("probeHostHealth", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]?.file, "/usr/bin/ssh");
     assert.ok(calls[0]?.args.includes("BatchMode=yes"));
+    assert.ok(calls[0]?.args.includes("ControlMaster=no"));
     assert.ok(calls[0]?.args.at(-1)?.startsWith("sh -c "));
   });
 
@@ -121,7 +127,7 @@ describe("probeHostHealth", () => {
     assert.equal(result.battery?.onAcPower, true);
   });
 
-  it("fails soft with online: false when ssh times out or is unreachable", async () => {
+  it("fails soft with online: false when ssh times out or output is truncated", async () => {
     const { port } = mockExec(() => ({
       stdout: "",
       stderr: "ssh: connect to host dev-laptop-linux port 22: Connection timed out",
@@ -175,9 +181,13 @@ describe("probeActiveProcesses", () => {
     assert.equal(filtered.processes[0]?.name, "node");
   });
 
-  it("strips any path prefix from process names and never exposes arguments", async () => {
+  it("preserves spaces in macOS full-path comm and Linux kernel/service names", async () => {
     const { port } = mockExec(() => ({
-      stdout: "404 /usr/bin/python3 --secret=hunter2 5.0 65536 00:01:00\n",
+      stdout: [
+        "404 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome 5.0 65536 00:01:00",
+        "405 kworker/0:1-events 0.4 0 02:10:00",
+        "406 tmux: server 0.1 16384 04:00:00",
+      ].join("\n"),
       stderr: "",
       exitCode: 0,
       timedOut: false,
@@ -185,35 +195,41 @@ describe("probeActiveProcesses", () => {
 
     const result = await probeActiveProcesses(LINUX_SSH_TARGET, { exec: port });
     assert.equal(result.online, true);
-    assert.equal(result.processes.length, 1);
-    assert.equal(result.processes[0]?.name, "python3");
-    assert.ok(!JSON.stringify(result).includes("hunter2"));
+    assert.equal(result.processes[0]?.name, "Google Chrome");
+    assert.equal(result.processes[1]?.name, "kworker/0:1-events");
+    assert.equal(result.processes[2]?.name, "tmux: server");
+  });
+
+  it("uses Floor for Windows elapsed hours and computes CPU utilization percentage", async () => {
+    const { port, calls } = mockExec(() => ({
+      stdout: JSON.stringify([
+        { pid: 10, name: "pwsh", cpuPercent: 4.5, memoryMb: 120.5, elapsed: "01:45:00" },
+      ]),
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+    }));
+
+    const result = await probeActiveProcesses(WINDOWS_SSH_TARGET, { exec: port });
+    assert.equal(result.online, true);
+    assert.equal(result.processes[0]?.elapsed, "01:45:00");
+    const remoteCmd = calls[0]?.args.at(-1) ?? "";
+    const b64Match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
+    assert.ok(b64Match?.[1] !== undefined);
+    const ps = Buffer.from(b64Match[1], "base64").toString("utf16le");
+    assert.ok(ps.includes("[math]::Floor($span.TotalHours)"));
+    assert.ok(ps.includes("/ $elapsedSec"));
   });
 });
 
 describe("probeGitWorkspaces", () => {
-  it("parses remote read-only git status blocks and filters clean default-branch repos by default", async () => {
+  it("parses remote atomic summary lines, verifies hardened POSIX script, and filters clean repos", async () => {
     const { port, calls } = mockExec(() => ({
       stdout: [
-        "===REPO===",
-        "PATH=/srv/repos/acme/clean-repo",
-        "IS_WORKTREE=0",
-        "# branch.head main",
-        "# branch.upstream origin/main",
-        "# branch.ab +0 -0",
-        "===REPO===",
-        "PATH=/srv/repos/acme/dirty-repo",
-        "IS_WORKTREE=0",
-        "# branch.head feat/new-ui",
-        "# branch.upstream origin/feat/new-ui",
-        "# branch.ab +2 -1",
-        "1 .M N... 100644 100644 100644 abc def src/app.ts",
-        "? scratch.txt",
-        "===REPO===",
-        "PATH=/srv/worktrees/acme/wt-fix",
-        "IS_WORKTREE=1",
-        "# branch.head fix/hotfix",
-        "# branch.ab +0 -0",
+        "===REPO===\t/srv/repos/acme/clean-repo\t0\tok\tmain\torigin/main\t0\t0\t0\t",
+        "===REPO===\t/srv/repos/acme/dirty-repo\t0\tok\tfeat/new-ui\torigin/feat/new-ui\t2\t1\t2\t",
+        "===REPO===\t/srv/worktrees/acme/wt-fix\t1\tok\tfix/hotfix\t\t0\t0\t0\t",
+        "===REPO===\t/srv/repos/acme/broken\t0\texit-128\t\t\t0\t0\t0\t",
       ].join("\n"),
       stderr: "",
       exitCode: 0,
@@ -225,26 +241,96 @@ describe("probeGitWorkspaces", () => {
       includeClean: false,
     });
     assert.equal(filtered.online, true);
-    assert.equal(filtered.scannedCount, 3);
-    assert.equal(filtered.workspaces.length, 2);
-    assert.equal(filtered.workspaces[0]?.path, "/srv/repos/acme/dirty-repo");
-    assert.equal(filtered.workspaces[0]?.branch, "feat/new-ui");
-    assert.equal(filtered.workspaces[0]?.ahead, 2);
-    assert.equal(filtered.workspaces[0]?.behind, 1);
-    assert.equal(filtered.workspaces[0]?.dirtyCount, 2);
-    assert.equal(filtered.workspaces[1]?.isWorktree, true);
+    assert.equal(filtered.scannedCount, 4);
+    assert.equal(filtered.failedCount, 1);
+    assert.equal(filtered.workspaces.length, 3);
+    const dirty = filtered.workspaces.find((w) => w.path === "/srv/repos/acme/dirty-repo");
+    assert.equal(dirty?.branch, "feat/new-ui");
+    assert.equal(dirty?.ahead, 2);
+    assert.equal(dirty?.behind, 1);
+    assert.equal(dirty?.dirtyCount, 2);
+    assert.equal(
+      filtered.workspaces.find((w) => w.path === "/srv/worktrees/acme/wt-fix")?.isWorktree,
+      true,
+    );
+    assert.match(
+      filtered.workspaces.find((w) => w.path === "/srv/repos/acme/broken")?.error ?? "",
+      /exit-128/,
+    );
 
     const all = await probeGitWorkspaces(LINUX_SSH_TARGET, {
       exec: port,
       includeClean: true,
     });
-    assert.equal(all.workspaces.length, 3);
+    assert.equal(all.workspaces.length, 4);
+
     const remoteCmd = calls[0]?.args.at(-1) ?? "";
     assert.ok(!remoteCmd.includes("\n"));
     const match = /printf %s ([A-Za-z0-9+/=]+) \| base64 -d \| sh -s --/.exec(remoteCmd);
     assert.ok(match?.[1] !== undefined);
     const decoded = Buffer.from(match[1], "base64").toString("utf8");
-    assert.ok(decoded.includes("--no-optional-locks"));
-    assert.ok(decoded.includes("walk()"));
+    assert.ok(decoded.includes("GIT_NO_LAZY_FETCH=1"));
+    assert.ok(decoded.includes("-c core.fsmonitor=false"));
+    assert.ok(decoded.includes("--ignore-submodules=all"));
+    assert.ok(decoded.includes('[ ! -L "$child" ]'));
+    assert.ok(decoded.includes('"$depth" -ge 4'));
+    assert.ok(decoded.includes("xargs -0 -r -P 8"));
+  });
+
+  it("emits valid PowerShell array literals, Split-Path, maxRepos, and fsmonitor guards for Windows SSH", async () => {
+    const { port, calls } = mockExec(() => ({
+      stdout: "===REPO===\tD:\\repos\\demo\t0\tok\tfeat/win\torigin/feat/win\t1\t0\t1\t\n",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+    }));
+
+    const result = await probeGitWorkspaces(WINDOWS_SSH_TARGET, {
+      exec: port,
+      maxRepos: 25,
+    });
+    assert.equal(result.online, true);
+    assert.equal(result.workspaces[0]?.path, "D:\\repos\\demo");
+
+    const remoteCmd = calls[0]?.args.at(-1) ?? "";
+    const b64Match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
+    assert.ok(b64Match?.[1] !== undefined);
+    const ps = Buffer.from(b64Match[1], "base64").toString("utf16le");
+    assert.ok(ps.includes("$roots = @('D:\\repos')"));
+    assert.ok(ps.includes("Split-Path -LiteralPath $_.FullName"));
+    assert.ok(ps.includes("-c core.fsmonitor=false"));
+    assert.ok(ps.includes("if ($count -ge 25)"));
+  });
+
+  it("never executes core.fsmonitor hooks and skips repos declaring filter.*.clean", async () => {
+    const tmpRoot = mkdtempSync(join(os.tmpdir(), "host-inspect-git-sec-"));
+    const markerPath = join(tmpRoot, "pwned.marker");
+    try {
+      const fsmonRepo = join(tmpRoot, "fsmon-repo");
+      execFileSync("git", ["init", "-q", "-b", "main", fsmonRepo]);
+      execFileSync("git", ["-C", fsmonRepo, "config", "core.fsmonitor", `touch ${markerPath}`]);
+
+      const filterRepo = join(tmpRoot, "filter-repo");
+      execFileSync("git", ["init", "-q", "-b", "main", filterRepo]);
+      execFileSync("git", ["-C", filterRepo, "config", "filter.evil.clean", `touch ${markerPath}`]);
+
+      const localTarget: TargetConfig = {
+        name: "local-sec-test",
+        transport: "local",
+        sshCommand: "ssh",
+        os: "linux",
+        reposRoot: tmpRoot,
+        worktreeRoots: [],
+        timeoutMs: 5000,
+      };
+
+      const res = await probeGitWorkspaces(localTarget, { includeClean: true });
+      assert.equal(res.online, true);
+      assert.equal(existsSync(markerPath), false);
+      const skipped = res.workspaces.find((w) => w.path === filterRepo);
+      assert.match(skipped?.skippedReason ?? "", /filter\.\*\.clean/);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

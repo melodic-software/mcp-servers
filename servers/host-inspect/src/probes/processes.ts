@@ -8,7 +8,7 @@ import {
   runSshProbe,
 } from "../exec.ts";
 
-export interface RedactedProcess {
+interface RedactedProcess {
   readonly pid: number;
   readonly name: string;
   readonly cpuPercent: number;
@@ -39,18 +39,25 @@ $ProgressPreference = 'SilentlyContinue'
 $now = Get-Date
 $rows = @(Get-Process | ForEach-Object {
   $elapsed = ""
+  $elapsedSec = 0
   try {
     if ($null -ne $_.StartTime) {
       $span = $now - $_.StartTime
-      $elapsed = "{0:00}:{1:00}:{2:00}" -f [int]$span.TotalHours, $span.Minutes, $span.Seconds
+      $elapsedSec = [math]::Max(1, [double]$span.TotalSeconds)
+      $hours = [int][math]::Floor($span.TotalHours)
+      $elapsed = "{0:00}:{1:00}:{2:00}" -f $hours, $span.Minutes, $span.Seconds
     }
   } catch {}
-  $cpu = 0
-  try { if ($null -ne $_.CPU) { $cpu = [math]::Round([double]$_.CPU, 1) } } catch {}
+  $cpuPct = 0
+  try {
+    if ($null -ne $_.CPU -and $elapsedSec -gt 0) {
+      $cpuPct = [math]::Round(([double]$_.CPU / $elapsedSec) * 100, 1)
+    }
+  } catch {}
   [pscustomobject]@{
     pid = [int]$_.Id
     name = [string]$_.ProcessName
-    cpuPercent = $cpu
+    cpuPercent = $cpuPct
     memoryMb = [math]::Round($_.WorkingSet64 / 1MB, 1)
     elapsed = $elapsed
   }
@@ -59,9 +66,13 @@ $rows | ConvertTo-Json -Depth 3 -Compress
 `.trim();
 
 function sanitizeExecutableName(raw: string): string {
-  const firstToken = raw.trim().split(/\s+/)[0] ?? "";
-  const slashIdx = Math.max(firstToken.lastIndexOf("/"), firstToken.lastIndexOf("\\"));
-  return slashIdx >= 0 ? firstToken.slice(slashIdx + 1) : firstToken;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/")) {
+    const slashIdx = trimmed.lastIndexOf("/");
+    return slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+  }
+  const backslashIdx = trimmed.lastIndexOf("\\");
+  return backslashIdx >= 0 ? trimmed.slice(backslashIdx + 1) : trimmed;
 }
 
 function parsePosixPsOutput(stdout: string): RedactedProcess[] {
@@ -125,49 +136,54 @@ function filterAndRank(
   return filtered.slice(0, limit);
 }
 
+async function execLocalProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
+  if (target.os === "windows" && process.platform === "win32") {
+    return await exec.execFile(
+      "powershell",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-InputFormat",
+        "None",
+        "-EncodedCommand",
+        encodePowerShellCommand(WINDOWS_PS_SCRIPT),
+      ],
+      { timeoutMs: target.timeoutMs },
+    );
+  }
+  if (target.os === "darwin") {
+    return await exec.execFile("ps", ["-axo", "pid=,comm=,pcpu=,rss=,etime="], {
+      timeoutMs: target.timeoutMs,
+    });
+  }
+  return await exec.execFile("ps", ["-eo", "pid=,comm=,pcpu=,rss=,etime=", "--sort=-pcpu"], {
+    timeoutMs: target.timeoutMs,
+  });
+}
+
+async function execRemoteProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
+  const remoteCmd =
+    target.os === "windows"
+      ? `powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodePowerShellCommand(WINDOWS_PS_SCRIPT)}`
+      : target.os === "darwin"
+        ? DARWIN_PS_COMMAND
+        : LINUX_PS_COMMAND;
+  return await runSshProbe(exec, target, remoteCmd);
+}
+
 export async function probeActiveProcesses(
   target: TargetConfig,
   options: ProbeProcessesOptions = {},
 ): Promise<ProcessProbeResult> {
   const exec = options.exec ?? nodeExecPort;
   const startedAt = Date.now();
-
-  let res: ExecResult;
-  if (target.transport === "local") {
-    if (target.os === "windows" && process.platform === "win32") {
-      res = await exec.execFile(
-        "powershell",
-        [
-          "-NoProfile",
-          "-NonInteractive",
-          "-InputFormat",
-          "None",
-          "-EncodedCommand",
-          encodePowerShellCommand(WINDOWS_PS_SCRIPT),
-        ],
-        { timeoutMs: target.timeoutMs },
-      );
-    } else if (target.os === "darwin") {
-      res = await exec.execFile("ps", ["-axo", "pid=,comm=,pcpu=,rss=,etime="], {
-        timeoutMs: target.timeoutMs,
-      });
-    } else {
-      res = await exec.execFile("ps", ["-eo", "pid=,comm=,pcpu=,rss=,etime=", "--sort=-pcpu"], {
-        timeoutMs: target.timeoutMs,
-      });
-    }
-  } else {
-    const remoteCmd =
-      target.os === "windows"
-        ? `powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodePowerShellCommand(WINDOWS_PS_SCRIPT)}`
-        : target.os === "darwin"
-          ? DARWIN_PS_COMMAND
-          : LINUX_PS_COMMAND;
-    res = await runSshProbe(exec, target, remoteCmd);
-  }
+  const res =
+    target.transport === "local"
+      ? await execLocalProcessProbe(target, exec)
+      : await execRemoteProcessProbe(target, exec);
 
   const durationMs = Date.now() - startedAt;
-  if (res.timedOut || res.exitCode !== 0) {
+  if (res.timedOut || res.truncated || res.exitCode !== 0) {
     return {
       target: target.name,
       online: false,

@@ -87,13 +87,7 @@ function createFakeExec(): ExecPort {
         };
       }
       return {
-        stdout: [
-          "===REPO===",
-          "PATH=/srv/repos/demo",
-          "IS_WORKTREE=0",
-          "# branch.head feat/test",
-          "# branch.ab +1 -0",
-        ].join("\n"),
+        stdout: "===REPO===\t/srv/repos/demo\t0\tok\tfeat/test\t\t1\t0\t0\t\n",
         stderr: "",
         exitCode: 0,
         timedOut: false,

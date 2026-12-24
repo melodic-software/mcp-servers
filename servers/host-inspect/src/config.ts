@@ -9,7 +9,7 @@ export const DEFAULT_TIMEOUT_MS = 8000;
 export const CONFIG_ENV_VAR = "HOST_INSPECT_CONFIG";
 
 export type TargetOs = "linux" | "windows" | "darwin";
-export type TargetTransport = "local" | "ssh";
+type TargetTransport = "local" | "ssh";
 
 export interface TargetConfig {
   readonly name: string;
@@ -58,6 +58,14 @@ function validateSafePath(value: string, fieldName: string): void {
   }
 }
 
+function validateCommandString(value: string, context: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "" || UNSAFE_CMD_CHARS.test(trimmed)) {
+    throw new Error(`Invalid sshCommand ${context}.`);
+  }
+  return trimmed;
+}
+
 const RawTargetSchema = z.object({
   name: z
     .string()
@@ -78,6 +86,51 @@ const RawConfigSchema = z.object({
   targets: z.array(RawTargetSchema).min(1),
 });
 
+type RawTarget = z.infer<typeof RawTargetSchema>;
+
+function normalizeTarget(
+  raw: RawTarget,
+  defaults: {
+    readonly topSshCommand: string;
+    readonly defaultTimeoutMs: number;
+    readonly platform: NodeJS.Platform;
+  },
+): TargetConfig {
+  if (raw.transport === "ssh" && (raw.sshHost === undefined || !VALID_SSH_HOST.test(raw.sshHost))) {
+    throw new Error(
+      `Invalid sshHost for target "${raw.name}": must be non-empty, start with an alphanumeric character, and contain no whitespace or shell characters.`,
+    );
+  }
+
+  if (raw.reposRoot !== undefined) {
+    validateSafePath(raw.reposRoot, "reposRoot");
+  }
+
+  const worktreeRoots = raw.worktreeRoots ?? [];
+  for (const root of worktreeRoots) {
+    validateSafePath(root, "worktreeRoots");
+  }
+
+  const targetSshCommand = validateCommandString(
+    raw.sshCommand ?? defaults.topSshCommand,
+    `for target "${raw.name}"`,
+  );
+  const resolvedOs: TargetOs =
+    raw.os ?? (raw.transport === "local" ? detectLocalOs(defaults.platform) : "linux");
+
+  return {
+    name: raw.name,
+    ...(raw.label === undefined ? {} : { label: raw.label }),
+    transport: raw.transport,
+    ...(raw.sshHost === undefined ? {} : { sshHost: raw.sshHost }),
+    sshCommand: targetSshCommand,
+    os: resolvedOs,
+    ...(raw.reposRoot === undefined ? {} : { reposRoot: raw.reposRoot }),
+    worktreeRoots,
+    timeoutMs: raw.timeoutMs ?? defaults.defaultTimeoutMs,
+  };
+}
+
 export function parseHostInspectConfig(
   rawJson: string,
   platform: NodeJS.Platform = process.platform,
@@ -95,11 +148,10 @@ export function parseHostInspectConfig(
     throw new Error(`Invalid host-inspect config: ${parsed.error.issues[0]?.message ?? "schema"}`);
   }
 
-  const topSshCommand = (parsed.data.sshCommand ?? DEFAULT_SSH_COMMAND).trim();
-  if (topSshCommand === "" || UNSAFE_CMD_CHARS.test(topSshCommand)) {
-    throw new Error("Invalid sshCommand in host-inspect config.");
-  }
-
+  const topSshCommand = validateCommandString(
+    parsed.data.sshCommand ?? DEFAULT_SSH_COMMAND,
+    "in host-inspect config",
+  );
   const defaultTimeoutMs = parsed.data.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   const seenNames = new Set<string>();
   const targets: TargetConfig[] = [];
@@ -110,53 +162,13 @@ export function parseHostInspectConfig(
       throw new Error(`Duplicate target name in host-inspect config: ${raw.name}`);
     }
     seenNames.add(lowered);
-
-    if (raw.transport === "ssh") {
-      if (raw.sshHost === undefined || !VALID_SSH_HOST.test(raw.sshHost)) {
-        throw new Error(
-          `Invalid sshHost for target "${raw.name}": must be non-empty, start with an alphanumeric character, and contain no whitespace or shell characters.`,
-        );
-      }
-    }
-
-    if (raw.reposRoot !== undefined) {
-      validateSafePath(raw.reposRoot, "reposRoot");
-    }
-
-    const worktreeRoots = raw.worktreeRoots ?? [];
-    for (const root of worktreeRoots) {
-      validateSafePath(root, "worktreeRoots");
-    }
-
-    const targetSshCommand = (raw.sshCommand ?? topSshCommand).trim();
-    if (targetSshCommand === "" || UNSAFE_CMD_CHARS.test(targetSshCommand)) {
-      throw new Error(`Invalid sshCommand for target "${raw.name}".`);
-    }
-
-    const resolvedOs: TargetOs =
-      raw.os ?? (raw.transport === "local" ? detectLocalOs(platform) : "linux");
-
-    targets.push({
-      name: raw.name,
-      ...(raw.label === undefined ? {} : { label: raw.label }),
-      transport: raw.transport,
-      ...(raw.sshHost === undefined ? {} : { sshHost: raw.sshHost }),
-      sshCommand: targetSshCommand,
-      os: resolvedOs,
-      ...(raw.reposRoot === undefined ? {} : { reposRoot: raw.reposRoot }),
-      worktreeRoots,
-      timeoutMs: raw.timeoutMs ?? defaultTimeoutMs,
-    });
+    targets.push(normalizeTarget(raw, { topSshCommand, defaultTimeoutMs, platform }));
   }
 
-  return {
-    sshCommand: topSshCommand,
-    defaultTimeoutMs,
-    targets,
-  };
+  return { sshCommand: topSshCommand, defaultTimeoutMs, targets };
 }
 
-export const defaultConfigFsPort: ConfigFsPort = {
+const defaultConfigFsPort: ConfigFsPort = {
   async readFile(path: string): Promise<string | undefined> {
     try {
       return await readFile(path, "utf8");
@@ -169,7 +181,7 @@ export const defaultConfigFsPort: ConfigFsPort = {
   },
 };
 
-export const defaultConfigEnvPort: ConfigEnvPort = {
+const defaultConfigEnvPort: ConfigEnvPort = {
   get: (name) => process.env[name],
   homedir: () => homedir(),
   platform: () => process.platform,
@@ -187,14 +199,14 @@ export async function loadHostInspectConfig(
   const fs = options.fs ?? defaultConfigFsPort;
   const env = options.env ?? defaultConfigEnvPort;
   const explicitPath = options.configPath ?? env.get(CONFIG_ENV_VAR)?.trim();
-  const effectivePath =
-    explicitPath !== undefined && explicitPath !== ""
-      ? explicitPath
-      : join(env.homedir(), ".config", "host-inspect", "targets.json");
+  const hasExplicit = explicitPath !== undefined && explicitPath !== "";
+  const effectivePath = hasExplicit
+    ? explicitPath
+    : join(env.homedir(), ".config", "host-inspect", "targets.json");
 
   const raw = await fs.readFile(effectivePath);
   if (raw === undefined) {
-    if (explicitPath !== undefined && explicitPath !== "") {
+    if (hasExplicit) {
       throw new Error(`Host-inspect config file not found at ${effectivePath}`);
     }
     return {

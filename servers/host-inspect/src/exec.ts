@@ -1,10 +1,12 @@
 import { spawn } from "node:child_process";
+import os from "node:os";
 
 import type { TargetConfig } from "./config.ts";
 
-export interface ExecOptions {
+interface ExecOptions {
   readonly timeoutMs: number;
   readonly maxBufferBytes?: number | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
 }
 
 export interface ExecResult {
@@ -12,6 +14,7 @@ export interface ExecResult {
   readonly stderr: string;
   readonly exitCode: number | null;
   readonly timedOut: boolean;
+  readonly truncated?: boolean | undefined;
 }
 
 export interface ExecPort {
@@ -20,6 +23,14 @@ export interface ExecPort {
 
 const DEFAULT_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
+function resolveSafeCwd(): string {
+  try {
+    return os.homedir();
+  } catch {
+    return os.tmpdir();
+  }
+}
+
 export const nodeExecPort: ExecPort = {
   execFile(file, args, options): Promise<ExecResult> {
     const maxBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
@@ -27,6 +38,12 @@ export const nodeExecPort: ExecPort = {
       const child = spawn(file, args, {
         shell: false,
         windowsHide: true,
+        cwd: resolveSafeCwd(),
+        env: {
+          ...process.env,
+          NoDefaultCurrentDirectoryInExePath: "1",
+          ...(options.env ?? {}),
+        },
         stdio: ["ignore", "pipe", "pipe"],
       });
 
@@ -34,34 +51,47 @@ export const nodeExecPort: ExecPort = {
       const stderrChunks: Buffer[] = [];
       let stdoutSize = 0;
       let stderrSize = 0;
+      let truncated = false;
       let timedOut = false;
       let settled = false;
+      let killTimer: NodeJS.Timeout | undefined;
 
       const finish = (exitCode: number | null, extraError?: string): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (killTimer !== undefined) clearTimeout(killTimer);
         const stderrText = Buffer.concat(stderrChunks).toString("utf8");
         resolve({
           stdout: Buffer.concat(stdoutChunks).toString("utf8"),
           stderr: extraError ? `${stderrText}\n${extraError}`.trim() : stderrText,
           exitCode,
           timedOut,
+          ...(truncated ? { truncated: true } : {}),
         });
       };
 
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGTERM");
-        setTimeout(() => child.kill("SIGKILL"), 500).unref();
+        killTimer = setTimeout(() => {
+          child.kill("SIGKILL");
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          finish(null);
+        }, 500);
+        killTimer.unref();
       }, options.timeoutMs);
       timer.unref();
 
       child.stdout?.on("data", (chunk: Buffer) => {
-        if (stdoutSize + chunk.length <= maxBytes) {
-          stdoutChunks.push(chunk);
-          stdoutSize += chunk.length;
+        if (truncated) return;
+        if (stdoutSize + chunk.length > maxBytes) {
+          truncated = true;
+          return;
         }
+        stdoutChunks.push(chunk);
+        stdoutSize += chunk.length;
       });
 
       child.stderr?.on("data", (chunk: Buffer) => {
@@ -86,7 +116,7 @@ export function encodePowerShellCommand(script: string): string {
   return Buffer.from(script, "utf16le").toString("base64");
 }
 
-export function buildSshArgs(target: TargetConfig, remoteCommand: string): readonly string[] {
+function buildSshArgs(target: TargetConfig, remoteCommand: string): readonly string[] {
   if (target.sshHost === undefined) {
     throw new Error(`Target "${target.name}" is missing sshHost.`);
   }
@@ -96,6 +126,10 @@ export function buildSshArgs(target: TargetConfig, remoteCommand: string): reado
     "-T",
     "-o",
     "BatchMode=yes",
+    "-o",
+    "ControlMaster=no",
+    "-o",
+    "ControlPath=none",
     "-o",
     `ConnectTimeout=${connectTimeoutSec}`,
     "-o",
@@ -118,6 +152,9 @@ export async function runSshProbe(
 export function formatExecError(result: ExecResult): string {
   if (result.timedOut) {
     return "Probe timed out before target responded.";
+  }
+  if (result.truncated) {
+    return "Probe output exceeded maximum buffer limit and was truncated.";
   }
   const detail = result.stderr
     .trim()

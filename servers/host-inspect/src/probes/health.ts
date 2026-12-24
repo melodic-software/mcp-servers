@@ -11,20 +11,20 @@ import {
   runSshProbe,
 } from "../exec.ts";
 
-export interface MemoryHealth {
+interface MemoryHealth {
   readonly totalMb: number;
   readonly availableMb: number;
   readonly usedPercent: number;
 }
 
-export interface DiskHealth {
+interface DiskHealth {
   readonly mount: string;
   readonly totalGb: number;
   readonly availableGb: number;
   readonly usedPercent: number;
 }
 
-export interface BatteryHealth {
+interface BatteryHealth {
   readonly percent: number;
   readonly status: string;
   readonly onAcPower: boolean;
@@ -77,7 +77,11 @@ const DARWIN_HEALTH_COMMAND = `sh -c ${shellSingleQuote(
     'printf "UNAME=%s\\n" "$(uname -srm)"',
     'printf "CPUS=%s\\n" "$(sysctl -n hw.ncpu 2>/dev/null || echo 0)"',
     `printf "LOADAVG=%s\\n" "$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}')"`,
+    `boot=$(sysctl -n kern.boottime 2>/dev/null | awk -F'sec = ' 'NF>1{split($2,a,","); print a[1]}'); now=$(date +%s); [ -n "$boot" ] && printf "UPTIME=%s\\n" $((now - boot))`,
+    `total_b=$(sysctl -n hw.memsize 2>/dev/null || echo 0); [ "$total_b" -gt 0 ] 2>/dev/null && printf "MEM_TOTAL_KB=%s\\n" $((total_b / 1024))`,
+    `vm_stat 2>/dev/null | awk 'NR==1 && /page size of/{gsub(/[^0-9]/,""); ps=$0} /Pages (free|inactive|speculative):/{gsub(/\\./,"",$NF); avail+=$NF} END{if(ps>0 && avail>0) print "MEM_AVAIL_KB="int((avail*ps)/1024)}'`,
     `df -Pk / 2>/dev/null | awk 'NR==2{print "DISK_ROOT="$2" "$3" "$4" "$5}'`,
+    `pmset -g batt 2>/dev/null | awk 'NR==1{ac=(/AC Power/?1:0)} /[0-9]+%/{match($0,/[0-9]+%/); pct=substr($0,RSTART,RLENGTH-1); st=(/discharging/?"Discharging":(/charging/?"Charging":"AC")); print "BATTERY_CAPACITY="pct; print "BATTERY_STATUS="st; print "AC_ONLINE="ac; exit}'`,
   ].join("; "),
 )}`;
 
@@ -120,6 +124,18 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function offlineHealth(target: TargetConfig, durationMs: number, error: string): HostHealthResult {
+  return {
+    target: target.name,
+    ...(target.label === undefined ? {} : { label: target.label }),
+    transport: target.transport,
+    os: target.os,
+    online: false,
+    durationMs,
+    error,
+  };
+}
+
 function parseKeyValues(stdout: string): Map<string, string> {
   const map = new Map<string, string>();
   for (const line of stdout.split(/\r?\n/)) {
@@ -148,6 +164,36 @@ function parseDiskLine(raw: string | undefined): DiskHealth | undefined {
   };
 }
 
+function parsePosixMemory(kv: Map<string, string>): MemoryHealth | undefined {
+  const totalKb = Number(kv.get("MEM_TOTAL_KB"));
+  const availKb = Number(kv.get("MEM_AVAIL_KB"));
+  if (!Number.isFinite(totalKb) || totalKb <= 0 || !Number.isFinite(availKb)) {
+    return undefined;
+  }
+  return {
+    totalMb: Math.round(totalKb / 1024),
+    availableMb: Math.round(availKb / 1024),
+    usedPercent: round1(((totalKb - availKb) / totalKb) * 100),
+  };
+}
+
+function parsePosixBattery(kv: Map<string, string>): BatteryHealth | undefined {
+  const batCapRaw = kv.get("BATTERY_CAPACITY");
+  const batCap = batCapRaw !== undefined && batCapRaw !== "" ? Number(batCapRaw) : Number.NaN;
+  if (!Number.isFinite(batCap)) return undefined;
+  const status = kv.get("BATTERY_STATUS") || "Unknown";
+  const acRaw = kv.get("AC_ONLINE");
+  const lowered = status.toLowerCase();
+  const onAcPower = acRaw === "1" || lowered === "charging" || lowered === "full";
+  return { percent: batCap, status, onAcPower };
+}
+
+function parseLoadAvg(raw: string | undefined): readonly [number, number, number] | undefined {
+  const parts = (raw ?? "").trim().split(/\s+/).slice(0, 3).map(Number);
+  if (parts.length !== 3 || !parts.every(Number.isFinite)) return undefined;
+  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+}
+
 function parsePosixHealth(
   target: TargetConfig,
   stdout: string,
@@ -155,38 +201,12 @@ function parsePosixHealth(
 ): HostHealthResult {
   const kv = parseKeyValues(stdout);
   const uptimeFirst = Number((kv.get("UPTIME") ?? "").split(/\s+/)[0]);
-  const loadParts = (kv.get("LOADAVG") ?? "").trim().split(/\s+/).slice(0, 3).map(Number);
-  const loadAvg: readonly [number, number, number] | undefined =
-    loadParts.length === 3 && loadParts.every(Number.isFinite)
-      ? [loadParts[0] ?? 0, loadParts[1] ?? 0, loadParts[2] ?? 0]
-      : undefined;
-
-  const totalKb = Number(kv.get("MEM_TOTAL_KB"));
-  const availKb = Number(kv.get("MEM_AVAIL_KB"));
-  let memory: MemoryHealth | undefined;
-  if (Number.isFinite(totalKb) && totalKb > 0 && Number.isFinite(availKb)) {
-    const totalMb = Math.round(totalKb / 1024);
-    const availableMb = Math.round(availKb / 1024);
-    memory = {
-      totalMb,
-      availableMb,
-      usedPercent: round1(((totalKb - availKb) / totalKb) * 100),
-    };
-  }
-
+  const loadAvg = parseLoadAvg(kv.get("LOADAVG"));
+  const memory = parsePosixMemory(kv);
   const rootDisk = parseDiskLine(kv.get("DISK_ROOT"));
-  const batCapRaw = kv.get("BATTERY_CAPACITY");
-  const batCap = batCapRaw !== undefined && batCapRaw !== "" ? Number(batCapRaw) : Number.NaN;
-  let battery: BatteryHealth | undefined;
-  if (Number.isFinite(batCap)) {
-    const status = kv.get("BATTERY_STATUS") || "Unknown";
-    const acRaw = kv.get("AC_ONLINE");
-    const onAcPower =
-      acRaw === "1" || status.toLowerCase() === "charging" || status.toLowerCase() === "full";
-    battery = { percent: batCap, status, onAcPower };
-  }
-
+  const battery = parsePosixBattery(kv);
   const cpuCount = Number(kv.get("CPUS"));
+
   return {
     target: target.name,
     ...(target.label === undefined ? {} : { label: target.label }),
@@ -219,31 +239,35 @@ interface RawWindowsHealth {
   battery?: BatteryHealth | null;
 }
 
+function parseWindowsMemory(parsed: RawWindowsHealth): MemoryHealth | undefined {
+  if (
+    typeof parsed.memTotalMb !== "number" ||
+    parsed.memTotalMb <= 0 ||
+    typeof parsed.memAvailableMb !== "number"
+  ) {
+    return undefined;
+  }
+  return {
+    totalMb: Math.round(parsed.memTotalMb),
+    availableMb: Math.round(parsed.memAvailableMb),
+    usedPercent: round1(((parsed.memTotalMb - parsed.memAvailableMb) / parsed.memTotalMb) * 100),
+  };
+}
+
+function normalizeWindowsDisks(raw: RawWindowsHealth["disks"]): readonly DiskHealth[] | undefined {
+  if (raw === undefined) return undefined;
+  return Array.isArray(raw) ? raw : [raw];
+}
+
 function parseWindowsHealth(
   target: TargetConfig,
   stdout: string,
   durationMs: number,
 ): HostHealthResult {
-  const trimmed = stdout.trim();
-  const parsed = JSON.parse(trimmed) as RawWindowsHealth;
-  const disks =
-    parsed.disks === undefined
-      ? undefined
-      : Array.isArray(parsed.disks)
-        ? parsed.disks
-        : [parsed.disks];
-  const memory: MemoryHealth | undefined =
-    typeof parsed.memTotalMb === "number" &&
-    parsed.memTotalMb > 0 &&
-    typeof parsed.memAvailableMb === "number"
-      ? {
-          totalMb: Math.round(parsed.memTotalMb),
-          availableMb: Math.round(parsed.memAvailableMb),
-          usedPercent: round1(
-            ((parsed.memTotalMb - parsed.memAvailableMb) / parsed.memTotalMb) * 100,
-          ),
-        }
-      : undefined;
+  const parsed = JSON.parse(stdout.trim()) as RawWindowsHealth;
+  const disks = normalizeWindowsDisks(parsed.disks);
+  const memory = parseWindowsMemory(parsed);
+  const kernel = [parsed.osCaption, parsed.osVersion].filter(Boolean).join(" ") || undefined;
 
   return {
     target: target.name,
@@ -253,46 +277,57 @@ function parseWindowsHealth(
     online: true,
     durationMs,
     hostname: parsed.hostname,
-    kernel: [parsed.osCaption, parsed.osVersion].filter(Boolean).join(" ") || undefined,
+    kernel,
     uptimeSeconds: parsed.uptimeSeconds,
     cpuCount: parsed.cpuCount,
     ...(typeof parsed.cpuLoadPercent === "number" ? { cpuLoadPercent: parsed.cpuLoadPercent } : {}),
     ...(memory === undefined ? {} : { memory }),
     ...(disks === undefined ? {} : { disks }),
-    ...(parsed.battery === null || parsed.battery === undefined ? {} : { battery: parsed.battery }),
+    ...(parsed.battery == null ? {} : { battery: parsed.battery }),
   };
 }
 
-async function readLocalLinuxBattery(): Promise<BatteryHealth | undefined> {
+async function readTrimmedOptional(filePath: string): Promise<string | undefined> {
   try {
-    const entries = await readdir("/sys/class/power_supply");
-    const batName = entries.find((e) => e.startsWith("BAT"));
-    if (batName === undefined) return undefined;
-    const capText = await readFile(join("/sys/class/power_supply", batName, "capacity"), "utf8");
-    const percent = Number(capText.trim());
-    if (!Number.isFinite(percent)) return undefined;
-    let status = "Unknown";
-    try {
-      status = (await readFile(join("/sys/class/power_supply", batName, "status"), "utf8")).trim();
-    } catch {
-      status = "Unknown";
-    }
-    const acName = entries.find((e) => e.startsWith("AC") || e.startsWith("ADP"));
-    let onAcPower = status.toLowerCase() === "charging" || status.toLowerCase() === "full";
-    if (acName !== undefined) {
-      try {
-        const acVal = (
-          await readFile(join("/sys/class/power_supply", acName, "online"), "utf8")
-        ).trim();
-        onAcPower = acVal === "1";
-      } catch {
-        onAcPower = status.toLowerCase() === "charging" || status.toLowerCase() === "full";
-      }
-    }
-    return { percent, status, onAcPower };
+    return (await readFile(filePath, "utf8")).trim();
   } catch {
     return undefined;
   }
+}
+
+async function readLocalLinuxBattery(): Promise<BatteryHealth | undefined> {
+  let entries: string[];
+  try {
+    entries = await readdir("/sys/class/power_supply");
+  } catch {
+    return undefined;
+  }
+
+  const batName = entries.find((e) => e.startsWith("BAT"));
+  if (batName === undefined) return undefined;
+  const capText = await readTrimmedOptional(join("/sys/class/power_supply", batName, "capacity"));
+  const percent = capText === undefined ? Number.NaN : Number(capText);
+  if (!Number.isFinite(percent)) return undefined;
+
+  const status =
+    (await readTrimmedOptional(join("/sys/class/power_supply", batName, "status"))) ?? "Unknown";
+  const acName = entries.find((e) => e.startsWith("AC") || e.startsWith("ADP"));
+  const acVal =
+    acName === undefined
+      ? undefined
+      : await readTrimmedOptional(join("/sys/class/power_supply", acName, "online"));
+  const lowered = status.toLowerCase();
+  const onAcPower =
+    acVal === undefined ? lowered === "charging" || lowered === "full" : acVal === "1";
+  return { percent, status, onAcPower };
+}
+
+async function readLocalAvailableMb(): Promise<number> {
+  const fallback = Math.round(os.freemem() / (1024 * 1024));
+  if (process.platform !== "linux") return fallback;
+  const meminfo = await readTrimmedOptional("/proc/meminfo");
+  const match = meminfo === undefined ? null : /^MemAvailable:\s+(\d+)/m.exec(meminfo);
+  return match?.[1] === undefined ? fallback : Math.round(Number(match[1]) / 1024);
 }
 
 async function probeLocalHealth(
@@ -308,34 +343,14 @@ async function probeLocalHealth(
       { timeoutMs: target.timeoutMs },
     );
     const durationMs = Date.now() - startedAt;
-    if (res.timedOut || res.exitCode !== 0) {
-      return {
-        target: target.name,
-        ...(target.label === undefined ? {} : { label: target.label }),
-        transport: target.transport,
-        os: target.os,
-        online: false,
-        durationMs,
-        error: formatExecError(res),
-      };
+    if (res.timedOut || res.truncated || res.exitCode !== 0) {
+      return offlineHealth(target, durationMs, formatExecError(res));
     }
     return parseWindowsHealth(target, res.stdout, durationMs);
   }
 
   const totalMb = Math.round(os.totalmem() / (1024 * 1024));
-  let availableMb = Math.round(os.freemem() / (1024 * 1024));
-  if (process.platform === "linux") {
-    try {
-      const meminfo = await readFile("/proc/meminfo", "utf8");
-      const match = /^MemAvailable:\s+(\d+)/m.exec(meminfo);
-      if (match?.[1] !== undefined) {
-        availableMb = Math.round(Number(match[1]) / 1024);
-      }
-    } catch {
-      availableMb = Math.round(os.freemem() / (1024 * 1024));
-    }
-  }
-
+  const availableMb = await readLocalAvailableMb();
   const df = await exec.execFile("df", ["-Pk", "/"], {
     timeoutMs: Math.min(3000, target.timeoutMs),
   });
@@ -377,44 +392,33 @@ export async function probeHostHealth(
   const exec = options.exec ?? nodeExecPort;
   const startedAt = Date.now();
 
-  if (target.transport === "local") {
-    return await probeLocalHealth(target, exec, startedAt);
-  }
-
-  const remoteCmd =
-    target.os === "windows"
-      ? `powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodePowerShellCommand(WINDOWS_HEALTH_PS)}`
-      : target.os === "darwin"
-        ? DARWIN_HEALTH_COMMAND
-        : LINUX_HEALTH_COMMAND;
-
-  const res = await runSshProbe(exec, target, remoteCmd);
-  const durationMs = Date.now() - startedAt;
-  if (res.timedOut || res.exitCode !== 0) {
-    return {
-      target: target.name,
-      ...(target.label === undefined ? {} : { label: target.label }),
-      transport: target.transport,
-      os: target.os,
-      online: false,
-      durationMs,
-      error: formatExecError(res),
-    };
-  }
-
   try {
+    if (target.transport === "local") {
+      return await probeLocalHealth(target, exec, startedAt);
+    }
+
+    const remoteCmd =
+      target.os === "windows"
+        ? `powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encodePowerShellCommand(WINDOWS_HEALTH_PS)}`
+        : target.os === "darwin"
+          ? DARWIN_HEALTH_COMMAND
+          : LINUX_HEALTH_COMMAND;
+
+    const res = await runSshProbe(exec, target, remoteCmd);
+    const durationMs = Date.now() - startedAt;
+    if (res.timedOut || res.truncated || res.exitCode !== 0) {
+      return offlineHealth(target, durationMs, formatExecError(res));
+    }
+
     return target.os === "windows"
       ? parseWindowsHealth(target, res.stdout, durationMs)
       : parsePosixHealth(target, res.stdout, durationMs);
   } catch (error) {
-    return {
-      target: target.name,
-      ...(target.label === undefined ? {} : { label: target.label }),
-      transport: target.transport,
-      os: target.os,
-      online: false,
+    const durationMs = Date.now() - startedAt;
+    return offlineHealth(
+      target,
       durationMs,
-      error: `Failed to parse health output: ${error instanceof Error ? error.message : String(error)}`,
-    };
+      `Failed to parse health output: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
