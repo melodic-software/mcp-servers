@@ -42,6 +42,18 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
       assert.equal(parsed.results[0]?.target, "local");
       assert.equal(parsed.results[0]?.online, true);
       assert.ok((parsed.results[0]?.cpuCount ?? 0) >= 1);
+
+      const procs = await client.callTool({
+        name: "get_active_processes",
+        arguments: { limit: 3 },
+      });
+      assert.equal(procs.isError ?? false, false);
+      const procContent = procs.content as Array<{ type: string; text?: string }>;
+      const procParsed = JSON.parse(procContent[0]?.text ?? "{}") as {
+        results: Array<{ online: boolean; processes: unknown[] }>;
+      };
+      assert.equal(procParsed.results[0]?.online, true);
+      assert.ok((procParsed.results[0]?.processes.length ?? 0) >= 1);
     } finally {
       await client.close();
     }

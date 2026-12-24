@@ -53,8 +53,14 @@ function detectLocalOs(platform: NodeJS.Platform): TargetOs {
 }
 
 function validateSafePath(value: string, fieldName: string): void {
-  if (value.trim() === "" || UNSAFE_PATH_CHARS.test(value)) {
+  const trimmed = value.trim();
+  if (trimmed === "" || UNSAFE_PATH_CHARS.test(value)) {
     throw new Error(`Invalid ${fieldName}: contains empty value or forbidden shell characters.`);
+  }
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    throw new Error(
+      `Invalid ${fieldName}: tilde (~) paths are not expanded; specify an absolute path instead.`,
+    );
   }
 }
 

@@ -71,19 +71,19 @@ const LINUX_HEALTH_COMMAND = `sh -c ${shellSingleQuote(
   ].join("; "),
 )}`;
 
-const DARWIN_HEALTH_COMMAND = `sh -c ${shellSingleQuote(
-  [
-    'printf "HOSTNAME=%s\\n" "$(hostname)"',
-    'printf "UNAME=%s\\n" "$(uname -srm)"',
-    'printf "CPUS=%s\\n" "$(sysctl -n hw.ncpu 2>/dev/null || echo 0)"',
-    `printf "LOADAVG=%s\\n" "$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}')"`,
-    `boot=$(sysctl -n kern.boottime 2>/dev/null | awk -F'sec = ' 'NF>1{split($2,a,","); print a[1]}'); now=$(date +%s); [ -n "$boot" ] && printf "UPTIME=%s\\n" $((now - boot))`,
-    `total_b=$(sysctl -n hw.memsize 2>/dev/null || echo 0); [ "$total_b" -gt 0 ] 2>/dev/null && printf "MEM_TOTAL_KB=%s\\n" $((total_b / 1024))`,
-    `vm_stat 2>/dev/null | awk 'NR==1 && /page size of/{gsub(/[^0-9]/,""); ps=$0} /Pages (free|inactive|speculative):/{gsub(/\\./,"",$NF); avail+=$NF} END{if(ps>0 && avail>0) print "MEM_AVAIL_KB="int((avail*ps)/1024)}'`,
-    `df -Pk / 2>/dev/null | awk 'NR==2{print "DISK_ROOT="$2" "$3" "$4" "$5}'`,
-    `pmset -g batt 2>/dev/null | awk 'NR==1{ac=(/AC Power/?1:0)} /[0-9]+%/{match($0,/[0-9]+%/); pct=substr($0,RSTART,RLENGTH-1); st=(/discharging/?"Discharging":(/charging/?"Charging":"AC")); print "BATTERY_CAPACITY="pct; print "BATTERY_STATUS="st; print "AC_ONLINE="ac; exit}'`,
-  ].join("; "),
-)}`;
+const DARWIN_HEALTH_SCRIPT = [
+  'printf "HOSTNAME=%s\\n" "$(hostname)"',
+  'printf "UNAME=%s\\n" "$(uname -srm)"',
+  'printf "CPUS=%s\\n" "$(sysctl -n hw.ncpu 2>/dev/null || echo 0)"',
+  `printf "LOADAVG=%s\\n" "$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}')"`,
+  `boot=$(sysctl -n kern.boottime 2>/dev/null | awk -F'sec = ' 'NF>1{split($2,a,","); print a[1]}'); now=$(date +%s); [ -n "$boot" ] && printf "UPTIME=%s\\n" $((now - boot))`,
+  `total_b=$(sysctl -n hw.memsize 2>/dev/null || echo 0); [ "$total_b" -gt 0 ] 2>/dev/null && printf "MEM_TOTAL_KB=%s\\n" $((total_b / 1024))`,
+  `vm_stat 2>/dev/null | awk 'NR==1 && /page size of/{gsub(/[^0-9]/,""); ps=$0} /Pages (free|inactive|speculative):/{gsub(/\\./,"",$NF); avail+=$NF} END{if(ps>0 && avail>0) print "MEM_AVAIL_KB="int((avail*ps)/1024)}'`,
+  `df -Pk / 2>/dev/null | awk 'NR==2{print "DISK_ROOT="$2" "$3" "$4" "$5}'`,
+  `pmset -g batt 2>/dev/null | awk 'NR==1{ac=(/AC Power/?1:0)} /[0-9]+%/{match($0,/[0-9]+%/); pct=substr($0,RSTART,RLENGTH-1); st=(/discharging/?"Discharging":(/charging/?"Charging":"AC")); print "BATTERY_CAPACITY="pct; print "BATTERY_STATUS="st; print "AC_ONLINE="ac; exit}'`,
+].join("; ");
+
+const DARWIN_HEALTH_COMMAND = `sh -c ${shellSingleQuote(DARWIN_HEALTH_SCRIPT)}`;
 
 const WINDOWS_HEALTH_PS = `
 $ProgressPreference = 'SilentlyContinue'
@@ -330,23 +330,49 @@ async function readLocalAvailableMb(): Promise<number> {
   return match?.[1] === undefined ? fallback : Math.round(Number(match[1]) / 1024);
 }
 
+async function probeLocalWindowsHealth(
+  target: TargetConfig,
+  exec: ExecPort,
+  startedAt: number,
+): Promise<HostHealthResult> {
+  const encoded = encodePowerShellCommand(WINDOWS_HEALTH_PS);
+  const res = await exec.execFile(
+    "powershell",
+    ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-EncodedCommand", encoded],
+    { timeoutMs: target.timeoutMs },
+  );
+  const durationMs = Date.now() - startedAt;
+  if (res.timedOut || res.truncated || res.exitCode !== 0) {
+    return offlineHealth(target, durationMs, formatExecError(res));
+  }
+  return parseWindowsHealth(target, res.stdout, durationMs);
+}
+
+async function probeLocalDarwinHealth(
+  target: TargetConfig,
+  exec: ExecPort,
+  startedAt: number,
+): Promise<HostHealthResult> {
+  const res = await exec.execFile("sh", ["-c", DARWIN_HEALTH_SCRIPT], {
+    timeoutMs: target.timeoutMs,
+  });
+  const durationMs = Date.now() - startedAt;
+  if (res.timedOut || res.truncated || res.exitCode !== 0) {
+    return offlineHealth(target, durationMs, formatExecError(res));
+  }
+  return parsePosixHealth(target, res.stdout, durationMs);
+}
+
 async function probeLocalHealth(
   target: TargetConfig,
   exec: ExecPort,
   startedAt: number,
 ): Promise<HostHealthResult> {
   if (target.os === "windows" && process.platform === "win32") {
-    const encoded = encodePowerShellCommand(WINDOWS_HEALTH_PS);
-    const res = await exec.execFile(
-      "powershell",
-      ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-EncodedCommand", encoded],
-      { timeoutMs: target.timeoutMs },
-    );
-    const durationMs = Date.now() - startedAt;
-    if (res.timedOut || res.truncated || res.exitCode !== 0) {
-      return offlineHealth(target, durationMs, formatExecError(res));
-    }
-    return parseWindowsHealth(target, res.stdout, durationMs);
+    return await probeLocalWindowsHealth(target, exec, startedAt);
+  }
+  if (target.os === "darwin" && process.platform === "darwin") {
+    return await probeLocalDarwinHealth(target, exec, startedAt);
   }
 
   const totalMb = Math.round(os.totalmem() / (1024 * 1024));

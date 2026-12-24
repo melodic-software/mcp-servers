@@ -28,9 +28,11 @@ export interface GitWorkspacesResult {
   readonly target: string;
   readonly online: boolean;
   readonly durationMs: number;
+  readonly partial?: boolean | undefined;
   readonly error?: string | undefined;
   readonly scannedCount: number;
   readonly failedCount: number;
+  readonly unavailableRoots?: readonly string[] | undefined;
   readonly workspaces: readonly GitWorkspaceSummary[];
 }
 
@@ -43,9 +45,9 @@ export interface ProbeWorkspacesOptions {
 const DEFAULT_BRANCHES = new Set(["main", "master"]);
 const MAX_SCAN_DEPTH = 4;
 const LOCAL_GIT_CONCURRENCY = 8;
-const FILTER_HOOK_PATTERN = /^filter\.[^.]+\.(clean|process)=/m;
+const REPO_FILTER_HOOK_PATTERN = /^(local|worktree)\tfilter\..*\.(clean|process)=/m;
 const FILTER_SKIP_REASON =
-  "Repository defines custom Git filter hooks (filter.*.clean or filter.*.process); skipped for read-only safety.";
+  "Repository defines repo-local Git filter hooks (filter.*.clean or filter.*.process); skipped for read-only safety.";
 const SKIP_DIRS = new Set([
   "node_modules",
   ".git",
@@ -142,7 +144,7 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
       dirtyCount: 0,
       isDetached: false,
       isWorktree,
-      error: `git status failed (${statusKind})`,
+      error: `git probe failed (${statusKind})`,
     };
   }
 
@@ -163,16 +165,25 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
   };
 }
 
-function parseRemoteWorkspaceSummaries(stdout: string): GitWorkspaceSummary[] {
-  const results: GitWorkspaceSummary[] = [];
+function parseRemoteOutput(stdout: string): {
+  readonly workspaces: GitWorkspaceSummary[];
+  readonly unavailableRoots: string[];
+} {
+  const workspaces: GitWorkspaceSummary[] = [];
+  const unavailableRoots: string[] = [];
   for (const line of stdout.split(/\r?\n/)) {
+    if (line.startsWith("===UNAVAILABLE===\t")) {
+      const root = line.slice("===UNAVAILABLE===\t".length).trim();
+      if (root !== "") unavailableRoots.push(root);
+      continue;
+    }
     if (!line.startsWith("===REPO===\t")) continue;
     const summary = parseSummaryLine(line);
     if (summary !== undefined) {
-      results.push(summary);
+      workspaces.push(summary);
     }
   }
-  return results;
+  return { workspaces, unavailableRoots };
 }
 
 function shellSingleQuote(value: string): string {
@@ -184,8 +195,13 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
     'd="$1"',
     "wt=0",
     '[ -f "$d/.git" ] && wt=1',
-    'cfg="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -C "$d" config --list --includes 2>/dev/null || true)"',
-    'if printf "%s\\n" "$cfg" | grep -Eq "^filter\\.[^.]+\\.(clean|process)="; then',
+    'cfg="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -C "$d" config --show-scope --list --includes 2>/dev/null)"',
+    "crc=$?",
+    'if [ "$crc" -ne 0 ]; then',
+    '  printf "===REPO===\\t%s\\t%s\\tconfig-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$crc"',
+    "  exit 0",
+    "fi",
+    'if printf "%s\\n" "$cfg" | grep -Eq "^(local|worktree)[[:space:]]+filter\\..*\\.(clean|process)="; then',
     '  printf "===REPO===\\t%s\\t%s\\tfilter\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
     "  exit 0",
     "fi",
@@ -199,19 +215,38 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
   ].join("\n");
 
   return [
+    'tmp="$(mktemp)"',
+    "trap 'rm -f \"$tmp\"' EXIT",
+    "count=0",
+    "seen_list=''",
     "walk() {",
     '  local d="$1" depth="$2" child',
-    '  if [ -e "$d/.git" ]; then printf "%s\\0" "$d"; return; fi',
+    `  [ "$count" -ge ${maxRepos} ] && return`,
+    '  if [ -e "$d/.git" ]; then',
+    '    case "$seen_list" in *"|$d|"*) return ;; esac',
+    '    seen_list="$seen_list|$d|"',
+    '    printf "%s\\0" "$d" >> "$tmp"',
+    "    count=$((count + 1))",
+    "    return",
+    "  fi",
     `  [ "$depth" -ge ${MAX_SCAN_DEPTH} ] && return`,
     '  for child in "$d"/*; do',
+    `    [ "$count" -ge ${maxRepos} ] && return`,
     '    [ -d "$child" ] && [ ! -L "$child" ] || continue',
     '    case "$child" in */node_modules|*/dist|*/bin|*/obj|*/target|*/.work|*/.venv|*/__pycache__) continue ;; esac',
     '    walk "$child" $((depth + 1))',
     "  done",
     "}",
     'for root in "$@"; do',
-    '  [ -d "$root" ] && [ ! -L "$root" ] && walk "$root" 0',
-    `done | sort -zu | head -z -n ${maxRepos} | xargs -0 -r -P 8 -I{} sh -c ${shellSingleQuote(innerProbe)} _ {}`,
+    '  if [ ! -d "$root" ] || [ -L "$root" ] || [ ! -r "$root" ]; then',
+    '    printf "===UNAVAILABLE===\\t%s\\n" "$root"',
+    "    continue",
+    "  fi",
+    '  walk "$root" 0',
+    "done",
+    'if [ "$count" -gt 0 ]; then',
+    `  xargs -0 -P 8 -I{} sh -c ${shellSingleQuote(innerProbe)} _ {} < "$tmp"`,
+    "fi",
   ].join("\n");
 }
 
@@ -240,15 +275,23 @@ $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer
 $count = 0
 foreach ($root in $roots) {
   if ($count -ge ${maxRepos}) { break }
-  if (-not (Test-Path -LiteralPath $root)) { continue }
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+    Write-Output ("===UNAVAILABLE===\`t" + $root)
+    continue
+  }
   Get-ChildItem -LiteralPath $root -Force -Recurse -Depth ${MAX_SCAN_DEPTH} -Filter '.git' -ErrorAction SilentlyContinue | ForEach-Object {
     if ($count -ge ${maxRepos}) { return }
     $d = Split-Path -LiteralPath $_.FullName
     if ([string]::IsNullOrEmpty($d) -or -not $seen.Add($d)) { return }
     $count++
     $wt = if ($_.PSIsContainer) { '0' } else { '1' }
-    $cfg = (& git --no-optional-locks -C $d config --list --includes 2>$null) -join "\`n"
-    if ($cfg -match '(?m)^filter\\.[^.]+\\.(clean|process)=') {
+    $cfgLines = @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+      Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tconfig-exit-" + $LASTEXITCODE + "\`t\`t\`t0\`t0\`t0\`t")
+      return
+    }
+    $cfg = $cfgLines -join "\`n"
+    if ($cfg -match '(?m)^(local|worktree)\\tfilter\\..*\\.(clean|process)=') {
       Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t")
       return
     }
@@ -280,31 +323,40 @@ async function resolveIsWorktree(dir: string, gitEntry: Dirent): Promise<boolean
   }
 }
 
+interface DiscoveryState {
+  readonly seen: Set<string>;
+  readonly out: Array<{ readonly path: string; readonly isWorktree: boolean }>;
+  readonly limit: number;
+}
+
 async function discoverLocalGitDirs(
   dir: string,
   depth: number,
-  out: Array<{ readonly path: string; readonly isWorktree: boolean }>,
-  limit: number,
-): Promise<void> {
-  if (out.length >= limit || depth > MAX_SCAN_DEPTH) return;
+  state: DiscoveryState,
+): Promise<boolean> {
+  if (state.out.length >= state.limit || depth > MAX_SCAN_DEPTH) return true;
   let entries: Dirent[];
   try {
     entries = await readdir(dir, { withFileTypes: true });
   } catch {
-    return;
+    return false;
   }
 
   const gitEntry = entries.find((entry) => entry.name === ".git");
   if (gitEntry !== undefined) {
-    out.push({ path: dir, isWorktree: await resolveIsWorktree(dir, gitEntry) });
-    return;
+    if (!state.seen.has(dir)) {
+      state.seen.add(dir);
+      state.out.push({ path: dir, isWorktree: await resolveIsWorktree(dir, gitEntry) });
+    }
+    return true;
   }
 
   for (const entry of entries) {
-    if (out.length >= limit) return;
+    if (state.out.length >= state.limit) return true;
     if (!entry.isDirectory() || entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
-    await discoverLocalGitDirs(join(dir, entry.name), depth + 1, out, limit);
+    await discoverLocalGitDirs(join(dir, entry.name), depth + 1, state);
   }
+  return true;
 }
 
 function collectRoots(target: TargetConfig): string[] {
@@ -316,6 +368,22 @@ function collectRoots(target: TargetConfig): string[] {
   return roots;
 }
 
+function makeErrorSummary(
+  item: { readonly path: string; readonly isWorktree: boolean },
+  error: string,
+): GitWorkspaceSummary {
+  return {
+    path: item.path,
+    branch: "(error)",
+    ahead: 0,
+    behind: 0,
+    dirtyCount: 0,
+    isDetached: false,
+    isWorktree: item.isWorktree,
+    error,
+  };
+}
+
 async function inspectLocalRepo(
   item: { readonly path: string; readonly isWorktree: boolean },
   exec: ExecPort,
@@ -324,10 +392,13 @@ async function inspectLocalRepo(
   const gitEnv = { GIT_NO_LAZY_FETCH: "1" };
   const cfg = await exec.execFile(
     "git",
-    ["--no-optional-locks", "-C", item.path, "config", "--list", "--includes"],
+    ["--no-optional-locks", "-C", item.path, "config", "--show-scope", "--list", "--includes"],
     { timeoutMs, env: gitEnv },
   );
-  if (cfg.exitCode === 0 && FILTER_HOOK_PATTERN.test(cfg.stdout)) {
+  if (cfg.timedOut || cfg.truncated || cfg.exitCode !== 0) {
+    return makeErrorSummary(item, `git config check failed: ${formatExecError(cfg)}`);
+  }
+  if (REPO_FILTER_HOOK_PATTERN.test(cfg.stdout)) {
     return {
       path: item.path,
       branch: "(skipped)",
@@ -356,18 +427,36 @@ async function inspectLocalRepo(
     { timeoutMs, env: gitEnv },
   );
   if (res.timedOut || res.truncated || res.exitCode !== 0) {
-    return {
-      path: item.path,
-      branch: "(error)",
-      ahead: 0,
-      behind: 0,
-      dirtyCount: 0,
-      isDetached: false,
-      isWorktree: item.isWorktree,
-      error: formatExecError(res),
-    };
+    return makeErrorSummary(item, formatExecError(res));
   }
   return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/));
+}
+
+function finalizeWorkspaceResult(
+  target: TargetConfig,
+  all: GitWorkspaceSummary[],
+  unavailableRoots: readonly string[],
+  meta: {
+    readonly includeClean: boolean;
+    readonly durationMs: number;
+    readonly partial?: boolean | undefined;
+    readonly error?: string | undefined;
+  },
+): GitWorkspacesResult {
+  all.sort((a, b) => a.path.localeCompare(b.path));
+  const workspaces = meta.includeClean ? all : all.filter(isInterestingWorkspace);
+  const failedCount = all.filter((w) => w.error !== undefined).length;
+  return {
+    target: target.name,
+    online: true,
+    durationMs: meta.durationMs,
+    ...(meta.partial ? { partial: true } : {}),
+    ...(meta.error === undefined ? {} : { error: meta.error }),
+    scannedCount: all.length,
+    failedCount,
+    ...(unavailableRoots.length === 0 ? {} : { unavailableRoots }),
+    workspaces,
+  };
 }
 
 async function probeLocalWorkspaces(
@@ -376,38 +465,33 @@ async function probeLocalWorkspaces(
   maxRepos: number,
   options: { readonly exec: ExecPort; readonly includeClean: boolean; readonly startedAt: number },
 ): Promise<GitWorkspacesResult> {
-  const discovered: Array<{ readonly path: string; readonly isWorktree: boolean }> = [];
+  const state: DiscoveryState = { seen: new Set(), out: [], limit: maxRepos };
+  const unavailableRoots: string[] = [];
   for (const root of roots) {
-    await discoverLocalGitDirs(root, 0, discovered, maxRepos);
+    const ok = await discoverLocalGitDirs(root, 0, state);
+    if (!ok) unavailableRoots.push(root);
   }
 
   const all: GitWorkspaceSummary[] = [];
   const perRepoTimeout = Math.min(4000, target.timeoutMs);
   let cursor = 0;
-  const workerCount = Math.min(LOCAL_GIT_CONCURRENCY, discovered.length);
+  const workerCount = Math.min(LOCAL_GIT_CONCURRENCY, state.out.length);
   const workers = Array.from({ length: workerCount }, async () => {
-    while (cursor < discovered.length) {
+    while (cursor < state.out.length) {
       const index = cursor;
       cursor += 1;
-      const item = discovered[index];
+      const item = state.out[index];
       if (item !== undefined) {
         all.push(await inspectLocalRepo(item, options.exec, perRepoTimeout));
       }
     }
   });
   await Promise.all(workers);
-  all.sort((a, b) => a.path.localeCompare(b.path));
 
-  const workspaces = options.includeClean ? all : all.filter(isInterestingWorkspace);
-  const failedCount = all.filter((w) => w.error !== undefined).length;
-  return {
-    target: target.name,
-    online: true,
+  return finalizeWorkspaceResult(target, all, unavailableRoots, {
+    includeClean: options.includeClean,
     durationMs: Date.now() - options.startedAt,
-    scannedCount: all.length,
-    failedCount,
-    workspaces,
-  };
+  });
 }
 
 export async function probeGitWorkspaces(
@@ -418,6 +502,7 @@ export async function probeGitWorkspaces(
   const startedAt = Date.now();
   const roots = collectRoots(target);
   const maxRepos = Math.max(1, Math.min(500, options.maxRepos ?? 100));
+  const includeClean = options.includeClean ?? false;
 
   if (roots.length === 0) {
     return {
@@ -433,7 +518,7 @@ export async function probeGitWorkspaces(
   if (target.transport === "local") {
     return await probeLocalWorkspaces(target, roots, maxRepos, {
       exec,
-      includeClean: options.includeClean ?? false,
+      includeClean,
       startedAt,
     });
   }
@@ -445,7 +530,21 @@ export async function probeGitWorkspaces(
 
   const res = await runSshProbe(exec, target, remoteCmd);
   const durationMs = Date.now() - startedAt;
+  const parsed = parseRemoteOutput(res.stdout);
+
   if (res.timedOut || res.truncated || res.exitCode !== 0) {
+    const canReturnPartial =
+      (res.timedOut || res.truncated) &&
+      res.exitCode !== 255 &&
+      (parsed.workspaces.length > 0 || parsed.unavailableRoots.length > 0);
+    if (canReturnPartial) {
+      return finalizeWorkspaceResult(
+        target,
+        parsed.workspaces.slice(0, maxRepos),
+        parsed.unavailableRoots,
+        { includeClean, durationMs, partial: true, error: formatExecError(res) },
+      );
+    }
     return {
       target: target.name,
       online: false,
@@ -457,16 +556,10 @@ export async function probeGitWorkspaces(
     };
   }
 
-  const all = parseRemoteWorkspaceSummaries(res.stdout).slice(0, maxRepos);
-  all.sort((a, b) => a.path.localeCompare(b.path));
-  const workspaces = options.includeClean ? all : all.filter(isInterestingWorkspace);
-  const failedCount = all.filter((w) => w.error !== undefined).length;
-  return {
-    target: target.name,
-    online: true,
-    durationMs,
-    scannedCount: all.length,
-    failedCount,
-    workspaces,
-  };
+  return finalizeWorkspaceResult(
+    target,
+    parsed.workspaces.slice(0, maxRepos),
+    parsed.unavailableRoots,
+    { includeClean, durationMs },
+  );
 }

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { statSync } from "node:fs";
 import os from "node:os";
 
 import type { TargetConfig } from "./config.ts";
@@ -25,10 +26,14 @@ const DEFAULT_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 
 function resolveSafeCwd(): string {
   try {
-    return os.homedir();
+    const home = os.homedir();
+    if (home !== "" && statSync(home).isDirectory()) {
+      return home;
+    }
   } catch {
     return os.tmpdir();
   }
+  return os.tmpdir();
 }
 
 export const nodeExecPort: ExecPort = {

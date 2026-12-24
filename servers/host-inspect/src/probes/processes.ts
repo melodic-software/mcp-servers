@@ -32,7 +32,7 @@ export interface ProbeProcessesOptions {
 }
 
 const LINUX_PS_COMMAND = "ps -eo pid=,comm=,pcpu=,rss=,etime= --sort=-pcpu";
-const DARWIN_PS_COMMAND = "ps -axo pid=,comm=,pcpu=,rss=,etime=";
+const DARWIN_PS_COMMAND = "ps -axo pid=,pcpu=,rss=,etime=,comm=";
 
 const WINDOWS_PS_SCRIPT = `
 $ProgressPreference = 'SilentlyContinue'
@@ -73,6 +73,30 @@ function sanitizeExecutableName(raw: string): string {
   }
   const backslashIdx = trimmed.lastIndexOf("\\");
   return backslashIdx >= 0 ? trimmed.slice(backslashIdx + 1) : trimmed;
+}
+
+function parseDarwinPsOutput(stdout: string): RedactedProcess[] {
+  const processes: RedactedProcess[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    const match = /^(\d+)\s+(\d+(?:\.\d+)?)\s+(\d+)\s+(\S+)\s+(.+)$/.exec(trimmed);
+    if (match === null) continue;
+    const pid = Number(match[1]);
+    const cpuPercent = Number(match[2]);
+    const rssKb = Number(match[3]);
+    const elapsed = match[4] ?? "";
+    const name = sanitizeExecutableName(match[5] ?? "");
+    if (!Number.isFinite(pid) || name === "") continue;
+    processes.push({
+      pid,
+      name,
+      cpuPercent: Number.isFinite(cpuPercent) ? cpuPercent : 0,
+      memoryMb: Number.isFinite(rssKb) ? Math.round((rssKb / 1024) * 10) / 10 : 0,
+      elapsed,
+    });
+  }
+  return processes;
 }
 
 function parsePosixPsOutput(stdout: string): RedactedProcess[] {
@@ -152,7 +176,7 @@ async function execLocalProcessProbe(target: TargetConfig, exec: ExecPort): Prom
     );
   }
   if (target.os === "darwin") {
-    return await exec.execFile("ps", ["-axo", "pid=,comm=,pcpu=,rss=,etime="], {
+    return await exec.execFile("ps", ["-axo", "pid=,pcpu=,rss=,etime=,comm="], {
       timeoutMs: target.timeoutMs,
     });
   }
@@ -197,7 +221,9 @@ export async function probeActiveProcesses(
     const parsed =
       target.os === "windows"
         ? parseWindowsProcessOutput(res.stdout)
-        : parsePosixPsOutput(res.stdout);
+        : target.os === "darwin"
+          ? parseDarwinPsOutput(res.stdout)
+          : parsePosixPsOutput(res.stdout);
     return {
       target: target.name,
       online: true,
