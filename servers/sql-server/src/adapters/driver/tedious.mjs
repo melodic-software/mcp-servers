@@ -296,7 +296,7 @@ async function loadTedious() {
     return module.default ?? module;
   } catch (error) {
     throw new DriverError(
-      `cannot load the tedious driver; install the plugin's dependencies: ${error.message}`,
+      `cannot load the tedious driver; install @melodic-software/sql-server-mcp with its dependencies: ${error.message}`,
       { kind: "config" },
     );
   }
