@@ -24,6 +24,7 @@ jobs:
       pull-requests: read
     uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
     with:
+      run-zizmor: true
       filters: |
         workspace:
           .github/standards/tsconfig/**
@@ -88,18 +89,6 @@ jobs:
       - name: Check workflow and action naming
         uses: melodic-software/ci-workflows/.github/actions/check-workflow-naming@main
 
-  pr-audit-workflows:
-    name: PR Audit Workflows
-    needs: run-checks
-    if: ${{ !cancelled() && needs.run-checks.result != 'skipped' && !contains(needs.run-checks.outputs.results, '"workflows":"false"') }}
-    cache-mode: none
-    permissions:
-      contents: read
-    uses: melodic-software/ci-workflows/.github/workflows/pr-audit-workflows.yml@main
-    with:
-      paths: .
-      fail-on-severity: low
-
   ci-status:
     name: CI Status
     if: ${{ always() }}
@@ -107,7 +96,6 @@ jobs:
       - run-checks
       - check-workspace
       - check-workflow-naming
-      - pr-audit-workflows
     runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
     timeout-minutes: 5
     cache-mode: none
@@ -123,14 +111,12 @@ jobs:
               "needs-status": {
                 "run-checks": ${{ toJSON(needs.run-checks.result) }},
                 "check-workspace": ${{ toJSON(needs.check-workspace.result) }},
-                "check-workflow-naming": ${{ toJSON(needs.check-workflow-naming.result) }},
-                "pr-audit-workflows": ${{ toJSON(needs.pr-audit-workflows.result) }}
+                "check-workflow-naming": ${{ toJSON(needs.check-workflow-naming.result) }}
               },
               "scope-job": "run-checks",
               "scope-outputs": ${{ needs.run-checks.outputs.results }},
               "scope-map": {
                 "check-workspace": "workspace",
-                "check-workflow-naming": "workflows",
-                "pr-audit-workflows": "workflows"
+                "check-workflow-naming": "workflows"
               }
             }
