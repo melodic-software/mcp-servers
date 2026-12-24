@@ -466,6 +466,32 @@ describe("widening protection and multi-harness register action", () => {
     assert.match(result.stdout, /^A registration names this config/m);
   });
 
+  it("prints no registration plan when --environment names only the removed environment", async () => {
+    const box = sandbox({
+      schemaVersion: 1,
+      environments: { alpha: environment(), beta: BETA },
+    });
+    const removed = await box.run("remove-environment", "beta", "--environment", "beta");
+    assert.equal(removed.status, 0, removed.stderr);
+    assert.match(removed.stdout, /^No registration plan: --environment names only beta/m);
+    assert.doesNotMatch(removed.stdout, /claude mcp add/);
+  });
+
+  it("answers a --config it cannot read or parse with one line and exit 1", async () => {
+    const box = sandbox();
+    const proposed = writeProposed(box);
+    writeFileSync(box.configPath, "{");
+    const unparsed = await addBeta(box);
+    assert.equal(unparsed.status, 1);
+    assert.match(unparsed.stderr, /^cannot parse --config .+: it is not valid JSON$/);
+    rmSync(box.configPath);
+    for (const action of ["diff", "apply"]) {
+      const { status, stderr } = await box.run(action, "--proposed", proposed);
+      assert.equal(status, 1);
+      assert.equal(stderr, `cannot read --config ${box.configPath}: ENOENT`);
+    }
+  });
+
   it("writes a config no registration names only with --yes, keeping <config>.previous", async () => {
     const box = sandbox();
     const before = readFileSync(box.configPath);

@@ -65,7 +65,7 @@ Cross-harness write safety:
 Secret manager wrappers:
 
 - Use generic `--wrapper <cmd...>` to wrap the stdio command with any credential launcher (for
-  example `--wrapper env-loader --` or `--wrapper op run --`). Pass `--no-env-forward` when the
+  example `--wrapper "env-loader --"` or `--wrapper "op run --"`). Pass `--no-env-forward` when the
   wrapper injects credentials directly into the server process environment.
 
 ## Confirmation

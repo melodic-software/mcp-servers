@@ -371,8 +371,10 @@ describe("the outcome and refusal catalog", () => {
       assert.equal(result.isError, true);
       assert.equal(result.structuredContent?.code, code);
       assert.equal(result.structuredContent.next, CATALOG[code]);
-      if (!WITHOUT_ENVIRONMENT.has(code))
-        assert.equal(result.structuredContent.environment, "alpha");
+      assert.equal(
+        result.structuredContent.environment,
+        WITHOUT_ENVIRONMENT.has(code) ? undefined : "alpha",
+      );
     });
   }
 

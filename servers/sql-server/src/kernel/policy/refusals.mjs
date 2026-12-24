@@ -58,6 +58,7 @@ export class ToolInputError extends Error {
     return {
       code: this.code,
       ...(this.environment === undefined ? {} : { environment: this.environment }),
+      ...(this.auditFailed ? { auditFailed: true } : {}),
       next: REFUSALS[this.code],
     };
   }

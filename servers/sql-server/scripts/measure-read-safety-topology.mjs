@@ -60,10 +60,11 @@ export async function serverProcess({
       pending.get(message.id)?.(message);
     }
   });
-  const exited = new Promise((done) => child.once("exit", done));
+  const exited = new Promise((done) => child.once("close", done));
   const send = (id, method, params) =>
-    new Promise((done) => {
+    new Promise((done, fail) => {
       pending.set(id, done);
+      void exited.then(() => fail(new Error(`the server exited before it answered: ${stderr}`)));
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
   await send(0, "initialize", {

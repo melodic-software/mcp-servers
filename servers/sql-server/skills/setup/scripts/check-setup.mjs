@@ -489,7 +489,7 @@ function changeConfig(ctx, text) {
   const { configPath, out } = ctx;
   const next = parseText(text, "the proposed config");
   const previous = existsSync(configPath)
-    ? parseText(readFileSync(configPath), `--config ${configPath}`)
+    ? parseText(readText(configPath, "--config"), `--config ${configPath}`)
     : undefined;
   const lines = diffLines(previous, next);
   out(lines.length ? lines.join("\n") : "no change");
@@ -584,7 +584,7 @@ const ACTION = {
   diff(ctx) {
     const other = ctx.proposed ?? previousConfigPath(ctx.configPath);
     const lines = diffLines(
-      parseText(readFileSync(ctx.configPath), `--config ${ctx.configPath}`),
+      parseText(readText(ctx.configPath, "--config"), `--config ${ctx.configPath}`),
       parseText(readText(other, "the proposed config"), other),
     );
     ctx.out(lines.length ? lines.join("\n") : "no change");
@@ -594,9 +594,10 @@ const ACTION = {
     if (ctx.proposed === undefined) throw new ConfigError("apply needs --proposed <file>");
     const text = readText(ctx.proposed, "the proposed config");
     const next = parseText(text, ctx.proposed);
+    const currentText = readText(ctx.configPath, "--config");
     let current;
     try {
-      current = parseText(readFileSync(ctx.configPath), `--config ${ctx.configPath}`);
+      current = parseText(currentText, `--config ${ctx.configPath}`);
     } catch (error) {
       if (!(error instanceof ConfigError)) throw error;
     }
@@ -663,6 +664,13 @@ const ACTION = {
   },
 };
 
+const NAMED_ACTIONS = new Set([
+  "add-environment",
+  "edit-environment",
+  "remove-environment",
+  "resolve-pending",
+]);
+
 async function environmentChange(ctx, action) {
   const [environment] = ctx.positionals;
   if (!environment) throw new ConfigError(`${action} <name>`);
@@ -674,7 +682,7 @@ async function environmentChange(ctx, action) {
       throw new ConfigError(`${action} needs --entry <json> holding the environment`);
     }
   }
-  const current = JSON.parse(readText(ctx.configPath, "--config"));
+  const current = parseText(readText(ctx.configPath, "--config"), `--config ${ctx.configPath}`);
   const text = configText(nextConfig(current, { action, environment, entry }));
   changeConfig(ctx, text);
   const next = parseText(text, "the proposed config");
@@ -683,6 +691,12 @@ async function environmentChange(ctx, action) {
     : undefined;
   if (action === "add-environment" && environments && !environments.includes(environment)) {
     environments.push(environment);
+  }
+  if (environments?.length === 0) {
+    ctx.out(
+      `No registration plan: --environment names only ${environment}, which this change removes.`,
+    );
+    return 0;
   }
   return offerRegistration({ ...ctx, environments }, next);
 }
@@ -710,6 +724,11 @@ export async function runSetup(argv, io = {}) {
   }
   if (!Object.hasOwn(ACTION, action)) {
     err(`${action === undefined ? "an action is required" : `unknown action ${action}`}\n${USAGE}`);
+    return 2;
+  }
+  const stray = rest[NAMED_ACTIONS.has(action) ? 1 : 0];
+  if (stray !== undefined) {
+    err(`unexpected argument ${stray}; quote a --wrapper command that holds spaces\n${USAGE}`);
     return 2;
   }
   if (!values.config) {

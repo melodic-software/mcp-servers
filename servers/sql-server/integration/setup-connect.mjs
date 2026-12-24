@@ -191,7 +191,7 @@ async function main() {
     }
     const all = join(dir, "all.json");
     writeFileSync(all, JSON.stringify(config({ port, serverName, auditDir })));
-    const full = runCheck(["--config", all, "--data-dir", data], env, project);
+    const full = runCheck(["--config", all, "--state-dir", data], env, project);
     const row = (status, item, detail = "") =>
       new RegExp(`^${status} {2}${item}: .*${detail}`, "m").test(full.out);
 

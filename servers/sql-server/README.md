@@ -325,9 +325,9 @@ allow-list check B1/S140, and prints one line per check:
 | P10 sanity | A row added between a dry run and its commit makes the commit roll back with `rolled-back-signature-mismatch` and both signatures, under `SET NOCOUNT` `OFF` and `ON`. Local container only. |
 | D26 | A dry run then its commit, with no change between, ends `committed` for a trigger, a cascade, a minimally logged `SELECT ... INTO`, a result set beside a write and a two-batch script; a large `nvarchar(max)` update ends `rolled-back-signature-mismatch`. Local container only. |
 
-It exits 0 when every check passes and 1 when a check or the setup fails. Without a reachable
-Docker daemon it prints `SKIP: docker not available` and exits 0. It removes the container and
-its temporary files when it ends.
+It exits 0 when every check passes, 1 when a check or the setup fails, and 2 when it is given an
+argument it does not take. Without a reachable Docker daemon it prints `SKIP: docker not available`
+and exits 0. It removes the container and its temporary files when it ends.
 
 To run the same checks against Azure SQL Database, create an empty database named `app` on a
 logical server with SQL authentication enabled, make the account `az login` signed in as the

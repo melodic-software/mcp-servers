@@ -74,6 +74,15 @@ describe("setup command lines", () => {
     assert.match(lines[0], /^unknown action toString\n/);
   });
 
+  it("refuses an unquoted --wrapper command as a usage error", async () => {
+    const { status, lines } = await setup(
+      "register",
+      ...["--config", configPath, "--harness", "json", "--wrapper", "op", "run", "--"],
+    );
+    assert.equal(status, 2);
+    assert.match(lines[0], /^unexpected argument run; quote a --wrapper command/);
+  });
+
   it("both command lines split one quoted --wrapper value into the same tokens", async () => {
     const shared = ["--config", configPath, "--harness", "json", "--state-dir", root];
     const wrapped = ["--wrapper", "  secret-run --  "];
