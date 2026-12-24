@@ -46,7 +46,7 @@ const VALID_SSH_HOST = /^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,127}$/;
 const UNSAFE_PATH_CHARS = /[\0\r\n;|&$`<>]/;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
 
-function detectLocalOs(platform: NodeJS.Platform): TargetOs {
+export function detectLocalOs(platform: NodeJS.Platform): TargetOs {
   if (platform === "win32") return "windows";
   if (platform === "darwin") return "darwin";
   return "linux";

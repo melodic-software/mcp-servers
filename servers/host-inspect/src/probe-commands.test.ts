@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { basename } from "node:path";
 import { describe, it } from "node:test";
 
 import type { TargetConfig } from "./config.ts";
@@ -52,6 +55,7 @@ describe("probe commands", () => {
     await probeGitWorkspaces(target, { exec });
     const script = decodePowerShell(lastArg());
     assert.ok(script.includes("$roots = @('/srv/it''s')\n"));
+    assert.ok(script.includes("-match '^# branch\\.ab \\+(\\d+)\\s+-(\\d+)'"));
     assert.ok(
       script.includes(
         "$skip = @('node_modules','.git','dist','bin','obj','target','.work','.venv','__pycache__')\n",
@@ -89,6 +93,16 @@ describe("probe commands", () => {
     );
   });
 
+  it("parses ps output for a local windows target on another platform", async (t) => {
+    t.mock.property(process, "platform", "linux");
+    const { exec, calls } = recordingExec({ stdout: "101 node 18.5 524288 01:12:03\n" });
+    const target: TargetConfig = { ...sshTarget("windows"), transport: "local" };
+    const result = await probeActiveProcesses(target, { exec });
+    assert.equal(calls[0]?.[0], "ps");
+    assert.equal(result.error, undefined);
+    assert.equal(result.processes[0]?.name, "node");
+  });
+
   it("strips directories from executable names", async () => {
     const { exec } = recordingExec({
       stdout: JSON.stringify([
@@ -106,6 +120,29 @@ describe("probe commands", () => {
 });
 
 describe("probe results", () => {
+  it("reports the same battery locally and over SSH", async (t) => {
+    const readings: Record<string, string> = {
+      capacity: "80\n",
+      status: "Charging\n",
+      online: "0\n",
+    };
+    t.mock.property(process, "platform", "linux");
+    t.mock.method(fsPromises, "readdir", async () => ["AC", "BAT0"]);
+    t.mock.method(fsPromises, "readFile", async (path: string) => readings[basename(path)] ?? "");
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    const { exec } = recordingExec({
+      stdout: "BATTERY_CAPACITY=80\nBATTERY_STATUS=Charging\nAC_ONLINE=0\n",
+    });
+    const local = await probeHostHealth({ ...sshTarget("linux"), transport: "local" }, { exec });
+    const remote = await probeHostHealth(sshTarget("linux"), { exec });
+    assert.deepEqual(local.battery, { percent: 80, status: "Charging", onAcPower: true });
+    assert.deepEqual(remote.battery, local.battery);
+  });
+
   it("reports truncated output as offline", async () => {
     const { exec } = recordingExec({ truncated: true });
     const error = "Probe output exceeded maximum buffer limit and was truncated.";

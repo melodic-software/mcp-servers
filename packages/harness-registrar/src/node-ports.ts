@@ -46,8 +46,8 @@ export const nodeFsPort: FsPort = {
     const parent = dirname(path);
     await mkdir(parent, { recursive: true });
     const tempPath = join(parent, `.tmp-${randomUUID()}`);
-    await writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
     try {
+      await writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
       await rename(tempPath, path);
     } catch (error) {
       await rm(tempPath, { force: true }).catch(() => {});

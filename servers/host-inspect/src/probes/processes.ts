@@ -1,4 +1,4 @@
-import type { TargetConfig } from "../config.ts";
+import { detectLocalOs, type TargetConfig } from "../config.ts";
 import {
   type ExecPort,
   type ExecResult,
@@ -135,7 +135,7 @@ function filterAndRank(
 }
 
 async function execLocalProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
-  if (target.os === "windows" && process.platform === "win32") {
+  if (target.os === "windows") {
     return await exec.execFile("powershell", powerShellArgs(WINDOWS_PS_SCRIPT), {
       timeoutMs: target.timeoutMs,
     });
@@ -153,9 +153,13 @@ async function execRemoteProcessProbe(target: TargetConfig, exec: ExecPort): Pro
 }
 
 export async function probeActiveProcesses(
-  target: TargetConfig,
+  configured: TargetConfig,
   options: ProbeProcessesOptions = {},
 ): Promise<ProcessProbeResult> {
+  const target =
+    configured.transport === "local" && configured.os === "windows"
+      ? { ...configured, os: detectLocalOs(process.platform) }
+      : configured;
   const exec = options.exec ?? nodeExecPort;
   const startedAt = Date.now();
   const res =

@@ -135,6 +135,27 @@ describe("mcp-register CLI", () => {
     ]);
   });
 
+  it("warns about flags that do not apply to the chosen transport", async () => {
+    const register = async (...flags: string[]) => {
+      const ctx = makeIo();
+      const args = ["register", "--harness", "json", "--name", "demo", ...flags];
+      assert.equal(await runCli(args, ctx.io), 0);
+      return ctx.getStderr();
+    };
+    const url = ["--url", "https://mcp.example.com/mcp"];
+    assert.equal(
+      await register("--arg", "a", "--header", "K=v", "--", "node"),
+      "WARNING: --arg applies only with --command; ignored.\n" +
+        "WARNING: --header applies only to HTTP servers; ignored without --url.\n",
+    );
+    assert.equal(
+      await register("--env", "K=v", ...url),
+      "WARNING: --env applies only to stdio servers; ignored with --url.\n",
+    );
+    assert.equal(await register("--command", "node", "--arg", "a", "--env", "K=v"), "");
+    assert.equal(await register("--header", "K=v", ...url), "");
+  });
+
   it("rejects unknown commands and malformed --env flags", async () => {
     const badCmd = makeIo();
     assert.equal(await runCli(["unknown"], badCmd.io), 1);
