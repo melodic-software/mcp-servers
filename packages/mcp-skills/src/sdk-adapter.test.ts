@@ -16,35 +16,21 @@ import { registerSkillCatalog } from "./sdk-adapter.ts";
 const sha256 = (text: string): string =>
   `sha256:${createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex")}`;
 
-const SkillsListResultSchema = z.object({
-  skills: z.array(
+const SkillSchema = z.object({
+  uri: z.string(),
+  frontmatter: z.record(z.string(), z.union([z.string(), z.boolean()])),
+  resources: z.array(
     z.object({
       uri: z.string(),
-      frontmatter: z.record(z.string(), z.union([z.string(), z.boolean()])),
-      resources: z.array(
-        z.object({
-          uri: z.string(),
-          digest: z.string(),
-          size: z.number(),
-        }),
-      ),
+      digest: z.string(),
+      size: z.number(),
     }),
   ),
 });
 
-const SkillsGetResultSchema = z.object({
-  skill: z.object({
-    uri: z.string(),
-    frontmatter: z.record(z.string(), z.union([z.string(), z.boolean()])),
-    resources: z.array(
-      z.object({
-        uri: z.string(),
-        digest: z.string(),
-        size: z.number(),
-      }),
-    ),
-  }),
-});
+const SkillsListResultSchema = z.object({ skills: z.array(SkillSchema) });
+
+const SkillsGetResultSchema = z.object({ skill: SkillSchema });
 
 async function connectPair(
   catalog: ReturnType<typeof loadSkillCatalog>,
@@ -58,7 +44,6 @@ async function connectPair(
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
   return {
-    server,
     client,
     close: async () => {
       await Promise.all([client.close(), server.close()]);
@@ -66,24 +51,33 @@ async function connectPair(
   };
 }
 
+async function withSkillTree(
+  files: Record<string, string>,
+  run: (catalog: ReturnType<typeof loadSkillCatalog>) => Promise<void>,
+): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "mcp-skills-sdk-test-"));
+  try {
+    for (const [relPath, content] of Object.entries(files)) {
+      const fullPath = join(root, ...relPath.split("/"));
+      mkdirSync(dirname(fullPath), { recursive: true });
+      writeFileSync(fullPath, content, "utf8");
+    }
+    await run(loadSkillCatalog(root));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 describe("registerSkillCatalog with @modelcontextprotocol/sdk over InMemoryTransport", () => {
   it("exposes skill:// resources, SEP-2640 capability, skills/list, and skills/get", async () => {
-    const root = mkdtempSync(join(tmpdir(), "mcp-skills-sdk-test-"));
-    try {
-      const alphaSkillText =
-        "---\nname: alpha-guide\ndescription: Guide for alpha workflows.\nuser-invocable: true\n---\n\n# Alpha\n";
-      const alphaRefText = "# Reference\n\nDetails for alpha.\n";
-      const files: Record<string, string> = {
-        "alpha-guide/SKILL.md": alphaSkillText,
-        "alpha-guide/reference/details.md": alphaRefText,
-      };
-      for (const [relPath, content] of Object.entries(files)) {
-        const fullPath = join(root, ...relPath.split("/"));
-        mkdirSync(dirname(fullPath), { recursive: true });
-        writeFileSync(fullPath, content, "utf8");
-      }
-
-      const catalog = loadSkillCatalog(root);
+    const alphaSkillText =
+      "---\nname: alpha-guide\ndescription: Guide for alpha workflows.\nuser-invocable: true\n---\n\n# Alpha\n";
+    const alphaRefText = "# Reference\n\nDetails for alpha.\n";
+    const files = {
+      "alpha-guide/SKILL.md": alphaSkillText,
+      "alpha-guide/reference/details.md": alphaRefText,
+    };
+    await withSkillTree(files, async (catalog) => {
       const { client, close } = await connectPair(catalog);
       try {
         const capabilities = client.getServerCapabilities();
@@ -190,9 +184,7 @@ describe("registerSkillCatalog with @modelcontextprotocol/sdk over InMemoryTrans
       } finally {
         await close();
       }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    });
   });
 
   it("handles an empty catalog cleanly with resources capability and empty lists", async () => {
@@ -224,15 +216,10 @@ describe("registerSkillCatalog with @modelcontextprotocol/sdk over InMemoryTrans
   });
 
   it("allows opting out of the SEP-2640 extension while still serving skill:// resources", async () => {
-    const root = mkdtempSync(join(tmpdir(), "mcp-skills-sdk-noext-"));
-    try {
-      mkdirSync(join(root, "alpha-guide"), { recursive: true });
-      writeFileSync(
-        join(root, "alpha-guide", "SKILL.md"),
-        "---\nname: alpha-guide\ndescription: Guide.\n---\n\nBody.\n",
-        "utf8",
-      );
-      const catalog = loadSkillCatalog(root);
+    const files = {
+      "alpha-guide/SKILL.md": "---\nname: alpha-guide\ndescription: Guide.\n---\n\nBody.\n",
+    };
+    await withSkillTree(files, async (catalog) => {
       const { client, close } = await connectPair(catalog, { enableSkillsExtension: false });
       try {
         const capabilities = client.getServerCapabilities();
@@ -242,8 +229,6 @@ describe("registerSkillCatalog with @modelcontextprotocol/sdk over InMemoryTrans
       } finally {
         await close();
       }
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    });
   });
 });

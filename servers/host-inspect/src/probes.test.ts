@@ -34,6 +34,34 @@ function mockExec(handler: (call: RecordedCall) => ExecResult | Promise<ExecResu
   };
 }
 
+const okResult = (stdout: string): ExecResult => ({
+  stdout,
+  stderr: "",
+  exitCode: 0,
+  timedOut: false,
+});
+
+function decodePowerShell(calls: readonly RecordedCall[]): string {
+  const remoteCmd = calls[0]?.args.at(-1) ?? "";
+  const match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
+  assert.ok(match?.[1] !== undefined);
+  return Buffer.from(match[1], "base64").toString("utf16le");
+}
+
+const isolatedGitEnv = (globalConfigPath: string) => ({
+  GIT_CONFIG_GLOBAL: globalConfigPath,
+  GIT_CONFIG_NOSYSTEM: "1",
+});
+
+const execWithEnv = (env: Readonly<Record<string, string>>): ExecPort => ({
+  execFile: (file, args, options) =>
+    nodeExecPort.execFile(file, args, { ...options, env: { ...(options.env ?? {}), ...env } }),
+});
+
+function git(env: NodeJS.ProcessEnv, ...args: string[]): void {
+  execFileSync("git", args, { env });
+}
+
 const LINUX_SSH_TARGET: TargetConfig = {
   name: "dev-laptop-linux",
   label: "Dev Laptop Linux",
@@ -72,24 +100,23 @@ const WINDOWS_SSH_TARGET: TargetConfig = {
 
 describe("probeHostHealth", () => {
   it("parses remote Linux SSH health including battery when present", async () => {
-    const { port, calls } = mockExec(() => ({
-      stdout: [
-        "HOSTNAME=dev-laptop",
-        "UNAME=Linux 6.6.87-microsoft-standard-WSL2 x86_64",
-        "UPTIME=7245.50 14000.00",
-        "LOADAVG=0.42 0.35 0.28 1/312 999",
-        "CPUS=16",
-        "MEM_TOTAL_KB=32768000",
-        "MEM_AVAIL_KB=24576000",
-        "DISK_ROOT=1000000000 250000000 750000000 25%",
-        "BATTERY_CAPACITY=84",
-        "BATTERY_STATUS=Charging",
-        "AC_ONLINE=1",
-      ].join("\n"),
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    const { port, calls } = mockExec(() =>
+      okResult(
+        [
+          "HOSTNAME=dev-laptop",
+          "UNAME=Linux 6.6.87-microsoft-standard-WSL2 x86_64",
+          "UPTIME=7245.50 14000.00",
+          "LOADAVG=0.42 0.35 0.28 1/312 999",
+          "CPUS=16",
+          "MEM_TOTAL_KB=32768000",
+          "MEM_AVAIL_KB=24576000",
+          "DISK_ROOT=1000000000 250000000 750000000 25%",
+          "BATTERY_CAPACITY=84",
+          "BATTERY_STATUS=Charging",
+          "AC_ONLINE=1",
+        ].join("\n"),
+      ),
+    );
 
     const result = await probeHostHealth(LINUX_SSH_TARGET, { exec: port });
     assert.equal(result.online, true);
@@ -111,23 +138,22 @@ describe("probeHostHealth", () => {
   });
 
   it("parses remote Windows SSH health JSON including battery", async () => {
-    const { port } = mockExec(() => ({
-      stdout: JSON.stringify({
-        hostname: "DEV-LAPTOP",
-        osCaption: "Microsoft Windows 11 Pro",
-        osVersion: "10.0.26100",
-        uptimeSeconds: 18420,
-        cpuCount: 16,
-        cpuLoadPercent: 12,
-        memTotalMb: 32768,
-        memAvailableMb: 20480,
-        disks: [{ mount: "C:", totalGb: 950.5, availableGb: 600.2, usedPercent: 36.9 }],
-        battery: { percent: 91, status: "AC", onAcPower: true },
-      }),
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    const { port } = mockExec(() =>
+      okResult(
+        JSON.stringify({
+          hostname: "DEV-LAPTOP",
+          osCaption: "Microsoft Windows 11 Pro",
+          osVersion: "10.0.26100",
+          uptimeSeconds: 18420,
+          cpuCount: 16,
+          cpuLoadPercent: 12,
+          memTotalMb: 32768,
+          memAvailableMb: 20480,
+          disks: [{ mount: "C:", totalGb: 950.5, availableGb: 600.2, usedPercent: 36.9 }],
+          battery: { percent: 91, status: "AC", onAcPower: true },
+        }),
+      ),
+    );
 
     const result = await probeHostHealth(WINDOWS_SSH_TARGET, { exec: port });
     assert.equal(result.online, true);
@@ -156,16 +182,15 @@ describe("probeHostHealth", () => {
 
 describe("probeActiveProcesses", () => {
   it("returns strictly redacted process summaries without argv or env and applies filter/sort/limit", async () => {
-    const { port } = mockExec(() => ({
-      stdout: [
-        "101 node 18.5 524288 01:12:03",
-        "202 dotnet 42.1 1048576 00:05:10",
-        "303 bash 0.2 8192 02:00:00",
-      ].join("\n"),
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    const { port } = mockExec(() =>
+      okResult(
+        [
+          "101 node 18.5 524288 01:12:03",
+          "202 dotnet 42.1 1048576 00:05:10",
+          "303 bash 0.2 8192 02:00:00",
+        ].join("\n"),
+      ),
+    );
 
     const result = await probeActiveProcesses(LINUX_SSH_TARGET, {
       exec: port,
@@ -194,48 +219,39 @@ describe("probeActiveProcesses", () => {
   });
 
   it("uses comm= last on darwin to preserve full paths with spaces and preserves Linux names", async () => {
-    const { port: darwinPort, calls: darwinCalls } = mockExec(() => ({
-      stdout:
+    const { port: darwinPort, calls: darwinCalls } = mockExec(() =>
+      okResult(
         "404 5.0 65536 00:01:00 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n",
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+      ),
+    );
     const darwinRes = await probeActiveProcesses(DARWIN_SSH_TARGET, { exec: darwinPort });
     assert.equal(darwinRes.online, true);
     assert.equal(darwinRes.processes[0]?.name, "Google Chrome");
     assert.ok(darwinCalls[0]?.args.at(-1)?.includes("pid=,pcpu=,rss=,etime=,comm="));
 
-    const { port: linuxPort } = mockExec(() => ({
-      stdout: ["405 kworker/0:1-events 0.4 0 02:10:00", "406 tmux: server 0.1 16384 04:00:00"].join(
-        "\n",
+    const { port: linuxPort } = mockExec(() =>
+      okResult(
+        ["405 kworker/0:1-events 0.4 0 02:10:00", "406 tmux: server 0.1 16384 04:00:00"].join("\n"),
       ),
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    );
     const linuxRes = await probeActiveProcesses(LINUX_SSH_TARGET, { exec: linuxPort });
     assert.equal(linuxRes.processes[0]?.name, "kworker/0:1-events");
     assert.equal(linuxRes.processes[1]?.name, "tmux: server");
   });
 
   it("uses Floor for Windows elapsed hours and computes CPU utilization percentage", async () => {
-    const { port, calls } = mockExec(() => ({
-      stdout: JSON.stringify([
-        { pid: 10, name: "pwsh", cpuPercent: 4.5, memoryMb: 120.5, elapsed: "01:45:00" },
-      ]),
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    const { port, calls } = mockExec(() =>
+      okResult(
+        JSON.stringify([
+          { pid: 10, name: "pwsh", cpuPercent: 4.5, memoryMb: 120.5, elapsed: "01:45:00" },
+        ]),
+      ),
+    );
 
     const result = await probeActiveProcesses(WINDOWS_SSH_TARGET, { exec: port });
     assert.equal(result.online, true);
     assert.equal(result.processes[0]?.elapsed, "01:45:00");
-    const remoteCmd = calls[0]?.args.at(-1) ?? "";
-    const b64Match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
-    assert.ok(b64Match?.[1] !== undefined);
-    const ps = Buffer.from(b64Match[1], "base64").toString("utf16le");
+    const ps = decodePowerShell(calls);
     assert.ok(ps.includes("[math]::Floor($span.TotalHours)"));
     assert.ok(ps.includes("/ $elapsedSec"));
   });
@@ -243,18 +259,17 @@ describe("probeActiveProcesses", () => {
 
 describe("probeGitWorkspaces", () => {
   it("parses remote atomic summary lines, verifies portable POSIX script, and reports partial results on timeout", async () => {
-    const { port, calls } = mockExec(() => ({
-      stdout: [
-        "===UNAVAILABLE===\t/srv/missing-root",
-        "===REPO===\t/srv/workspace/acme/clean-repo\t0\tok\tmain\torigin/main\t0\t0\t0\t",
-        "===REPO===\t/srv/workspace/acme/dirty-repo\t0\tok\tfeat/new-ui\torigin/feat/new-ui\t2\t1\t2\t",
-        "===REPO===\t/srv/worktrees/acme/wt-fix\t1\tok\tfix/hotfix\t\t0\t0\t0\t",
-        "===REPO===\t/srv/workspace/acme/broken\t0\texit-128\t\t\t0\t0\t0\t",
-      ].join("\n"),
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    const { port, calls } = mockExec(() =>
+      okResult(
+        [
+          "===UNAVAILABLE===\t/srv/missing-root",
+          "===REPO===\t/srv/workspace/acme/clean-repo\t0\tok\tmain\torigin/main\t0\t0\t0\t",
+          "===REPO===\t/srv/workspace/acme/dirty-repo\t0\tok\tfeat/new-ui\torigin/feat/new-ui\t2\t1\t2\t",
+          "===REPO===\t/srv/worktrees/acme/wt-fix\t1\tok\tfix/hotfix\t\t0\t0\t0\t",
+          "===REPO===\t/srv/workspace/acme/broken\t0\texit-128\t\t\t0\t0\t0\t",
+        ].join("\n"),
+      ),
+    );
 
     const filtered = await probeGitWorkspaces(LINUX_SSH_TARGET, {
       exec: port,
@@ -280,12 +295,7 @@ describe("probeGitWorkspaces", () => {
     assert.ok(!decoded.includes("sort -z"));
     assert.ok(!decoded.includes("xargs -0 -r"));
 
-    const { port: darwinPort, calls: darwinCalls } = mockExec(() => ({
-      stdout: "",
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    const { port: darwinPort, calls: darwinCalls } = mockExec(() => okResult(""));
     await probeGitWorkspaces(DARWIN_SSH_TARGET, { exec: darwinPort });
     const darwinCmd = darwinCalls[0]?.args.at(-1) ?? "";
     assert.ok(darwinCmd.includes("base64 -D"));
@@ -303,12 +313,9 @@ describe("probeGitWorkspaces", () => {
   });
 
   it("emits valid PowerShell walk, prefix filter guard, and maxRepos for Windows SSH", async () => {
-    const { port, calls } = mockExec(() => ({
-      stdout: "===REPO===\tX:\\workspace\\demo\t0\tok\tfeat/win\torigin/feat/win\t1\t0\t1\t\n",
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-    }));
+    const { port, calls } = mockExec(() =>
+      okResult("===REPO===\tX:\\workspace\\demo\t0\tok\tfeat/win\torigin/feat/win\t1\t0\t1\t\n"),
+    );
 
     const result = await probeGitWorkspaces(WINDOWS_SSH_TARGET, {
       exec: port,
@@ -317,10 +324,7 @@ describe("probeGitWorkspaces", () => {
     assert.equal(result.online, true);
     assert.equal(result.workspaces[0]?.path, "X:\\workspace\\demo");
 
-    const remoteCmd = calls[0]?.args.at(-1) ?? "";
-    const b64Match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
-    assert.ok(b64Match?.[1] !== undefined);
-    const ps = Buffer.from(b64Match[1], "base64").toString("utf16le");
+    const ps = decodePowerShell(calls);
     assert.ok(ps.includes("$roots = @('X:\\workspace')"));
     assert.ok(ps.includes("function Walk-Dir"));
     assert.ok(ps.includes("config --show-scope --list --includes"));
@@ -333,10 +337,10 @@ describe("probeGitWorkspaces", () => {
     const tmpRoot = mkdtempSync(join(os.tmpdir(), "host-inspect-e2e-"));
     const fakeGlobalCfg = join(tmpRoot, "empty.gitconfig");
     writeFileSync(fakeGlobalCfg, "", "utf8");
+    const gitEnv = isolatedGitEnv(fakeGlobalCfg);
     const env = {
       ...process.env,
-      GIT_CONFIG_GLOBAL: fakeGlobalCfg,
-      GIT_CONFIG_NOSYSTEM: "1",
+      ...gitEnv,
       GIT_AUTHOR_NAME: "Test",
       GIT_AUTHOR_EMAIL: "test@example.com",
       GIT_COMMITTER_NAME: "Test",
@@ -345,42 +349,24 @@ describe("probeGitWorkspaces", () => {
 
     try {
       const originBare = join(tmpRoot, "origin.git");
-      execFileSync("git", ["init", "-q", "--bare", originBare], { env });
+      git(env, "init", "-q", "--bare", originBare);
       const reposDir = join(tmpRoot, "repos");
       const cleanRepo = join(reposDir, "clean");
-      execFileSync("git", ["init", "-q", "-b", "main", cleanRepo], { env });
+      git(env, "init", "-q", "-b", "main", cleanRepo);
       writeFileSync(join(cleanRepo, "README.md"), "hello\n", "utf8");
-      execFileSync("git", ["-C", cleanRepo, "add", "README.md"], { env });
-      execFileSync("git", ["-C", cleanRepo, "commit", "-q", "-m", "init"], { env });
-      execFileSync("git", ["-C", cleanRepo, "remote", "add", "origin", originBare], { env });
-      execFileSync("git", ["-C", cleanRepo, "push", "-q", "-u", "origin", "main"], { env });
+      git(env, "-C", cleanRepo, "add", "README.md");
+      git(env, "-C", cleanRepo, "commit", "-q", "-m", "init");
+      git(env, "-C", cleanRepo, "remote", "add", "origin", originBare);
+      git(env, "-C", cleanRepo, "push", "-q", "-u", "origin", "main");
 
       const dirtyRepo = join(reposDir, "dirty");
-      execFileSync("git", ["init", "-q", "-b", "feat/work", dirtyRepo], { env });
+      git(env, "init", "-q", "-b", "feat/work", dirtyRepo);
       writeFileSync(join(dirtyRepo, "untracked.txt"), "x\n", "utf8");
 
-      const localExec: ExecPort = {
-        execFile: (file, args, options) =>
-          nodeExecPort.execFile(file, args, {
-            ...options,
-            env: {
-              ...(options.env ?? {}),
-              GIT_CONFIG_GLOBAL: fakeGlobalCfg,
-              GIT_CONFIG_NOSYSTEM: "1",
-            },
-          }),
-      };
-
+      const localExec = execWithEnv(gitEnv);
       const sshLoopbackExec: ExecPort = {
         execFile: (_file, args, options) =>
-          nodeExecPort.execFile("sh", ["-c", args.at(-1) ?? ""], {
-            ...options,
-            env: {
-              ...(options.env ?? {}),
-              GIT_CONFIG_GLOBAL: fakeGlobalCfg,
-              GIT_CONFIG_NOSYSTEM: "1",
-            },
-          }),
+          localExec.execFile("sh", ["-c", args.at(-1) ?? ""], options),
       };
 
       const localRes = await probeGitWorkspaces(
@@ -427,46 +413,19 @@ describe("probeGitWorkspaces", () => {
     const markerPath = join(tmpRoot, "pwned.marker");
     const fakeGlobalCfg = join(tmpRoot, "global.gitconfig");
     writeFileSync(fakeGlobalCfg, '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n', "utf8");
-    const isolatedEnv = {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: fakeGlobalCfg,
-      GIT_CONFIG_NOSYSTEM: "1",
+    const gitEnv = isolatedGitEnv(fakeGlobalCfg);
+    const initRepoWithConfig = (name: string, key: string): string => {
+      const repo = join(tmpRoot, name);
+      const env = { ...process.env, ...gitEnv };
+      git(env, "init", "-q", "-b", "main", repo);
+      git(env, "-C", repo, "config", key, `touch ${markerPath}`);
+      return repo;
     };
 
     try {
-      const fsmonRepo = join(tmpRoot, "fsmon-repo");
-      execFileSync("git", ["init", "-q", "-b", "main", fsmonRepo], { env: isolatedEnv });
-      execFileSync("git", ["-C", fsmonRepo, "config", "core.fsmonitor", `touch ${markerPath}`], {
-        env: isolatedEnv,
-      });
-
-      const unicodeFilterRepo = join(tmpRoot, "unicode-filter-repo");
-      execFileSync("git", ["init", "-q", "-b", "main", unicodeFilterRepo], { env: isolatedEnv });
-      execFileSync(
-        "git",
-        ["-C", unicodeFilterRepo, "config", "filter.a\u2028b.clean", `touch ${markerPath}`],
-        { env: isolatedEnv },
-      );
-
-      const lfsExtRepo = join(tmpRoot, "lfs-ext-repo");
-      execFileSync("git", ["init", "-q", "-b", "main", lfsExtRepo], { env: isolatedEnv });
-      execFileSync(
-        "git",
-        ["-C", lfsExtRepo, "config", "lfs.extension.evil.clean", `touch ${markerPath}`],
-        { env: isolatedEnv },
-      );
-
-      const isolatedExec: ExecPort = {
-        execFile: (file, args, options) =>
-          nodeExecPort.execFile(file, args, {
-            ...options,
-            env: {
-              ...(options.env ?? {}),
-              GIT_CONFIG_GLOBAL: fakeGlobalCfg,
-              GIT_CONFIG_NOSYSTEM: "1",
-            },
-          }),
-      };
+      const fsmonRepo = initRepoWithConfig("fsmon-repo", "core.fsmonitor");
+      const unicodeFilterRepo = initRepoWithConfig("unicode-filter-repo", "filter.a\u2028b.clean");
+      const lfsExtRepo = initRepoWithConfig("lfs-ext-repo", "lfs.extension.evil.clean");
 
       const localTarget: TargetConfig = {
         name: "local-sec-test",
@@ -479,7 +438,7 @@ describe("probeGitWorkspaces", () => {
       };
 
       const res = await probeGitWorkspaces(localTarget, {
-        exec: isolatedExec,
+        exec: execWithEnv(gitEnv),
         includeClean: true,
       });
       assert.equal(res.online, true);
@@ -498,10 +457,7 @@ describe("probeGitWorkspaces", () => {
       assert.match(skippedLfs?.skippedReason ?? "", /lfs\.extension\.\*/);
 
       const { port: truncPort, calls: truncCalls } = mockExec(() => ({
-        stdout: "local\tcore.bare=false\n",
-        stderr: "",
-        exitCode: 0,
-        timedOut: false,
+        ...okResult("local\tcore.bare=false\n"),
         truncated: true,
       }));
       const truncRes = await probeGitWorkspaces(localTarget, {

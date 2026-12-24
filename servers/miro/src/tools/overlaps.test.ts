@@ -2,11 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { MiroApi } from "@mirohq/miro-api";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { soleElement } from "../test-support/assertions.ts";
+import { connectTools, parseTextContent } from "../test-support/mcp-client.ts";
 import {
   detectOverlaps,
   type FrameTransform,
@@ -237,11 +235,7 @@ describe("miro_detect_overlaps tool", () => {
       }),
     } as unknown as MiroApi;
 
-    const server = new McpServer({ name: "test", version: "0.0.0" });
-    registerOverlapTools(server, api);
-    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: "test-client", version: "0.0.0" });
-    await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+    const { client, close } = await connectTools((server) => registerOverlapTools(server, api));
 
     try {
       const result = await client.callTool({
@@ -249,12 +243,11 @@ describe("miro_detect_overlaps tool", () => {
         arguments: { board_id: "b1" },
       });
       assert.ok(!result.isError);
-      const [content] = result.content as Array<{ text: string }>;
-      const body = JSON.parse(content?.text ?? "{}") as {
+      const body = parseTextContent<{
         total_items: number;
         overlap_count: number;
         overlaps: Array<{ a: { id: string }; b: { id: string }; dx: number; dy: number }>;
-      };
+      }>(result);
       assert.equal(body.total_items, 3);
       assert.equal(body.overlap_count, 1);
       const pair = soleElement(body.overlaps);
@@ -263,7 +256,7 @@ describe("miro_detect_overlaps tool", () => {
       assert.equal(pair.dx, 0);
       assert.equal(pair.dy, 0);
     } finally {
-      await Promise.all([client.close(), server.close()]);
+      await close();
     }
   });
 });

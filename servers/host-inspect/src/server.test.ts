@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 
 import type { ResolvedHostInspectConfig } from "./config.ts";
-import type { ExecPort } from "./exec.ts";
+import type { ExecPort, ExecResult } from "./exec.ts";
 import { createHostInspectDescriptor, createHostInspectServer } from "./server.ts";
 
 const SkillsListResultSchema = z.object({
@@ -50,6 +50,12 @@ const TEST_CONFIG: ResolvedHostInspectConfig = {
 };
 
 function createFakeExec(): ExecPort {
+  const ok = (stdout: string): ExecResult => ({
+    stdout,
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+  });
   return {
     async execFile(_file, args) {
       const hostIndex = args.indexOf("--");
@@ -59,11 +65,11 @@ function createFakeExec(): ExecPort {
       }
       const cmd = args.at(-1) ?? "";
       if (cmd.includes("echo host-inspect-ok")) {
-        return { stdout: "host-inspect-ok\n", stderr: "", exitCode: 0, timedOut: false };
+        return ok("host-inspect-ok\n");
       }
       if (cmd.includes("MEM_TOTAL_KB")) {
-        return {
-          stdout: [
+        return ok(
+          [
             "HOSTNAME=box-online",
             "UNAME=Linux 6.6.0 x86_64",
             "UPTIME=3600.0 7200.0",
@@ -73,25 +79,12 @@ function createFakeExec(): ExecPort {
             "MEM_AVAIL_KB=8192000",
             "DISK_ROOT=500000000 100000000 400000000 20%",
           ].join("\n"),
-          stderr: "",
-          exitCode: 0,
-          timedOut: false,
-        };
+        );
       }
       if (cmd.includes("ps -eo")) {
-        return {
-          stdout: "100 node 12.3 131072 00:10:00\n",
-          stderr: "",
-          exitCode: 0,
-          timedOut: false,
-        };
+        return ok("100 node 12.3 131072 00:10:00\n");
       }
-      return {
-        stdout: "===REPO===\t/srv/repos/demo\t0\tok\tfeat/test\t\t1\t0\t0\t\n",
-        stderr: "",
-        exitCode: 0,
-        timedOut: false,
-      };
+      return ok("===REPO===\t/srv/repos/demo\t0\tok\tfeat/test\t\t1\t0\t0\t\n");
     },
   };
 }
@@ -119,6 +112,14 @@ function parseToolJson(result: Awaited<ReturnType<Client["callTool"]>>): unknown
   const content = result.content as Array<{ type: string; text?: string }>;
   assert.equal(content[0]?.type, "text");
   return JSON.parse(content[0]?.text ?? "null");
+}
+
+async function callToolJson<T>(
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  return parseToolJson(await client.callTool({ name, arguments: args })) as T;
 }
 
 describe("createHostInspectServer", () => {
@@ -167,33 +168,21 @@ describe("createHostInspectServer", () => {
       assert.equal(targetsJson.targets.find((t) => t.name === "box-online")?.reachable, true);
       assert.equal(targetsJson.targets.find((t) => t.name === "box-offline")?.reachable, false);
 
-      const healthResult = await client.callTool({
-        name: "get_host_health",
-        arguments: {},
-      });
-      const healthJson = parseToolJson(healthResult) as {
+      const healthJson = await callToolJson<{
         results: Array<{ target: string; online: boolean }>;
-      };
+      }>(client, "get_host_health", {});
       assert.equal(healthJson.results.length, 2);
       assert.equal(healthJson.results[0]?.online, true);
       assert.equal(healthJson.results[1]?.online, false);
 
-      const procResult = await client.callTool({
-        name: "get_active_processes",
-        arguments: { target: "box-online" },
-      });
-      const procJson = parseToolJson(procResult) as {
+      const procJson = await callToolJson<{
         results: Array<{ processes: Array<{ name: string }> }>;
-      };
+      }>(client, "get_active_processes", { target: "box-online" });
       assert.equal(procJson.results[0]?.processes[0]?.name, "node");
 
-      const wsResult = await client.callTool({
-        name: "get_git_workspaces",
-        arguments: { target: "box-online" },
-      });
-      const wsJson = parseToolJson(wsResult) as {
+      const wsJson = await callToolJson<{
         results: Array<{ workspaces: Array<{ branch: string }> }>;
-      };
+      }>(client, "get_git_workspaces", { target: "box-online" });
       assert.equal(wsJson.results[0]?.workspaces[0]?.branch, "feat/test");
     } finally {
       await close();

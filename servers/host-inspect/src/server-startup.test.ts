@@ -8,6 +8,11 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const ENTRYPOINT = fileURLToPath(new URL("./index.ts", import.meta.url));
 const PATH_ENV_VAR = "PATH";
 
+function parseText<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
+  const content = result.content as Array<{ type: string; text?: string }>;
+  return JSON.parse(content[0]?.text ?? "{}") as T;
+}
+
 describe("host-inspect-mcp stdio entrypoint without config file", () => {
   it("starts cleanly with implicit local fallback, lists 4 tools, and inspects local health", async () => {
     const transport = new StdioClientTransport({
@@ -32,11 +37,10 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
 
       const health = await client.callTool({ name: "get_host_health", arguments: {} });
       assert.equal(health.isError ?? false, false);
-      const content = health.content as Array<{ type: string; text?: string }>;
-      const parsed = JSON.parse(content[0]?.text ?? "{}") as {
+      const parsed = parseText<{
         configSource: string;
         results: Array<{ target: string; online: boolean; cpuCount?: number }>;
-      };
+      }>(health);
       assert.equal(parsed.configSource, "implicit-local");
       assert.equal(parsed.results.length, 1);
       assert.equal(parsed.results[0]?.target, "local");
@@ -48,10 +52,9 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
         arguments: { limit: 3 },
       });
       assert.equal(procs.isError ?? false, false);
-      const procContent = procs.content as Array<{ type: string; text?: string }>;
-      const procParsed = JSON.parse(procContent[0]?.text ?? "{}") as {
+      const procParsed = parseText<{
         results: Array<{ online: boolean; processes: unknown[] }>;
-      };
+      }>(procs);
       assert.equal(procParsed.results[0]?.online, true);
       assert.ok((procParsed.results[0]?.processes.length ?? 0) >= 1);
     } finally {
