@@ -2,26 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { MiroApi, MiroLowlevelApi } from "@mirohq/miro-api";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { createMiroClients, MISSING_TOKEN_MESSAGE } from "../miro-client.ts";
+import { connectTools, parseTextContent } from "../test-support/mcp-client.ts";
 import { registerBoardTools } from "./boards.ts";
 
-async function connect(api: MiroApi, lowLevel: MiroLowlevelApi) {
-  const server = new McpServer({ name: "test", version: "0.0.0" });
-  registerBoardTools(server, api, lowLevel);
-  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "test-client", version: "0.0.0" });
-  await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
-  return {
-    client,
-    close: async () => {
-      await Promise.all([client.close(), server.close()]);
-    },
-  };
-}
+const connect = (api: MiroApi, lowLevel: MiroLowlevelApi) =>
+  connectTools((server) => registerBoardTools(server, api, lowLevel));
 
 describe("board tools", () => {
   it("call the Miro API unchanged when a token is set", async () => {
@@ -56,8 +43,7 @@ describe("board tools", () => {
         arguments: { board_id: "b1", sharing_access: "view" },
       });
       assert.ok(!result.isError);
-      const [content] = result.content as Array<{ text: string }>;
-      const parsed = JSON.parse(content?.text ?? "{}") as { sharingPolicy?: unknown };
+      const parsed = parseTextContent<{ sharingPolicy?: unknown }>(result);
       assert.deepEqual(parsed.sharingPolicy, { access: "view" });
     } finally {
       await close();

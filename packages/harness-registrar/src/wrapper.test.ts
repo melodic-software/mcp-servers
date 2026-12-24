@@ -5,14 +5,11 @@ import { createHttpDescriptor, createStdioDescriptor, RegistrarError } from "./d
 import { composeWrapper } from "./wrapper.ts";
 
 describe("composeWrapper", () => {
+  const demo = createStdioDescriptor({ name: "demo", command: "node", args: ["server.js"] });
+
   it("returns transport unchanged when wrapper is omitted or empty", () => {
-    const descriptor = createStdioDescriptor({
-      name: "demo",
-      command: "node",
-      args: ["server.js"],
-    });
-    assert.deepEqual(composeWrapper(descriptor.transport), descriptor.transport);
-    assert.deepEqual(composeWrapper(descriptor.transport, []), descriptor.transport);
+    assert.deepEqual(composeWrapper(demo.transport), demo.transport);
+    assert.deepEqual(composeWrapper(demo.transport, []), demo.transport);
   });
 
   it("prepends an arbitrary command wrapper onto stdio transports and preserves env", () => {
@@ -32,12 +29,7 @@ describe("composeWrapper", () => {
   });
 
   it("preserves empty and whitespace-containing wrapper arguments verbatim", () => {
-    const descriptor = createStdioDescriptor({
-      name: "demo",
-      command: "node",
-      args: ["server.js"],
-    });
-    const wrapped = composeWrapper(descriptor.transport, [
+    const wrapped = composeWrapper(demo.transport, [
       "env-inject",
       "--profile",
       "",
@@ -51,13 +43,8 @@ describe("composeWrapper", () => {
   });
 
   it("refuses an empty wrapper executable name", () => {
-    const descriptor = createStdioDescriptor({
-      name: "demo",
-      command: "node",
-      args: ["server.js"],
-    });
     assert.throws(
-      () => composeWrapper(descriptor.transport, ["   ", "--flag"]),
+      () => composeWrapper(demo.transport, ["   ", "--flag"]),
       (error: unknown) => error instanceof RegistrarError && error.code === "INVALID_OPTIONS",
     );
   });

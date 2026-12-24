@@ -15,8 +15,10 @@ interface RecordedCall {
   readonly args: readonly string[];
 }
 
+type ExecResponder = (command: string, args: readonly string[], index: number) => ExecResult;
+
 function createFakeExec(
-  responder: (command: string, args: readonly string[], index: number) => ExecResult = () => ({
+  responder: ExecResponder = () => ({
     exitCode: 0,
     stdout: "",
     stderr: "",
@@ -66,10 +68,26 @@ const fakeEnv: EnvPort = {
   homedir: () => "/virtual/user",
 };
 
+function execRegistrar(responder?: ExecResponder) {
+  const { port, calls } = createFakeExec(responder);
+  return { registrar: createRegistrar({ exec: port, env: fakeEnv }), calls };
+}
+
+const writeEnabledSqlServer = () =>
+  builtinDescriptors.sqlServer({
+    command: "node",
+    args: ["sql-server.mjs", "--write"],
+    writeEnabled: true,
+  });
+
+const hasCode =
+  (code: RegistrarError["code"]) =>
+  (error: unknown): boolean =>
+    error instanceof RegistrarError && error.code === code;
+
 describe("claude-code adapter", () => {
   it("plans and applies stdio registrations with env, scope, and wrapper via native claude CLI", async () => {
-    const fakeExec = createFakeExec();
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
+    const { registrar, calls } = execRegistrar();
     const descriptor = createStdioDescriptor({
       name: "demo-db",
       command: "node",
@@ -82,7 +100,7 @@ describe("claude-code adapter", () => {
       wrapper: ["secret-wrap", "--"],
     });
     assert.equal(result.applied, true);
-    assert.deepEqual(fakeExec.calls, [
+    assert.deepEqual(calls, [
       {
         command: "claude",
         args: [
@@ -109,8 +127,7 @@ describe("claude-code adapter", () => {
   });
 
   it("plans HTTP registrations with headers and supports dry-run without executing", async () => {
-    const fakeExec = createFakeExec();
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
+    const { registrar, calls } = execRegistrar();
     const descriptor = createHttpDescriptor({
       name: "miro",
       url: "https://mcp.example.com/mcp",
@@ -122,7 +139,7 @@ describe("claude-code adapter", () => {
       dryRun: true,
     });
     assert.equal(result.applied, false);
-    assert.deepEqual(fakeExec.calls, []);
+    assert.deepEqual(calls, []);
     assert.deepEqual(result.plan.actions, [
       {
         kind: "command",
@@ -144,46 +161,39 @@ describe("claude-code adapter", () => {
   });
 
   it("is idempotent when claude mcp add reports the server already exists", async () => {
-    const fakeExec = createFakeExec((_cmd, _args, index) => {
+    const { registrar, calls } = execRegistrar((_cmd, _args, index) => {
       if (index === 0) {
         return { exitCode: 1, stdout: "", stderr: "MCP server demo already exists in user scope" };
       }
       return { exitCode: 0, stdout: "ok\n", stderr: "" };
     });
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
     const descriptor = createStdioDescriptor({ name: "demo", command: "node", args: ["srv.js"] });
 
     const result = await registrar.apply("claude-code", descriptor, { scope: "user" });
     assert.equal(result.applied, true);
-    assert.equal(fakeExec.calls.length, 3);
-    assert.deepEqual(fakeExec.calls[1], {
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[1], {
       command: "claude",
       args: ["mcp", "remove", "--scope", "user", "demo"],
     });
   });
 
   it("permits requiresInteractiveApproval servers without unsafe override", async () => {
-    const fakeExec = createFakeExec();
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
-    const descriptor = builtinDescriptors.sqlServer({
-      command: "node",
-      args: ["sql-server.mjs", "--write"],
-      writeEnabled: true,
-    });
+    const { registrar, calls } = execRegistrar();
+    const descriptor = writeEnabledSqlServer();
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
 
     const result = await registrar.apply("claude-code", descriptor);
     assert.equal(result.applied, true);
     assert.deepEqual(result.plan.warnings, []);
-    assert.equal(fakeExec.calls.length, 1);
+    assert.equal(calls.length, 1);
   });
 
   it("removes a registered server via claude mcp remove", async () => {
-    const fakeExec = createFakeExec();
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
+    const { registrar, calls } = execRegistrar();
     const result = await registrar.remove("claude-code", "demo", { scope: "local" });
     assert.equal(result.applied, true);
-    assert.deepEqual(fakeExec.calls, [
+    assert.deepEqual(calls, [
       { command: "claude", args: ["mcp", "remove", "--scope", "local", "demo"] },
     ]);
   });
@@ -191,8 +201,7 @@ describe("claude-code adapter", () => {
 
 describe("codex adapter", () => {
   it("plans and applies stdio registrations with --env and wrapper via native codex CLI", async () => {
-    const fakeExec = createFakeExec();
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
+    const { registrar, calls } = execRegistrar();
     const descriptor = createStdioDescriptor({
       name: "demo-db",
       command: "node",
@@ -202,7 +211,7 @@ describe("codex adapter", () => {
 
     const result = await registrar.apply("codex", descriptor, { wrapper: ["wrap-bin", "--"] });
     assert.equal(result.applied, true);
-    assert.deepEqual(fakeExec.calls, [
+    assert.deepEqual(calls, [
       {
         command: "codex",
         args: [
@@ -222,8 +231,7 @@ describe("codex adapter", () => {
   });
 
   it("adds codex mcp login note for OAuth HTTP servers and removes cleanly", async () => {
-    const fakeExec = createFakeExec();
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
+    const { registrar, calls } = execRegistrar();
     const descriptor = createHttpDescriptor({
       name: "miro",
       url: "https://mcp.example.com/mcp",
@@ -232,7 +240,7 @@ describe("codex adapter", () => {
 
     const result = await registrar.apply("codex", descriptor);
     assert.equal(result.applied, true);
-    assert.deepEqual(fakeExec.calls[0], {
+    assert.deepEqual(calls[0], {
       command: "codex",
       args: ["mcp", "add", "miro", "--url", "https://mcp.example.com/mcp"],
     });
@@ -240,37 +248,31 @@ describe("codex adapter", () => {
 
     const removed = await registrar.remove("codex", "miro");
     assert.equal(removed.applied, true);
-    assert.deepEqual(fakeExec.calls[1], {
+    assert.deepEqual(calls[1], {
       command: "codex",
       args: ["mcp", "remove", "miro"],
     });
   });
 
   it("refuses requiresInteractiveApproval servers by default and allows explicit unsafe override", async () => {
-    const fakeExec = createFakeExec();
-    const registrar = createRegistrar({ exec: fakeExec.port, env: fakeEnv });
-    const descriptor = builtinDescriptors.sqlServer({
-      command: "node",
-      args: ["sql-server.mjs", "--write"],
-      writeEnabled: true,
-    });
+    const { registrar, calls } = execRegistrar();
+    const descriptor = writeEnabledSqlServer();
 
     const plan = await registrar.plan("codex", descriptor);
     assert.ok(plan.blockedReason !== undefined);
 
     await assert.rejects(
       () => registrar.apply("codex", descriptor),
-      (error: unknown) =>
-        error instanceof RegistrarError && error.code === "UNVERIFIED_WRITE_HARNESS",
+      hasCode("UNVERIFIED_WRITE_HARNESS"),
     );
-    assert.deepEqual(fakeExec.calls, []);
+    assert.deepEqual(calls, []);
 
     const overridden = await registrar.apply("codex", descriptor, {
       unsafeAllowUnverifiedWrite: true,
     });
     assert.equal(overridden.applied, true);
     assert.ok(overridden.plan.warnings.some((warning) => warning.includes("Unsafe override")));
-    assert.equal(fakeExec.calls.length, 1);
+    assert.equal(calls.length, 1);
   });
 });
 
@@ -336,7 +338,7 @@ describe("antigravity adapter", () => {
 
     await assert.rejects(
       () => registrar.apply("antigravity", descriptor, { mode: "global" }),
-      (error: unknown) => error instanceof RegistrarError && error.code === "INVALID_CONFIG_FILE",
+      hasCode("INVALID_CONFIG_FILE"),
     );
   });
 
@@ -383,17 +385,12 @@ describe("antigravity adapter", () => {
   it("refuses requiresInteractiveApproval servers in both global and plugin modes unless overridden", async () => {
     const memFs = createMemoryFs();
     const registrar = createRegistrar({ fs: memFs.port, env: fakeEnv });
-    const descriptor = builtinDescriptors.sqlServer({
-      command: "node",
-      args: ["sql-server.mjs", "--write"],
-      writeEnabled: true,
-    });
+    const descriptor = writeEnabledSqlServer();
 
     for (const mode of ["global", "plugin"] as const) {
       await assert.rejects(
         () => registrar.apply("antigravity", descriptor, { mode }),
-        (error: unknown) =>
-          error instanceof RegistrarError && error.code === "UNVERIFIED_WRITE_HARNESS",
+        hasCode("UNVERIFIED_WRITE_HARNESS"),
       );
     }
     assert.equal(memFs.files.size, 0);
@@ -429,15 +426,10 @@ describe("generic-json adapter", () => {
       },
     });
 
-    const writeServer = builtinDescriptors.sqlServer({
-      command: "node",
-      args: ["sql.mjs", "--write"],
-      writeEnabled: true,
-    });
+    const writeServer = writeEnabledSqlServer();
     await assert.rejects(
       () => registrar.apply("json", writeServer),
-      (error: unknown) =>
-        error instanceof RegistrarError && error.code === "UNVERIFIED_WRITE_HARNESS",
+      hasCode("UNVERIFIED_WRITE_HARNESS"),
     );
 
     const overridden = await registrar.apply("json", writeServer, {

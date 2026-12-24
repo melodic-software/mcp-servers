@@ -84,41 +84,26 @@ describe("mcp-register CLI", () => {
   });
 
   it("refuses --requires-interactive-approval on non-claude harnesses unless overridden", async () => {
+    const args = (...flags: string[]) => [
+      "register",
+      "--harness",
+      "codex",
+      "--name",
+      "sql-write",
+      "--requires-interactive-approval",
+      ...flags,
+      "--",
+      "node",
+      "sql.mjs",
+    ];
     const blocked = makeIo();
-    const blockedCode = await runCli(
-      [
-        "register",
-        "--harness",
-        "codex",
-        "--name",
-        "sql-write",
-        "--requires-interactive-approval",
-        "--",
-        "node",
-        "sql.mjs",
-      ],
-      blocked.io,
-    );
+    const blockedCode = await runCli(args(), blocked.io);
     assert.equal(blockedCode, 1);
     assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
     assert.equal(blocked.execCalls.length, 0);
 
     const allowed = makeIo();
-    const allowedCode = await runCli(
-      [
-        "register",
-        "--harness",
-        "codex",
-        "--name",
-        "sql-write",
-        "--requires-interactive-approval",
-        "--unsafe-allow-unverified-write",
-        "--",
-        "node",
-        "sql.mjs",
-      ],
-      allowed.io,
-    );
+    const allowedCode = await runCli(args("--unsafe-allow-unverified-write"), allowed.io);
     assert.equal(allowedCode, 0);
     assert.ok(allowed.getStderr().includes("WARNING: Unsafe override"));
     assert.equal(allowed.execCalls.length, 1);
