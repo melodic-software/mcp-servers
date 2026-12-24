@@ -369,6 +369,11 @@ describe('the output redactor: password pairs', () => {
     });
   }
 
+  it('REDACT-PAIR removes a URL password after a user name of any length', () => {
+    const url = `mssql://${'u'.repeat(5_000)}:`;
+    assert.equal(createRedactor().redact(`connect ${url}hunter-x@host/db failed`), `connect ${url}[redacted]@host/db failed`);
+  });
+
   for (const [text, expected] of [
     ['run --password hunter-x --host h', 'run --password [redacted] --host h'],
     ['run --db-password hunter-x', 'run --db-password [redacted]'],
@@ -427,6 +432,7 @@ describe('the output redactor: password pairs', () => {
   for (const [name, build] of [
     ['one URL userinfo followed by @ signs', (length) => 'x://u:'.padEnd(length, '@')],
     ['one URL userinfo with no @', (length) => 'x://u:'.padEnd(length, 'a')],
+    ['one URL user name with no colon', (length) => 'x://'.padEnd(length, 'a')],
     ['one URL user name of colons', (length) => 'x://'.padEnd(length, ':')],
     ['one client line of short flags', (length) => 'sqlcmd'.padEnd(length, ' -P x')],
     ['one client line of bare short flags', (length) => 'sqlcmd'.padEnd(length, ' -P')],
