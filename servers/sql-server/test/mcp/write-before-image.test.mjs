@@ -248,35 +248,33 @@ describe("before-image row redaction", () => {
 });
 
 describe("commit-coupled before-image capture in writeOperations", () => {
+  const describeRow = (ordinal, name, systemType) => ({
+    ordinal,
+    name,
+    systemType,
+    userTypeSchema: null,
+    userTypeName: null,
+    errorNumber: null,
+    errorMessage: null,
+  });
   const DESCRIBE_ROWS = [
-    {
-      ordinal: 1,
-      name: "id",
-      systemType: "int",
-      userTypeSchema: null,
-      userTypeName: null,
-      errorNumber: null,
-      errorMessage: null,
-    },
-    {
-      ordinal: 2,
-      name: "name",
-      systemType: "nvarchar(50)",
-      userTypeSchema: null,
-      userTypeName: null,
-      errorNumber: null,
-      errorMessage: null,
-    },
-    {
-      ordinal: 3,
-      name: "password",
-      systemType: "nvarchar(50)",
-      userTypeSchema: null,
-      userTypeName: null,
-      errorNumber: null,
-      errorMessage: null,
-    },
+    describeRow(1, "id", "int"),
+    describeRow(2, "name", "nvarchar(50)"),
+    describeRow(3, "password", "nvarchar(50)"),
   ];
+  const UPDATE_USER = {
+    sql: "UPDATE dbo.users SET name = N'new' WHERE id = 1",
+    expectedRows: 1,
+    database: "app",
+  };
+  const DELETE_USER = {
+    sql: "DELETE FROM dbo.users WHERE id = 1",
+    expectedRows: 1,
+    database: "app",
+  };
+  const sentCount = (s, matches) =>
+    s.fake.log.filter((e) => e.event === "request" && matches(e.sql)).length;
+  const beforeImageOf = (audit) => audit.events.find((e) => e.type === "before-image");
 
   const writeDriver = ({
     describeRows = DESCRIBE_ROWS,
@@ -318,13 +316,8 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       },
     };
     const s = stack({ driver: writeDriver(), audit });
-    const commitsSeen = () =>
-      s.fake.log.filter((e) => e.event === "request" && /COMMIT TRANSACTION;/.test(e.sql)).length;
-    const result = await resultOf(s, "write", {
-      sql: "UPDATE dbo.users SET name = N'new' WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const commitsSeen = () => sentCount(s, (sql) => /COMMIT TRANSACTION;/.test(sql));
+    const result = await resultOf(s, "write", UPDATE_USER);
     assert.deepEqual(dataOf(result), { committed: true, outcome: "committed", rowCount: 1 });
     assert.deepEqual(order, ["pending", "beforeImage:commits=0", "outcome:commits=1"]);
 
@@ -369,13 +362,9 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       }),
       audit,
     });
-    const result = await resultOf(s, "write", {
-      sql: "UPDATE dbo.users SET name = N'new' WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const result = await resultOf(s, "write", UPDATE_USER);
     assert.deepEqual(dataOf(result), { committed: true, outcome: "committed", rowCount: 1 });
-    const img = audit.events.find((e) => e.type === "before-image");
+    const img = beforeImageOf(audit);
     assert.deepEqual(img.columns, ["id", "name", "password"]);
     assert.deepEqual(img.rows, [[1, "real-old", "[redacted]"]]);
   });
@@ -388,19 +377,15 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       }),
       audit,
     });
-    const result = await resultOf(s, "write", {
-      sql: "UPDATE dbo.users SET name = N'new' WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const result = await resultOf(s, "write", UPDATE_USER);
     assert.equal(result.isError, true);
     assert.equal(result.structuredContent.code, "audit-unavailable");
     assert.equal(
-      s.fake.log.filter((e) => e.event === "request" && /COMMIT TRANSACTION;/.test(e.sql)).length,
+      sentCount(s, (sql) => /COMMIT TRANSACTION;/.test(sql)),
       0,
     );
     assert.equal(
-      s.fake.log.filter((e) => e.event === "request" && e.sql === ROLLBACK_BATCH).length,
+      sentCount(s, (sql) => sql === ROLLBACK_BATCH),
       1,
     );
     assert.equal(audit.events.filter((e) => e.type === "before-image").length, 0);
@@ -424,38 +409,24 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       driver: writeDriver(),
       audit,
     });
-    const result = await resultOf(s, "write", {
-      sql: "UPDATE dbo.users SET name = N'new' WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const result = await resultOf(s, "write", UPDATE_USER);
     assert.deepEqual(dataOf(result), { committed: true, outcome: "committed", rowCount: 1 });
-    const img = audit.events.find((e) => e.type === "before-image");
+    const img = beforeImageOf(audit);
     assert.deepEqual(img.columns, ["id", "name", "password"]);
     assert.deepEqual(img.rows, [[1, "old", "[redacted]"]]);
   });
 
   it("refuses before sending the write when DESCRIBE_TARGET_COLUMNS exceeds MAX_DESCRIBE_COLUMNS", async () => {
     const audit = createFakeAuditSink({ beforeImages: true });
-    const hugeDescribe = Array.from({ length: MAX_DESCRIBE_COLUMNS + 1 }, (_, i) => ({
-      ordinal: i + 1,
-      name: `c${i + 1}`,
-      systemType: "int",
-      userTypeSchema: null,
-      userTypeName: null,
-      errorNumber: null,
-      errorMessage: null,
-    }));
+    const hugeDescribe = Array.from({ length: MAX_DESCRIBE_COLUMNS + 1 }, (_, i) =>
+      describeRow(i + 1, `c${i + 1}`, "int"),
+    );
     const s = stack({ driver: writeDriver({ describeRows: hugeDescribe }), audit });
-    const result = await resultOf(s, "write", {
-      sql: "UPDATE dbo.users SET name = N'new' WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const result = await resultOf(s, "write", UPDATE_USER);
     assert.equal(result.isError, true);
     assert.equal(result.structuredContent.code, "refused");
     assert.equal(
-      s.fake.log.filter((e) => e.event === "request" && /BEGIN TRANSACTION;/.test(e.sql)).length,
+      sentCount(s, (sql) => /BEGIN TRANSACTION;/.test(sql)),
       0,
     );
   });
@@ -479,7 +450,7 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       "WHEN MATCHED THEN UPDATE SET name = s.name WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name);";
     const result = await resultOf(s, "write", { sql: merge, expectedRows: 3, database: "app" });
     assert.equal(dataOf(result).outcome, "committed");
-    const img = audit.events.find((e) => e.type === "before-image");
+    const img = beforeImageOf(audit);
     assert.deepEqual(img.columns, ["id", "name", "password"]);
     assert.deepEqual(img.actions, ["UPDATE", "DELETE"]);
     assert.deepEqual(img.rows, [
@@ -507,7 +478,7 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       "WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name);";
     const result = await resultOf(s, "write", { sql: merge, expectedRows: 1, database: "app" });
     assert.equal(dataOf(result).outcome, "committed");
-    const img = audit.events.find((e) => e.type === "before-image");
+    const img = beforeImageOf(audit);
     assert.deepEqual(img.columns, ["id", "name", "password"]);
     assert.deepEqual(img.actions, []);
     assert.deepEqual(img.rows, []);
@@ -516,19 +487,15 @@ describe("commit-coupled before-image capture in writeOperations", () => {
   it("rolls back and refuses audit-unavailable when persisting the before-image fails", async () => {
     const audit = createFakeAuditSink({ beforeImageFault: true });
     const s = stack({ driver: writeDriver(), audit });
-    const result = await resultOf(s, "write", {
-      sql: "DELETE FROM dbo.users WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const result = await resultOf(s, "write", DELETE_USER);
     assert.equal(result.isError, true);
     assert.equal(result.structuredContent.code, "audit-unavailable");
     assert.equal(
-      s.fake.log.filter((e) => e.event === "request" && /COMMIT TRANSACTION;/.test(e.sql)).length,
+      sentCount(s, (sql) => /COMMIT TRANSACTION;/.test(sql)),
       0,
     );
     assert.equal(
-      s.fake.log.filter((e) => e.event === "request" && e.sql === ROLLBACK_BATCH).length,
+      sentCount(s, (sql) => sql === ROLLBACK_BATCH),
       1,
     );
     assert.equal(audit.events.at(-1).outcome, "audit-unavailable");
@@ -542,11 +509,7 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       }),
       audit,
     });
-    const result = await resultOf(s, "write", {
-      sql: "DELETE FROM dbo.users WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const result = await resultOf(s, "write", DELETE_USER);
     assert.equal(result.isError, true);
     assert.equal(result.structuredContent.code, "unknown");
     assert.equal(audit.events.at(-1).outcome, "unknown");
@@ -560,11 +523,7 @@ describe("commit-coupled before-image capture in writeOperations", () => {
       }),
       audit,
     });
-    const result = await resultOf(s, "write", {
-      sql: "DELETE FROM dbo.users WHERE id = 1",
-      expectedRows: 1,
-      database: "app",
-    });
+    const result = await resultOf(s, "write", DELETE_USER);
     assert.equal(result.isError, true);
     assert.equal(result.structuredContent.code, "unknown");
     const outcome = audit.events.at(-1);
@@ -604,9 +563,7 @@ describe("commit-coupled before-image capture in writeOperations", () => {
     });
     assert.equal(dataOf(inserted).outcome, "committed");
     assert.equal(
-      insertStack.fake.log.filter(
-        (e) => e.event === "request" && /dm_exec_describe_first_result_set/.test(e.sql),
-      ).length,
+      sentCount(insertStack, (sql) => /dm_exec_describe_first_result_set/.test(sql)),
       0,
     );
     assert.equal(audit.events.filter((e) => e.type === "before-image").length, 0);

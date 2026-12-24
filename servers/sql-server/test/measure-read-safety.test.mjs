@@ -18,15 +18,15 @@ const START =
 const END = "<!-- END GENERATED: measure-read-safety-results -->";
 const resultsBlock = () => doc.slice(doc.indexOf(START), doc.indexOf(END));
 
+const runScript = (...args) =>
+  spawnSync(process.execPath, [script, ...args], { encoding: "utf8", env: { PATH: "" } });
+
 function runOn(t, text) {
   const dir = mkdtempSync(join(tmpdir(), "sql-server-measure-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const target = join(dir, "doc.md");
   writeFileSync(target, text);
-  return spawnSync(process.execPath, [script, "--doc", target], {
-    encoding: "utf8",
-    env: { PATH: "" },
-  });
+  return runScript("--doc", target);
 }
 
 describe("scripts/measure-read-safety.mjs", () => {
@@ -54,10 +54,7 @@ describe("scripts/measure-read-safety.mjs", () => {
 
   it("S137 refuses a run without --old-ref, or with a ref that is not a plain name, before it starts any container", () => {
     for (const extra of [[], ["--old-ref=-x"], ["--old-ref", "a b"]]) {
-      const run = spawnSync(process.execPath, [script, ...extra], {
-        encoding: "utf8",
-        env: { PATH: "" },
-      });
+      const run = runScript(...extra);
       assert.notEqual(run.status, 0);
       assert.match(run.stderr, /--old-ref is required/);
       assert.doesNotMatch(run.stderr, /starting sql-server-measure-/);
@@ -91,10 +88,7 @@ describe("scripts/measure-read-safety.mjs", () => {
 
   it("refuses a --runs value that is not a whole number of at least 1 before it starts any container", () => {
     for (const runs of ["0", "1.5", "x"]) {
-      const run = spawnSync(process.execPath, [script, "--runs", runs], {
-        encoding: "utf8",
-        env: { PATH: "" },
-      });
+      const run = runScript("--runs", runs);
       assert.notEqual(run.status, 0);
       assert.match(run.stderr, /--runs takes a whole number of at least 1/);
       assert.doesNotMatch(run.stderr, /starting sql-server-measure-/);

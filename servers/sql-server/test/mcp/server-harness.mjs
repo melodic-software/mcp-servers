@@ -13,7 +13,7 @@ import { parseConfigBytes } from "../../src/adapters/config/file.mjs";
 import { bindRegistration } from "../../src/kernel/config/registration.mjs";
 import { createConfigGenerations } from "../../src/kernel/session/config-generation.mjs";
 import { createServer, main } from "../../src/main.mjs";
-import { PROTOCOL_VERSION } from "../../src/mcp/server.mjs";
+import { PROTOCOL_VERSION, serveStdio } from "../../src/mcp/server.mjs";
 
 export const DATABASES = ["app", "reporting"];
 export const READER = {
@@ -91,36 +91,57 @@ export function localWriteConfig() {
   return file;
 }
 
-export async function runMain(argv, lines, projectDir) {
-  const created = [];
+function streams() {
   const input = new PassThrough();
   const output = new PassThrough();
   const chunks = [];
   output.on("data", (chunk) => chunks.push(chunk));
-  const createExecutor = (registration) => {
+  const responses = () =>
+    Buffer.concat(chunks)
+      .toString("utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  return { input, output, responses };
+}
+
+export async function runMain(argv, lines, projectDir, { createExecutor } = {}) {
+  const created = [];
+  const { input, output, responses } = streams();
+  const stderr = new PassThrough();
+  let errorText = "";
+  stderr.on("data", (chunk) => {
+    errorText += chunk;
+  });
+  const recordExecutor = (registration) => {
     const executor = fakeExecutor();
     created.push({ registration, executor });
     return executor;
   };
   const running = main({
     argv,
-    createExecutor,
+    createExecutor: createExecutor ?? recordExecutor,
     input,
     output,
-    stderr: new PassThrough(),
+    stderr,
     projectDir,
   });
   input.end(`${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
   assert.equal(await running, 0);
   await settle();
-  return {
-    created,
-    responses: Buffer.concat(chunks)
-      .toString("utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line)),
-  };
+  const answers = responses();
+  assert.equal(answers.length, lines.length);
+  return { created, errorText, responses: answers };
+}
+
+export async function serveLines(server, lines) {
+  const { input, output, responses } = streams();
+  const done = serveStdio(server, { input, output });
+  for (const line of lines) input.write(`${line}\n`);
+  input.end();
+  await done;
+  await settle();
+  return responses();
 }
 
 export const FILE_CONFIG = {

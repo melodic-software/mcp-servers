@@ -3,8 +3,8 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import * as defaults from "../../src/kernel/config/defaults.mjs";
 import { REFUSALS } from "../../src/kernel/policy/refusals.mjs";
+import { defaultNumbersIn } from "../support/default-numbers.mjs";
 
 const packageRoot = join(import.meta.dirname, "..", "..");
 const SKILLS = ["choose-environment", "query-safely", "write-rows", "run-scripts"];
@@ -16,17 +16,6 @@ const readSkill = (name) => readFileSync(join(skillDir(name), "SKILL.md"), "utf8
 const listedTools = JSON.parse(
   readFileSync(join(packageRoot, "test", "fixtures", "tools-list.json"), "utf8"),
 ).map((tool) => tool.name);
-
-const defaultNumbers = Object.values(defaults)
-  .flatMap((value) =>
-    typeof value === "object" && value !== null ? Object.values(value) : [value],
-  )
-  .filter((value) => typeof value === "number");
-
-const spellings = (value) => [value, ...(value % 1000 === 0 ? [value / 1000] : [])].map(String);
-
-const numbersIn = (text) =>
-  [...text.matchAll(/\d[\d,]*/g)].map(([match]) => match.replaceAll(",", ""));
 
 function frontmatterLines(text) {
   if (!text.startsWith("---\n")) return null;
@@ -49,10 +38,6 @@ const toolShapedTokens = (text) =>
     })
     .map(({ 1: token }) => token);
 
-const defaultNumbersIn = (text) =>
-  numbersIn(text).filter((number) =>
-    defaultNumbers.some((value) => spellings(value).includes(number)),
-  );
 const refusalCodesIn = (text) => Object.keys(REFUSALS).filter((code) => text.includes(code));
 const unknownToolsIn = (text) => {
   const known = new Set([...listedTools, ...LATER_TOOLS]);

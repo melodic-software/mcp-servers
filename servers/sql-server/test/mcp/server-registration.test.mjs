@@ -12,12 +12,14 @@ import { bindRegistration } from "../../src/kernel/config/registration.mjs";
 import { WRITE_NOT_OPTED_IN } from "../../src/kernel/policy/refusals.mjs";
 import { main } from "../../src/main.mjs";
 import { parseRegistrationArgs, UsageError } from "../../src/mcp/launch-args.mjs";
-import { fakeExecutor, localWriteConfig, runMain, settle } from "./server-harness.mjs";
+import { fakeExecutor, localWriteConfig, runMain } from "./server-harness.mjs";
+import { call } from "./stack.mjs";
 
 describe("the registration", () => {
   const fixture = (name) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
   const projectDir = mkdtempSync(join(tmpdir(), "sql-server-project-"));
   after(() => rmSync(projectDir, { recursive: true, force: true }));
+  const DELETE_ONE = { sql: "DELETE FROM orders WHERE id = 1", expectedRows: 1 };
 
   it("reads --config and one --environment as an allow-list of one", () => {
     assert.deepEqual(
@@ -109,50 +111,24 @@ describe("the registration", () => {
   });
 
   it("gives a --write registration a second executor bound to the write principal; a write to it without local true or an audit directory refuses before reaching it", async () => {
-    const created = [];
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const chunks = [];
-    output.on("data", (chunk) => chunks.push(chunk));
-    const running = main({
-      argv: ["--config", fixture("valid-write.json"), "--environment", "local", "--write"],
-      createExecutor: (registration) => {
-        const executor = fakeExecutor();
-        created.push({ registration, executor });
-        return executor;
-      },
-      input,
-      output,
+    const { created, responses } = await runMain(
+      ["--config", fixture("valid-write.json"), "--environment", "local", "--write"],
+      [call(1, "write", DELETE_ONE)],
       projectDir,
-    });
-    const params = {
-      name: "write",
-      arguments: { sql: "DELETE FROM orders WHERE id = 1", expectedRows: 1 },
-    };
-    input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params })}\n`);
-    assert.equal(await running, 0);
+    );
     assert.deepEqual(
       created.map(({ registration }) => registration.auth.user.env),
       ["SQL_READER_USER", "SQL_WRITER_USER"],
     );
     assert.deepEqual(created[0].executor.calls, []);
     assert.deepEqual(created[1].executor.calls, []);
-    const [response] = Buffer.concat(chunks)
-      .toString("utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    assert.equal(response.result.structuredContent.code, "audit-unavailable");
+    assert.equal(responses[0].result.structuredContent.code, "audit-unavailable");
   });
 
   it("routes a --write registration's write on a local environment to the executor bound to the write principal, never the read one", async () => {
-    const params = {
-      name: "write",
-      arguments: { sql: "DELETE FROM orders WHERE id = 1", expectedRows: 1 },
-    };
     const { created, responses } = await runMain(
       ["--config", localWriteConfig(), "--environment", "local", "--write"],
-      [{ jsonrpc: "2.0", id: 1, method: "tools/call", params }],
+      [call(1, "write", DELETE_ONE)],
       projectDir,
     );
     assert.deepEqual(
@@ -170,33 +146,13 @@ describe("the registration", () => {
   });
 
   it("gives a registration without --write no write executor, so its write tool refuses", async () => {
-    const created = [];
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const chunks = [];
-    output.on("data", (chunk) => chunks.push(chunk));
-    const running = main({
-      argv: ["--config", fixture("valid-write.json"), "--environment", "local"],
-      createExecutor: (registration) => {
-        created.push(registration);
-        return fakeExecutor();
-      },
-      input,
-      output,
+    const { created, responses } = await runMain(
+      ["--config", fixture("valid-write.json"), "--environment", "local"],
+      [call(1, "write", DELETE_ONE)],
       projectDir,
-    });
-    const params = {
-      name: "write",
-      arguments: { sql: "DELETE FROM orders WHERE id = 1", expectedRows: 1 },
-    };
-    input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params })}\n`);
-    assert.equal(await running, 0);
-    await settle();
-    assert.equal(created.length, 1);
-    assert.equal(
-      JSON.parse(Buffer.concat(chunks).toString("utf8")).result.content[0].text.split("\n")[0],
-      WRITE_NOT_OPTED_IN,
     );
+    assert.equal(created.length, 1);
+    assert.equal(responses[0].result.content[0].text.split("\n")[0], WRITE_NOT_OPTED_IN);
   });
 
   it("refuses a missing --environment and any other argument", () => {
@@ -233,31 +189,13 @@ describe("the registration", () => {
   });
 
   it("serves no environment when the registration cannot bind, naming the reason on stderr and in every call, with no executor", async () => {
-    const stderr = new PassThrough();
-    let text = "";
-    stderr.on("data", (chunk) => {
-      text += chunk;
-    });
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const chunks = [];
-    output.on("data", (chunk) => chunks.push(chunk));
-    const created = [];
-    const running = main({
-      argv: ["--config", fixture("valid-entra.json"), "--environment", "prod"],
-      createExecutor: (registration) => created.push(registration),
-      input,
-      output,
-      stderr,
+    const { created, errorText, responses } = await runMain(
+      ["--config", fixture("valid-entra.json"), "--environment", "prod"],
+      [call(1, "query", { sql: "SELECT 1 AS one" })],
       projectDir,
-    });
-    input.end(
-      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "query", arguments: { sql: "SELECT 1 AS one" } } })}\n`,
     );
-    assert.equal(await running, 0);
-    await settle();
-    assert.match(text, /--environment prod is not in the config/);
-    const { result } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    assert.match(errorText, /--environment prod is not in the config/);
+    const { result } = responses[0];
     assert.equal(result.isError, true);
     assert.equal(result.structuredContent.code, "config-invalid");
     assert.match(
@@ -291,24 +229,14 @@ describe("the registration", () => {
     executor.close = async () => {
       closed = true;
     };
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const chunks = [];
-    output.on("data", (chunk) => chunks.push(chunk));
-    const running = main({
-      argv: ["--config", fixture("valid-entra.json"), "--environment", "shared-dev"],
-      createExecutor: () => executor,
-      input,
-      output,
+    const { responses } = await runMain(
+      ["--config", fixture("valid-entra.json"), "--environment", "shared-dev"],
+      [call(1, "list_objects", {})],
       projectDir,
-    });
-    input.end(
-      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_objects", arguments: {} } })}\n`,
+      { createExecutor: () => executor },
     );
-    assert.equal(await running, 0);
-    await settle();
     assert.equal(closed, true);
     assert.deepEqual(executor.calls, [{ method: "listObjects", request: { database: "app" } }]);
-    assert.equal(JSON.parse(Buffer.concat(chunks).toString("utf8")).result.isError, false);
+    assert.equal(responses[0].result.isError, false);
   });
 });
