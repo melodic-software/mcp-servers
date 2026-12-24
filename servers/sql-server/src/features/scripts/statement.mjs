@@ -10,6 +10,7 @@ import {
   skipExpression,
   skipGroup,
 } from "../../kernel/policy/tokens.mjs";
+import { compareCodeUnits } from "../../kernel/policy/values.mjs";
 
 const GO_PAGE =
   "https://learn.microsoft.com/en-us/sql/t-sql/language-elements/sql-server-utilities-statements-go";
@@ -179,8 +180,6 @@ function refuseScript(rule, { batch, line, keyword } = {}) {
   };
 }
 
-const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
 function validateScriptHeader(text, maxBytes) {
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
     throw new TypeError("splitScript needs maxBytes as a positive integer");
@@ -215,20 +214,20 @@ function quoteCloser(c) {
 }
 
 function stepCodeChar(c, next, lineNo, state) {
-  if (c === "-" && next === "-") return { action: "break" };
+  if (c === "-" && next === "-") return { stop: true };
   if (c === "/" && next === "*") {
     state.mode = "block";
     state.depth = 1;
     state.openedAt = lineNo;
-    return { action: "block-open" };
+    return { advance: 1, append: " ", content: false };
   }
-  if (c === "$" && next === "(") return { action: "sqlcmd-variable" };
+  if (c === "$" && next === "(") return { refusal: "sqlcmd-variable" };
   const close = quoteCloser(c);
   if (close !== undefined) {
     state.mode = close;
     state.openedAt = lineNo;
   }
-  return { action: "append" };
+  return { advance: 0, append: c, content: !/\s/u.test(c) };
 }
 
 function stepQuotedChar(c, next, state) {
@@ -242,13 +241,7 @@ function scanLineChar(c, next, lineNo, state) {
   if (state.mode === "block") {
     return { advance: stepBlockComment(c, next, state), append: "", content: false };
   }
-  if (state.mode === "code") {
-    const step = stepCodeChar(c, next, lineNo, state);
-    if (step.action === "break") return { stop: true };
-    if (step.action === "sqlcmd-variable") return { refusal: "sqlcmd-variable" };
-    if (step.action === "block-open") return { advance: 1, append: " ", content: false };
-    return { advance: 0, append: c, content: !/\s/u.test(c) };
-  }
+  if (state.mode === "code") return stepCodeChar(c, next, lineNo, state);
   const quoted = stepQuotedChar(c, next, state);
   return { advance: quoted.advance, append: quoted.extra + c, content: !/\s/u.test(c) };
 }
@@ -358,75 +351,67 @@ const TRANSACTION_END = ["COMMIT", "ROLLBACK"];
 const TRAN = ["TRAN", "TRANSACTION"];
 const IMPLICIT_ON = ["IMPLICIT_TRANSACTIONS", "ANSI_DEFAULTS"];
 const AFTER_END = ["RAISERROR", "THROW", "PRINT", ...TRANSACTION_END];
-const AFTER_END_WIDENINGS = Object.freeze(["END", "BEGIN", "ELSE", "IF"]);
 const NAMED_WORDS = [
   ...AFTER_END,
-  ...AFTER_END_WIDENINGS,
-  ...[
-    "ADD",
-    "ALTER",
-    "BACKUP",
-    "BREAK",
-    "BULK",
-    "CHECKPOINT",
-    "CLOSE",
-    "CONTINUE",
-    "CONVERSATION",
-    "CREATE",
-    "DBCC",
-  ],
-  ...[
-    "DEALLOCATE",
-    "DECLARE",
-    "DELETE",
-    "DENY",
-    "DIALOG",
-    "DISABLE",
-    "DROP",
-    "ENABLE",
-    "EXEC",
-    "EXECUTE",
-    "FETCH",
-  ],
-  ...[
-    "FROM",
-    "GET",
-    "GOTO",
-    "GRANT",
-    "INSERT",
-    "INTO",
-    "KILL",
-    "MERGE",
-    "MOVE",
-    "NEXT",
-    "OPEN",
-    "RECEIVE",
-    "RECONFIGURE",
-  ],
-  ...[
-    "RESTORE",
-    "RETURN",
-    "REVERT",
-    "REVOKE",
-    "SAVE",
-    "SELECT",
-    "SEND",
-    "SET",
-    "SETUSER",
-    "SHUTDOWN",
-    "TRAN",
-  ],
-  ...[
-    "TRANSACTION",
-    "TRUNCATE",
-    "UPDATE",
-    "UPDATETEXT",
-    "USE",
-    "WAITFOR",
-    "WHILE",
-    "WITH",
-    "WRITETEXT",
-  ],
+  "END",
+  "BEGIN",
+  "ELSE",
+  "IF",
+  "ADD",
+  "ALTER",
+  "BACKUP",
+  "BREAK",
+  "BULK",
+  "CHECKPOINT",
+  "CLOSE",
+  "CONTINUE",
+  "CONVERSATION",
+  "CREATE",
+  "DBCC",
+  "DEALLOCATE",
+  "DECLARE",
+  "DELETE",
+  "DENY",
+  "DIALOG",
+  "DISABLE",
+  "DROP",
+  "ENABLE",
+  "EXEC",
+  "EXECUTE",
+  "FETCH",
+  "FROM",
+  "GET",
+  "GOTO",
+  "GRANT",
+  "INSERT",
+  "INTO",
+  "KILL",
+  "MERGE",
+  "MOVE",
+  "NEXT",
+  "OPEN",
+  "RECEIVE",
+  "RECONFIGURE",
+  "RESTORE",
+  "RETURN",
+  "REVERT",
+  "REVOKE",
+  "SAVE",
+  "SELECT",
+  "SEND",
+  "SET",
+  "SETUSER",
+  "SHUTDOWN",
+  "TRAN",
+  "TRANSACTION",
+  "TRUNCATE",
+  "UPDATE",
+  "UPDATETEXT",
+  "USE",
+  "WAITFOR",
+  "WHILE",
+  "WITH",
+  "WRITETEXT",
 ];
 const RAISERROR_OPTIONS = ["LOG", "NOWAIT", "SETERROR"];
 
@@ -437,10 +422,7 @@ const tokenName = (t) =>
       ? "name"
       : t.kind;
 
-const isWidenedWord = (t, ...words) =>
-  isWord(t, ...words.filter((word) => AFTER_END_WIDENINGS.includes(word)));
-
-function stepTransactionEnd(tokens, i, starts) {
+function stepTransactionEnd(tokens, i) {
   const t = tokens[i];
   let j = i + 1;
   if (isWord(tokens[j], "WORK")) {
@@ -449,8 +431,7 @@ function stepTransactionEnd(tokens, i, starts) {
     j += 1;
     const name = tokens[j];
     const isTranName =
-      name?.kind === "ident" ||
-      (name?.kind === "word" && !starts.includes(name.value) && !NAMED_WORDS.includes(name.value));
+      name?.kind === "ident" || (name?.kind === "word" && !NAMED_WORDS.includes(name.value));
     if (isTranName) j += 1;
   }
   return t.value === "COMMIT" && isWord(tokens[j], "WITH") && isPunct(tokens[j + 1], "(")
@@ -483,24 +464,23 @@ function stepThrow(tokens, i) {
   return third === -1 ? { bad: t } : { next: third };
 }
 
-function stepAfterEnd(tokens, i, starts) {
+function stepAfterEnd(tokens, i) {
   const t = tokens[i];
-  if (isPunct(t, ";") || isWidenedWord(t, "ELSE")) return { next: i + 1 };
-  if (isWord(t, ...TRANSACTION_END)) return stepTransactionEnd(tokens, i, starts);
+  if (isPunct(t, ";") || isWord(t, "ELSE")) return { next: i + 1 };
+  if (isWord(t, ...TRANSACTION_END)) return stepTransactionEnd(tokens, i);
   if (isWord(t, "RAISERROR")) return stepRaiserror(tokens, i);
   if (isWord(t, "THROW")) return stepThrow(tokens, i);
-  if (isWord(t, "PRINT") || isWidenedWord(t, "IF")) return skipExpression(tokens, i + 1);
-  if (isWidenedWord(t, "BEGIN", "END")) {
+  if (isWord(t, "PRINT", "IF")) return skipExpression(tokens, i + 1);
+  if (isWord(t, "BEGIN", "END")) {
     return { next: isWord(tokens[i + 1], "TRY", "CATCH") ? i + 2 : i + 1 };
   }
   return { bad: t };
 }
 
 function afterEndRefusal(tokens, start) {
-  const starts = [...AFTER_END, ...AFTER_END_WIDENINGS];
   let i = start;
   while (i < tokens.length) {
-    const step = stepAfterEnd(tokens, i, starts);
+    const step = stepAfterEnd(tokens, i);
     if ("bad" in step) return step.bad;
     i = step.next;
   }
@@ -529,19 +509,18 @@ function bodyStart(tokens) {
 
 function isSystemSynonymAt(tokens, i) {
   if (!isWord(tokens[i], "CREATE") || !isWord(tokens[i + 1], "SYNONYM")) return false;
-  const target = tokens.findIndex((t, j) => j > i + 1 && isWord(t, "FOR"));
-  return target === -1 || isSystemProcedure(readName(tokens, target + 1));
+  let target = i + 2;
+  while (target < tokens.length && !isWord(tokens[target], "FOR")) target += 1;
+  return target === tokens.length || isSystemProcedure(readName(tokens, target + 1));
 }
+
+const execTarget = (tokens, i) =>
+  isVariable(tokens[i + 1]) && isPunct(tokens[i + 2], "=") ? i + 3 : i + 1;
 
 function isSystemExecAt(tokens, i) {
   if (!isWord(tokens[i], "EXEC", "EXECUTE")) return false;
-  let j = i + 1;
-  if (isVariable(tokens[j])) {
-    if (!isPunct(tokens[j + 1], "=")) return true;
-    j += 2;
-    if (isVariable(tokens[j])) return true;
-  }
-  return isSystemProcedure(readName(tokens, j));
+  const target = execTarget(tokens, i);
+  return isVariable(tokens[target]) || isSystemProcedure(readName(tokens, target));
 }
 
 function matchSystemProcedure(tokens) {
@@ -590,24 +569,17 @@ const BATCH_RULES = [
   [
     "four-part-name",
     (tokens) =>
-      tokens.some((_t, i) => !isPunct(tokens[i - 1], ".") && readName(tokens, i).length >= 4)
-        ? true
-        : undefined,
+      tokens.some((_t, i) => !isPunct(tokens[i - 1], ".") && readName(tokens, i).length >= 4),
   ],
   ["remote-rowset", (tokens) => tokens.find((t) => isWord(t, ...REMOTE_WORDS))?.value],
   [
     "external-rest",
     (tokens) =>
-      tokens.some((t) => isName(t) && t.value.toUpperCase() === "SP_INVOKE_EXTERNAL_REST_ENDPOINT")
-        ? true
-        : undefined,
+      tokens.some((t) => isName(t) && t.value.toUpperCase() === "SP_INVOKE_EXTERNAL_REST_ENDPOINT"),
   ],
   ["system-procedure", matchSystemProcedure],
-  [
-    "cross-database-call",
-    (tokens) => (callNames(tokens).some((parts) => parts.length >= 3) ? true : undefined),
-  ],
-  ["cross-database-write", (tokens) => (writesAcrossDatabases(tokens) ? true : undefined)],
+  ["cross-database-call", (tokens) => callNames(tokens).some((parts) => parts.length >= 3)],
+  ["cross-database-write", (tokens) => writesAcrossDatabases(tokens)],
   [
     "not-in-transaction",
     (tokens) => {
@@ -619,21 +591,15 @@ const BATCH_RULES = [
       return undefined;
     },
   ],
-  ["use-database", (tokens) => (tokens.some((t) => isWord(t, "USE")) ? true : undefined)],
+  ["use-database", (tokens) => tokens.some((t) => isWord(t, "USE"))],
   [
     "dynamic-sql",
-    (tokens) =>
-      tokens.some((t, i) => isWord(t, "EXEC", "EXECUTE") && isPunct(tokens[i + 1], "("))
-        ? true
-        : undefined,
+    (tokens) => tokens.some((t, i) => isWord(t, "EXEC", "EXECUTE") && isPunct(tokens[i + 1], "(")),
   ],
   ["while-goto", (tokens) => tokens.find((t) => isWord(t, "WHILE", "GOTO"))?.value],
   [
     "distributed-transaction",
-    (tokens) =>
-      tokens.some((t, i) => isWord(t, "BEGIN") && isWord(tokens[i + 1], "DISTRIBUTED"))
-        ? true
-        : undefined,
+    (tokens) => tokens.some((t, i) => isWord(t, "BEGIN") && isWord(tokens[i + 1], "DISTRIBUTED")),
   ],
   [
     "commit-without-begin",
@@ -662,13 +628,8 @@ const BATCH_RULES = [
   [
     "module-transaction-control",
     (tokens) => {
-      for (let i = bodyStart(tokens); i < tokens.length; i += 1) {
-        if (isWord(tokens[i], ...TRANSACTION_END)) return true;
-        if (isWord(tokens[i], "BEGIN") && isWord(tokens[i + 1], ...TRAN, "DISTRIBUTED"))
-          return true;
-        if (isWord(tokens[i], "SAVE") && isWord(tokens[i + 1], ...TRAN)) return true;
-      }
-      return undefined;
+      const start = bodyStart(tokens);
+      return tokens.some((_t, i) => i >= start && transactionControlAt(tokens, i) !== undefined);
     },
   ],
   [
@@ -744,10 +705,10 @@ export function checkScript(text, options) {
     const { tokens } = tokenized;
     for (const [rule, match] of BATCH_RULES) {
       const found = match(tokens, count);
-      if (found !== undefined)
+      if (found)
         return refuseScript(rule, {
           ...where,
-          ...(Object.is(found, true) ? {} : { keyword: found }),
+          ...(typeof found === "string" ? { keyword: found } : {}),
         });
     }
   }
@@ -760,9 +721,7 @@ function callNames(tokens) {
     calls.push(readName(tokens, firstStatement(tokens)));
   for (let i = 0; i < tokens.length; i += 1) {
     if (!isWord(tokens[i], "EXEC", "EXECUTE") || isWord(tokens[i + 1], "AS")) continue;
-    calls.push(
-      readName(tokens, isVariable(tokens[i + 1]) && isPunct(tokens[i + 2], "=") ? i + 3 : i + 1),
-    );
+    calls.push(readName(tokens, execTarget(tokens, i)));
   }
   return calls.filter((parts) => parts.length > 0 && parts.at(-1) !== "");
 }
@@ -774,7 +733,7 @@ export function calledProcedures(batches, { strict = true } = {}) {
     const tokens = "tokens" in tokenized ? tokenized.tokens : [];
     for (const parts of callNames(tokens)) names.add(parts.at(-1));
   }
-  return [...names].sort(compareText);
+  return [...names].sort(compareCodeUnits);
 }
 
 export function createdProcedures(batches) {
@@ -787,7 +746,7 @@ export function createdProcedures(batches) {
     }
   }
   names.delete(undefined);
-  return [...names].sort(compareText);
+  return [...names].sort(compareCodeUnits);
 }
 
 export function commitCount(batches) {
@@ -799,14 +758,20 @@ export function commitCount(batches) {
   return commits;
 }
 
-function matchModuleControlAt(tokens, i) {
+function transactionControlAt(tokens, i) {
   if (isWord(tokens[i], ...TRANSACTION_END)) return tokens[i].value;
   if (isWord(tokens[i], "BEGIN") && isWord(tokens[i + 1], ...TRAN, "DISTRIBUTED"))
     return `BEGIN ${tokens[i + 1].value}`;
   if (isWord(tokens[i], "SAVE") && isWord(tokens[i + 1], ...TRAN))
     return `SAVE ${tokens[i + 1].value}`;
+  return undefined;
+}
+
+function matchModuleControlAt(tokens, i) {
+  const control = transactionControlAt(tokens, i);
+  if (control !== undefined) return control;
   if (isWord(tokens[i], "EXEC", "EXECUTE")) {
-    const target = isVariable(tokens[i + 1]) && isPunct(tokens[i + 2], "=") ? i + 3 : i + 1;
+    const target = execTarget(tokens, i);
     if (isPunct(tokens[target], "(") || isVariable(tokens[target])) return "dynamic SQL";
   }
   return undefined;
@@ -884,11 +849,17 @@ const PROC_TRIGGER_EVENTS = new Map([
   ["SP_RENAMEDB", ["ALTER_DATABASE"]],
 ]);
 
-const DIRECT_DDL_EVENTS = new Map([
-  ["DATABASE", "DATABASE"],
-  ["LOGIN", "LOGIN"],
-  ["CREDENTIAL", "CREDENTIAL"],
-]);
+const DDL_OBJECTS = [
+  { words: ["DATABASE", "AUDIT", "SPECIFICATION"], suffix: "DATABASE_AUDIT_SPECIFICATION" },
+  { words: ["DATABASE", "SCOPED", "CREDENTIAL"], suffix: "CREDENTIAL" },
+  { words: ["DATABASE"], suffix: "DATABASE" },
+  { words: ["LOGIN"], suffix: "LOGIN" },
+  { words: ["CREDENTIAL"], suffix: "CREDENTIAL" },
+  { words: ["SERVER", "ROLE"], suffix: "SERVER_ROLE" },
+  { words: ["SERVER", "AUDIT", "SPECIFICATION"], suffix: "SERVER_AUDIT_SPECIFICATION" },
+  { words: ["SERVER", "AUDIT"], suffix: "SERVER_AUDIT" },
+  { words: ["EVENT", "SESSION"], suffix: "EVENT_SESSION" },
+];
 
 function readDdlVerbs(tokens, i) {
   if (isWord(tokens[i], "CREATE")) {
@@ -908,38 +879,6 @@ function addVerbEvents(events, verbs, suffix) {
   }
 }
 
-function matchDatabaseDdl(events, verbs, t1, t2) {
-  if (isWord(t1, "AUDIT") && isWord(t2, "SPECIFICATION")) {
-    addVerbEvents(events, verbs, "DATABASE_AUDIT_SPECIFICATION");
-    return true;
-  }
-  if (isWord(t1, "SCOPED") && isWord(t2, "CREDENTIAL")) {
-    addVerbEvents(events, verbs, "CREDENTIAL");
-    return true;
-  }
-  return false;
-}
-
-function matchServerDdl(events, verbs, t1, t2) {
-  if (isWord(t1, "ROLE")) {
-    addVerbEvents(events, verbs, "SERVER_ROLE");
-    if (verbs.includes("ALTER")) {
-      events.add("ADD_SERVER_ROLE_MEMBER");
-      events.add("DROP_SERVER_ROLE_MEMBER");
-    }
-    return true;
-  }
-  if (isWord(t1, "AUDIT")) {
-    addVerbEvents(
-      events,
-      verbs,
-      isWord(t2, "SPECIFICATION") ? "SERVER_AUDIT_SPECIFICATION" : "SERVER_AUDIT",
-    );
-    return true;
-  }
-  return false;
-}
-
 function matchAlterRoleDdl(events, tokens, j) {
   const t1 = tokens[j + 1];
   const t2 = tokens[j + 2];
@@ -954,20 +893,16 @@ function matchDdlAt(events, tokens, i) {
   const ddl = readDdlVerbs(tokens, i);
   if (ddl === undefined) return;
   const { verbs, next: j } = ddl;
-  const t0 = tokens[j];
-  const t1 = tokens[j + 1];
-  const t2 = tokens[j + 2];
-  if (isWord(t0, "DATABASE") && matchDatabaseDdl(events, verbs, t1, t2)) return;
-  if (t0?.kind === "word" && DIRECT_DDL_EVENTS.has(t0.value)) {
-    addVerbEvents(events, verbs, DIRECT_DDL_EVENTS.get(t0.value));
-    return;
+  const object = DDL_OBJECTS.find(({ words }) =>
+    words.every((word, offset) => isWord(tokens[j + offset], word)),
+  );
+  if (object !== undefined) addVerbEvents(events, verbs, object.suffix);
+  if (!verbs.includes("ALTER")) return;
+  if (object?.suffix === "SERVER_ROLE") {
+    events.add("ADD_SERVER_ROLE_MEMBER");
+    events.add("DROP_SERVER_ROLE_MEMBER");
   }
-  if (isWord(t0, "SERVER") && matchServerDdl(events, verbs, t1, t2)) return;
-  if (isWord(t0, "EVENT") && isWord(t1, "SESSION")) {
-    addVerbEvents(events, verbs, "EVENT_SESSION");
-    return;
-  }
-  if (verbs.includes("ALTER") && isWord(t0, "ROLE")) matchAlterRoleDdl(events, tokens, j);
+  if (isWord(tokens[j], "ROLE")) matchAlterRoleDdl(events, tokens, j);
 }
 
 export function validateServerTriggerEvents(events) {
@@ -987,7 +922,7 @@ export function validateServerTriggerEvents(events) {
       return { ok: false, reason: `unmodeled event ${name}` };
     modeled.add(name);
   }
-  return { ok: true, events: [...modeled].sort(compareText) };
+  return { ok: true, events: [...modeled].sort(compareCodeUnits) };
 }
 
 function addEventList(events, list) {
@@ -1004,8 +939,8 @@ function collectTokenTriggerEvents(events, tokens, i) {
 
 export function potentialServerTriggerEvents(text) {
   if (typeof text !== "string") return { unreadable: true };
-  const tokenized = tokenizeOrRefuse(text, { strict: false });
-  if ("refusal" in tokenized || !Array.isArray(tokenized.tokens)) return { unreadable: true };
+  const tokenized = tokenizeOrRefuse(text);
+  if ("refusal" in tokenized) return { unreadable: true };
   const events = new Set();
   for (let i = 0; i < tokenized.tokens.length; i += 1) {
     collectTokenTriggerEvents(events, tokenized.tokens, i);

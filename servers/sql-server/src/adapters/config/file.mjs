@@ -62,8 +62,7 @@ export const parseConfigBytes = (bytes, source) =>
 export const projectDirOf = (projectDir, cwd = process.cwd()) =>
   typeof projectDir === "string" && projectDir !== "" ? projectDir : cwd;
 
-function envLookup(env, key, platform) {
-  if (platform !== "win32") return env[key];
+function windowsEnv(env, key) {
   if (env[key] !== undefined) return env[key];
   const found = Object.keys(env).find((name) => name.toLowerCase() === key.toLowerCase());
   return found === undefined ? undefined : env[found];
@@ -84,12 +83,10 @@ export function resolveStateDir({
   if (stateDir !== undefined) return undefined;
 
   if (platform === "win32") {
-    const localAppData = absoluteOrUndefined(envLookup(env, "LOCALAPPDATA", platform));
+    const localAppData = absoluteOrUndefined(windowsEnv(env, "LOCALAPPDATA"));
     if (localAppData !== undefined) return join(localAppData, STATE_APP_DIR);
     const winHome = absoluteOrUndefined(
-      home ??
-        envLookup(env, "USERPROFILE", platform) ??
-        (env === process.env ? homedir() : undefined),
+      home ?? windowsEnv(env, "USERPROFILE") ?? (env === process.env ? homedir() : undefined),
     );
     return winHome === undefined ? undefined : join(winHome, "AppData", "Local", STATE_APP_DIR);
   }
@@ -122,16 +119,17 @@ export function projectInsideRoots(projectDir, roots) {
   return { allowed: roots.some((root) => isInside(project, root)), projectDir: project };
 }
 
-export function loadConfig(configPath, { projectDir = projectDirOf() } = {}) {
+function readConfigBytes(configPath, projectDir) {
   const file = resolveConfig(configPath, projectDir);
-  let text;
   try {
-    text = readFileSync(file, "utf8");
+    return readFileSync(file);
   } catch (error) {
     throw new ConfigError(`cannot read --config ${configPath}: ${error.code ?? error.message}`);
   }
-  return parseConfig(parseConfigText(text, `--config ${configPath}`));
 }
+
+export const loadConfig = (configPath, { projectDir = projectDirOf() } = {}) =>
+  parseConfigBytes(readConfigBytes(configPath, projectDir), `--config ${configPath}`);
 
 export function createFileConfigSource(configPath, { projectDir = projectDirOf() } = {}) {
   const markers = (path) => {
@@ -140,14 +138,7 @@ export function createFileConfigSource(configPath, { projectDir = projectDirOf()
   };
   return {
     path: configPath,
-    read() {
-      const file = resolveConfig(configPath, projectDir);
-      try {
-        return readFileSync(file);
-      } catch (error) {
-        throw new ConfigError(`cannot read --config ${configPath}: ${error.code ?? error.message}`);
-      }
-    },
+    read: () => readConfigBytes(configPath, projectDir),
     stat: () => markers(configPath),
     watch(onChange) {
       let debounce;

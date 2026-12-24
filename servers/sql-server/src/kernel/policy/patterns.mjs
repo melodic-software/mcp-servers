@@ -15,6 +15,9 @@ export function unsafeNameReason(name) {
 
 export const isPattern = (item) => WILDCARD.test(item);
 
+export const resolvedDefault = (entry) =>
+  entry.defaultDatabase ?? (isPattern(entry.databases[0]) ? undefined : entry.databases[0]);
+
 export function allowListItemReason(item) {
   const unsafe = unsafeNameReason(item);
   if (unsafe) return unsafe;

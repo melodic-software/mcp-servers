@@ -4,6 +4,8 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import { mergeDefaults } from "#src/kernel/config/merge.mjs";
 
+import { secretRefsOf } from "./register.mjs";
+
 // Settings scopes: https://code.claude.com/docs/en/settings#settings-files
 export function settingsFiles({
   env = process.env,
@@ -66,21 +68,25 @@ const globToRegExp = (glob) =>
   );
 
 // Rule anchors: https://code.claude.com/docs/en/permissions#read-and-edit
-export function ruleCovers(pattern, path, { root, home = homedir(), platform = process.platform }) {
+function ruleMatcher(pattern, { root, home = homedir(), platform = process.platform }) {
   let anchored;
   if (pattern.startsWith("//")) anchored = pattern.slice(1);
   else if (pattern.startsWith("~/")) anchored = `${posix(home, platform)}/${pattern.slice(2)}`;
   else if (pattern.startsWith("/") && root !== undefined)
     anchored = `${posix(root, platform)}${pattern}`;
-  else return false;
+  else return () => false;
   const fold = (text) => (platform === "win32" ? text.toLowerCase() : text);
   const matcher = globToRegExp(fold(anchored.replace(/\/+$/, "")));
-  const parts = fold(posix(resolve(path), platform)).split("/");
-  for (let end = parts.length; end > 1; end -= 1) {
-    if (matcher.test(parts.slice(0, end).join("/"))) return true;
-  }
-  return false;
+  return (path) => {
+    const parts = fold(posix(resolve(path), platform)).split("/");
+    for (let end = parts.length; end > 1; end -= 1) {
+      if (matcher.test(parts.slice(0, end).join("/"))) return true;
+    }
+    return false;
+  };
 }
+
+export const ruleCovers = (pattern, path, options) => ruleMatcher(pattern, options)(path);
 
 const EDIT_RULE = /^Edit\((.+)\)$/;
 
@@ -92,7 +98,6 @@ const editDenyRules = (scopes) =>
     }),
   );
 
-const refsOf = (auth) => (auth?.type === "sql-login" ? [auth.user, auth.password] : []);
 const isFile = (path) =>
   isAbsolute(path) && Boolean(statSync(path, { throwIfNoEntry: false })?.isFile());
 
@@ -105,7 +110,7 @@ export function controllingPaths({ configFile, claudeJson, config }) {
     if (!paths.some((known) => known.path === path)) paths.push({ kind, path });
   };
   for (const entry of Object.values(config?.environments ?? {})) {
-    for (const ref of [...refsOf(entry.auth), ...refsOf(entry.write?.auth)]) {
+    for (const ref of secretRefsOf(entry)) {
       if (!Array.isArray(ref?.command)) continue;
       add("command argv[0]", ref.command[0]);
       for (const argument of ref.command.slice(1))
@@ -153,11 +158,12 @@ export function denySetRows({
       item: "settings",
       detail: `${scope} settings ${file} could not be read (${unreadable})`,
     });
-  const rules = editDenyRules(scopes);
+  const rules = editDenyRules(scopes).map((rule) => ({
+    ...rule,
+    covers: ruleMatcher(rule.pattern, { root: rule.root, home, platform }),
+  }));
   for (const { kind, path } of paths) {
-    const hit = rules.find(({ pattern, root }) =>
-      ruleCovers(pattern, path, { root, home, platform }),
-    );
+    const hit = rules.find(({ covers }) => covers(path));
     rows.push(
       hit
         ? {

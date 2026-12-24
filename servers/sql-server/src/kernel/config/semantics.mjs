@@ -1,11 +1,6 @@
 import { allowListItemReason, compileAllowList } from "../policy/patterns.mjs";
 import { withDefaultLimits } from "./defaults.mjs";
-import {
-  DEFAULT_READ_MODE,
-  maySharePrincipal,
-  mergeDefaults,
-  separateLoginNote,
-} from "./merge.mjs";
+import { mergeDefaults, separateLoginNote, sharesReadPrincipal } from "./merge.mjs";
 
 export const WRITE_MAX_ROWS_CEILING = 2_147_483_647;
 
@@ -83,7 +78,6 @@ function validateReadAndLocal(entry, readMode, read, at, errors) {
 }
 
 function validateLimitsAndRetry(limits, retry, mergedWrite, at, errors) {
-  const effective = withDefaultLimits(limits);
   if (limits.maxGrantPercent !== undefined && limits.maxGrantPercent <= 0) {
     errors.push(`${at}/limits/maxGrantPercent: must be above 0`);
   }
@@ -94,11 +88,7 @@ function validateLimitsAndRetry(limits, retry, mergedWrite, at, errors) {
   ) {
     errors.push(`${at}/retry/maxDelayMs: must be at least baseDelayMs`);
   }
-  if (limits.lockTimeoutMs !== undefined && effective.lockTimeoutMs >= effective.requestTimeoutMs)
-    errors.push(`${at}/limits/lockTimeoutMs: must be below requestTimeoutMs`);
-  if (effective.wallClockMs !== undefined && effective.wallClockMs < effective.requestTimeoutMs) {
-    errors.push(`${at}/limits/wallClockMs: must be at least requestTimeoutMs`);
-  }
+  errors.push(...timeoutRules(limits, limits, `${at}/limits`));
   if (mergedWrite?.limits !== undefined) {
     errors.push(
       ...timeoutRules(
@@ -116,7 +106,7 @@ function validateWrite(entry, readMode, at, errors) {
   if (write?.mode !== undefined) {
     if (write.mode !== "off" && entry.expect === undefined)
       errors.push(`${at}/write/mode: turning it on requires expect`);
-    if (readMode === DEFAULT_READ_MODE && maySharePrincipal(entry.auth, write.auth)) {
+    if (sharesReadPrincipal(readMode, entry)) {
       errors.push(
         `${at}/write/auth: names the read principal; under read-only-principal the write principal must be a separate login${separateLoginNote(entry.auth, write.auth)}`,
       );

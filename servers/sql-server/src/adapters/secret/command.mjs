@@ -2,7 +2,7 @@ import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process
 import { createHash } from "node:crypto";
 import path from "node:path";
 
-import { compareCodeUnits } from "../../kernel/config/compare.mjs";
+import { compareCodeUnits } from "../../kernel/policy/values.mjs";
 import { isRootedWindowsPath, system32Path } from "../../kernel/session/path-guard.mjs";
 
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");

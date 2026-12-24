@@ -1,5 +1,6 @@
 import { effectiveSettings } from "../../kernel/config/defaults.mjs";
 import { ToolInputError } from "../../kernel/policy/refusals.mjs";
+import { isSemicolon, tokenizeOrRefuse } from "../../kernel/policy/statement.mjs";
 import {
   databaseProperty,
   environmentProperty,
@@ -70,65 +71,15 @@ export const READ_TOOLS = [
   },
 ];
 
-function skipLineComment(sql, start) {
-  const stop = sql.slice(start).search(/[\r\n]/u);
-  return stop === -1 ? sql.length : start + stop;
-}
-
-function skipBlockComment(sql, start) {
-  let depth = 1;
-  let i = start + 2;
-  while (i < sql.length && depth > 0) {
-    if (sql.startsWith("/*", i)) {
-      depth += 1;
-      i += 2;
-    } else if (sql.startsWith("*/", i)) {
-      depth -= 1;
-      i += 2;
-    } else {
-      i += 1;
-    }
-  }
-  return i;
-}
-
-function skipQuotedToken(sql, start) {
-  const open = sql[start];
-  const close = open === "[" ? "]" : open;
-  let j = start + 1;
-  while (j < sql.length && !(sql[j] === close && sql[j + 1] !== close)) {
-    j += sql[j] === close ? 2 : 1;
-  }
-  return j + 1;
-}
-
-function codeEnd(sql) {
-  let end = 0;
-  let i = 0;
-  while (i < sql.length) {
-    const c = sql[i];
-    if (c === "-" && sql[i + 1] === "-") {
-      i = skipLineComment(sql, i);
-    } else if (c === "/" && sql[i + 1] === "*") {
-      i = skipBlockComment(sql, i);
-    } else if (c === "'" || c === "[" || c === '"') {
-      i = skipQuotedToken(sql, i);
-      end = i;
-    } else {
-      if (!/[\s;]/u.test(c)) end = i + 1;
-      i += 1;
-    }
-  }
-  return end;
-}
-
 function appendQueryHints(sql, { maxDop, maxGrantPercent } = {}) {
   const hints = [
     ...(maxDop === undefined ? [] : [`MAXDOP ${maxDop}`]),
     ...(maxGrantPercent === undefined ? [] : [`MAX_GRANT_PERCENT = ${maxGrantPercent}`]),
   ];
   if (hints.length === 0) return sql;
-  return `${sql.slice(0, codeEnd(sql))}\nOPTION (${hints.join(", ")})`;
+  const { tokens } = tokenizeOrRefuse(sql, { strict: true, offsets: true });
+  const { end } = tokens.findLast((t) => !isSemicolon(t));
+  return `${sql.slice(0, end)}\nOPTION (${hints.join(", ")})`;
 }
 
 export const readOperations = (session) => ({

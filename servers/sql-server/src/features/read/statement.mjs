@@ -8,6 +8,7 @@ import {
   STATEMENT_WORDS,
   tokenizeOrRefuse,
 } from "../../kernel/policy/statement.mjs";
+import { isPunct, isWord } from "../../kernel/policy/tokens.mjs";
 
 const SELECT_REFUSALS = new Map([
   ["INTO", "SELECT ... INTO writes a table"],
@@ -31,13 +32,10 @@ const SYSTEM_INFORMATION_CALLS = new Set(["HOST_NAME", "USER_NAME"]);
 const CHARACTER_CONVERSION_CALLS = new Set(["CHAR", "NCHAR", "ASCII"]);
 const CONVERT_CALLS = new Set(["CONVERT", "TRY_CONVERT"]);
 
-const isWord = (t, value) => t?.kind === "word" && (value === undefined || t.value === value);
-const isOpenParen = (t) => t?.kind === "punct" && t.value === "(";
-
 function isTypePosition(tokens, k) {
   if (isWord(tokens[k - 1], "AS")) return true;
   return (
-    isOpenParen(tokens[k - 1]) &&
+    isPunct(tokens[k - 1], "(") &&
     tokens[k - 2]?.kind === "word" &&
     CONVERT_CALLS.has(tokens[k - 2].value)
   );
@@ -84,16 +82,14 @@ function nameRefusal(tokens, k) {
 }
 
 const isNamePart = (t) => t?.kind === "word" || t?.kind === "ident";
-const isDot = (t) => t?.kind === "punct" && t.value === ".";
 
 function hasFourPartName(tokens) {
   let dots = 0;
   for (let k = 0; k < tokens.length; k += 1) {
     const t = tokens[k];
-    if (isDot(t)) {
+    if (isPunct(t, ".")) {
       dots += 1;
-      if (dots >= 3 && !(tokens[k + 1]?.kind === "punct" && tokens[k + 1].value === "*"))
-        return true;
+      if (dots >= 3 && !isPunct(tokens[k + 1], "*")) return true;
     } else if (!isNamePart(t) || isNamePart(tokens[k - 1])) {
       dots = 0;
     }
@@ -131,7 +127,7 @@ function functionRefusal(tokens, k) {
   if (kind === "word" && value.startsWith("@@") && !READABLE_GLOBALS.has(value)) {
     return `the ${value} global is not allowed: only @@SERVERNAME, @@VERSION and @@SPID may be read`;
   }
-  if (!isOpenParen(tokens[k + 1])) return undefined;
+  if (!isPunct(tokens[k + 1], "(")) return undefined;
   if (SYSTEM_INFORMATION_CALLS.has(value))
     return `the ${value}() system-information call is not allowed`;
   if (CHARACTER_CONVERSION_CALLS.has(value) && !isTypePosition(tokens, k)) {
@@ -210,33 +206,6 @@ const NOT_AFTER_TERM = new Set([
   "SOME",
   "TOP",
 ]);
-const RESERVED = new Set([
-  "CHECK",
-  "COLUMN",
-  "CONSTRAINT",
-  "CURSOR",
-  "DATABASE",
-  "DEFAULT",
-  "FOREIGN",
-  "FUNCTION",
-  "IDENTITY",
-  "INDEX",
-  "KEY",
-  "PRIMARY",
-  "PROC",
-  "PROCEDURE",
-  "REFERENCES",
-  "SCHEMA",
-  "TABLE",
-  "TO",
-  "TRAN",
-  "TRANSACTION",
-  "TRIGGER",
-  "USER",
-  "VALUES",
-  "VIEW",
-]);
-
 const READ_RESERVED_KEYWORDS = new Set([...RESERVED_KEYWORDS, "WITHIN"]);
 
 export const SELECT_RESERVED_KEYWORDS = Object.freeze([
@@ -358,7 +327,7 @@ const FOR_OPTIONS = new Set([
 
 function opensQuery(tokens, k) {
   let j = k + 1;
-  while (isOpenParen(tokens[j])) j += 1;
+  while (isPunct(tokens[j], "(")) j += 1;
   return isWord(tokens[j], "SELECT") || isWord(tokens[j], "WITH");
 }
 
@@ -399,14 +368,14 @@ function consumeTopToken(state, t) {
       state.top = undefined;
       return true;
     }
-    if (t.kind === "punct" && t.value === "(") {
+    if (isPunct(t, "(")) {
       state.top = "open";
       return true;
     }
     state.top = undefined;
     return false;
   }
-  if (state.top === "open" && t.kind === "punct" && t.value === ")") {
+  if (state.top === "open" && isPunct(t, ")")) {
     state.top = undefined;
     clearTerm(state);
     return true;
@@ -479,7 +448,7 @@ function checkClauseWordContinuation(state, word, afterAs) {
     setTerm(state, false);
     return undefined;
   }
-  if (state.afterTerm && (state.aliased || RESERVED.has(word))) return secondStatement(word);
+  if (state.afterTerm && (state.aliased || word === "USER")) return secondStatement(word);
   setTerm(state, state.afterTerm || afterAs, true);
   return undefined;
 }

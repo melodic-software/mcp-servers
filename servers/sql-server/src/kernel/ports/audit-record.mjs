@@ -1,4 +1,5 @@
 import { tokenize } from "../policy/statement.mjs";
+import { isPlainObject } from "../policy/values.mjs";
 
 const LITERAL_PLACEHOLDERS = { string: "?string", number: "?number" };
 
@@ -18,8 +19,6 @@ const isString = (value) => typeof value === "string";
 const isNonEmptyString = (value) => isString(value) && value !== "";
 const isCount = (value) => Number.isInteger(value) && value >= 0;
 const isBoolean = (value) => typeof value === "boolean";
-const isPlainObject = (value) =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const hasOnly = (value, keys) => Object.keys(value).every((key) => keys.includes(key));
 
 const LOWER_NAME = /^[a-z][a-z0-9_]*$/u;

@@ -12,7 +12,7 @@ const LIMIT_KEYS = Object.freeze([
   "maxStatementChars",
 ]);
 
-export const DEFAULT_READ_MODE = "read-only-principal";
+const DEFAULT_READ_MODE = "read-only-principal";
 
 const pick = (source, keys) =>
   Object.fromEntries(
@@ -98,10 +98,13 @@ export const samePrincipal = (a, b) => principalKey(a) === principalKey(b);
 const sameOrUnset = (a, b) =>
   a === undefined || b === undefined || a.toLowerCase() === b.toLowerCase();
 
-export const maySharePrincipal = (a, b) =>
+const maySharePrincipal = (a, b) =>
   a?.type === "entra-default" && b?.type === "entra-default"
     ? sameOrUnset(a.clientId, b.clientId) && sameOrUnset(a.tenantId, b.tenantId)
     : samePrincipal(a, b);
+
+export const sharesReadPrincipal = (readMode, entry) =>
+  readMode === DEFAULT_READ_MODE && maySharePrincipal(entry.auth, entry.write.auth);
 
 export const separateLoginNote = (a, b) =>
   a?.type === "entra-default" && b?.type === "entra-default"

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 
-import { compareCodeUnits } from "../config/compare.mjs";
 import { effectiveSettings } from "../config/defaults.mjs";
 import { mergeDefaults } from "../config/merge.mjs";
+import { compareCodeUnits } from "../policy/values.mjs";
 
 const digest = (data) => `sha256:${createHash("sha256").update(data).digest("hex")}`;
 

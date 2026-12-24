@@ -1,4 +1,5 @@
 import { OutcomeError } from "../../kernel/policy/outcomes.mjs";
+import { compareCodeUnits } from "../../kernel/policy/values.mjs";
 import { buildSignature, compareSignatures } from "./signature.mjs";
 import {
   calledProcedures,
@@ -40,37 +41,30 @@ const DMV_READING =
 const probeBatch = (lockTimeoutMs) =>
   `SET XACT_ABORT ON; SET IMPLICIT_TRANSACTIONS OFF; SET LOCK_TIMEOUT ${lockTimeoutMs};\nSELECT @@TRANCOUNT AS trancount;\n${DMV_READING}`;
 
+const throwing = ({ number, text }) => `THROW ${number}, N'${text}', 1;`;
+
 export function precheckBatch(procedures, { unapproved = false, first = true } = {}) {
-  const { number, text } = LINKED_SERVER_REFUSAL;
   const names = Array.from({ length: procedures }, (_, i) => `@p${i}`);
   const called =
     "SELECT N'C', o.name, o.type, m.definition FROM sys.objects AS o LEFT JOIN sys.sql_modules AS m ON m.object_id = o.object_id " +
     `WHERE o.type IN ('P', 'FN', ${UNREADABLE_TYPES.map((type) => `'${type}'`).join(", ")}) AND UPPER(o.name) IN (${names.join(", ")})`;
-  return [
-    ...(first && unapproved
-      ? [
-          `IF EXISTS (SELECT 1 FROM sys.servers WHERE server_id <> 0) THROW ${number}, N'${text}', 1;`,
-        ]
-      : []),
-    ...(first
-      ? [
-          `IF HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') <> 1 THROW ${VIEW_DEFINITION_REFUSAL.number}, N'${VIEW_DEFINITION_REFUSAL.text}', 1;`,
-        ]
-      : []),
-    ...(first
-      ? [
-          `IF SERVERPROPERTY('EngineEdition') <> 5 AND HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') <> 1 THROW ${SERVER_TRIGGER_REFUSAL.number}, N'${SERVER_TRIGGER_REFUSAL.text}', 1;`,
-          SERVER_TRIGGERS,
-        ]
-      : []),
-    ...(first
-      ? [
-          "SELECT N'T', t.name, t.type, m.definition FROM sys.triggers AS t LEFT JOIN sys.sql_modules AS m ON m.object_id = t.object_id",
-        ]
-      : []),
-    ...(names.length === 0 ? [] : [first ? `UNION ALL ${called}` : called]),
-    ";",
-  ].join("\n");
+  const lines = [];
+  if (first) {
+    if (unapproved) {
+      lines.push(
+        `IF EXISTS (SELECT 1 FROM sys.servers WHERE server_id <> 0) ${throwing(LINKED_SERVER_REFUSAL)}`,
+      );
+    }
+    lines.push(
+      `IF HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') <> 1 ${throwing(VIEW_DEFINITION_REFUSAL)}`,
+      `IF SERVERPROPERTY('EngineEdition') <> 5 AND HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') <> 1 ${throwing(SERVER_TRIGGER_REFUSAL)}`,
+      SERVER_TRIGGERS,
+      "SELECT N'T', t.name, t.type, m.definition FROM sys.triggers AS t LEFT JOIN sys.sql_modules AS m ON m.object_id = t.object_id",
+    );
+  }
+  if (names.length > 0) lines.push(first ? `UNION ALL ${called}` : called);
+  lines.push(";");
+  return lines.join("\n");
 }
 
 const moduleRefusal = (reason) =>
@@ -91,12 +85,12 @@ const moduleLabel = (kind, name) => {
 
 function groupServerTriggers(rows) {
   const triggers = new Map();
-  for (const [kind, name, type, definition, typeDesc, eventGroupType] of rows) {
+  for (const [kind, name, , definition, typeDesc, eventGroupType] of rows) {
     if (kind !== "S") continue;
     const key = String(name ?? "");
     let entry = triggers.get(key);
     if (entry === undefined) {
-      entry = { name, type, definition, events: [] };
+      entry = { name, definition, events: [] };
       triggers.set(key, entry);
     } else if (!isReadableDefinition(entry.definition) && isReadableDefinition(definition)) {
       entry.definition = definition;
@@ -127,8 +121,6 @@ function checkUnreadableServerTriggers(unreadableTriggers, texts) {
     }
   }
 }
-
-const compareText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function inspectReadableModule(kind, name, definition, state) {
   const control = moduleTransactionControl(definition);
@@ -189,9 +181,8 @@ async function checkModules(lease, batches, { unapproved, timeoutMs }) {
   let names = calledProcedures(batches);
   const seen = new Set(names);
   const unreadableServerTriggers = [];
-  let round = 0;
-  while (round === 0 || names.length > 0) {
-    const first = round === 0;
+  let first = true;
+  do {
     const rows = [];
     await lease.request(precheckBatch(names.length, { unapproved, first }), {
       statement: true,
@@ -215,10 +206,10 @@ async function checkModules(lease, batches, { unapproved, timeoutMs }) {
         ? [...batches.map((batch) => batch.text), ...roundState.newDefinitions]
         : roundState.newDefinitions,
     );
-    names = [...roundState.next].sort(compareText);
+    names = [...roundState.next].sort(compareCodeUnits);
     for (const name of names) seen.add(name);
-    round += 1;
-  }
+    first = false;
+  } while (names.length > 0);
 }
 
 const unknown = (message, cause) =>

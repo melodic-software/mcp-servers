@@ -1,3 +1,5 @@
+import { compareCodeUnits } from "../policy/values.mjs";
+
 const ANNOTATIONS = new Set(["$schema", "$id", "title", "description"]);
 const KEYWORDS = new Set([
   "type",
@@ -79,8 +81,6 @@ function closest(text, candidates) {
 function list(items) {
   return items.length === 1 ? items[0] : `${items.slice(0, -1).join(", ")} or ${items.at(-1)}`;
 }
-
-const compareCodeUnits = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 function unknownPropertyHint(context, schema, key) {
   const places = [...(context.places.get(key) ?? [])].sort(compareCodeUnits);

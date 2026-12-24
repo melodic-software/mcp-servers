@@ -4,9 +4,9 @@ import * as nodeFs from "node:fs/promises";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import { compareCodeUnits } from "../../kernel/config/compare.mjs";
 import { BEFORE_IMAGE_RETENTION_DAYS } from "../../kernel/config/defaults.mjs";
 import { redactBeforeImageRows } from "../../kernel/policy/redactor.mjs";
+import { compareCodeUnits } from "../../kernel/policy/values.mjs";
 import {
   AuditUnavailableError,
   beforeImageRecord,

@@ -27,6 +27,14 @@ const APP_OBJECTS = [
   "CREATE TABLE billing.notes (id int NULL);",
 ];
 
+const principalUsers = ({ reader, writer }) => [
+  `CREATE USER [${reader}] FOR LOGIN [${reader}];`,
+  `ALTER ROLE db_datareader ADD MEMBER [${reader}];`,
+  `CREATE USER [${writer}] FOR LOGIN [${writer}];`,
+  `ALTER ROLE db_datareader ADD MEMBER [${writer}];`,
+  `ALTER ROLE db_datawriter ADD MEMBER [${writer}];`,
+];
+
 export function fixtureBatches(target, { reader, readerPassword, writer, writerPassword }) {
   const azure = target.kind === "azure";
   const user = (name, password) =>
@@ -104,11 +112,7 @@ export function writeBoundBatches({ reader, writer }) {
     "CREATE TABLE dbo.before_img_log (log_id int IDENTITY(1,1) PRIMARY KEY, src_id int NOT NULL);",
     "CREATE TRIGGER dbo.before_img_after ON dbo.before_img AFTER UPDATE, DELETE AS BEGIN SET NOCOUNT ON; INSERT INTO dbo.before_img_log (src_id) SELECT id FROM deleted; SELECT N'trigger-output' AS msg, n FROM (VALUES (1), (2), (3), (4)) AS v(n); END;",
     "INSERT INTO dbo.before_img (name, amount, password, notes) VALUES (N'alpha', 10, N'secret-row-pw', N'Server=x;Password=inline-pw;'), (N'beta', 20, N'secret-row-pw-2', N'plain'), (N'gamma', 30, NULL, N'keep');",
-    `CREATE USER [${reader}] FOR LOGIN [${reader}];`,
-    `ALTER ROLE db_datareader ADD MEMBER [${reader}];`,
-    `CREATE USER [${writer}] FOR LOGIN [${writer}];`,
-    `ALTER ROLE db_datareader ADD MEMBER [${writer}];`,
-    `ALTER ROLE db_datawriter ADD MEMBER [${writer}];`,
+    ...principalUsers({ reader, writer }),
     "USE [master];",
   ];
 }
@@ -144,11 +148,7 @@ export function scriptBatches({ reader, writer }) {
     "CREATE QUEUE dbo.sx_queue;",
     "CREATE SERVICE sx_service ON QUEUE dbo.sx_queue ([DEFAULT]);",
     "DECLARE @h uniqueidentifier; BEGIN DIALOG @h FROM SERVICE sx_service TO SERVICE 'sx_service' ON CONTRACT [DEFAULT] WITH ENCRYPTION = OFF;",
-    `CREATE USER [${reader}] FOR LOGIN [${reader}];`,
-    `ALTER ROLE db_datareader ADD MEMBER [${reader}];`,
-    `CREATE USER [${writer}] FOR LOGIN [${writer}];`,
-    `ALTER ROLE db_datareader ADD MEMBER [${writer}];`,
-    `ALTER ROLE db_datawriter ADD MEMBER [${writer}];`,
+    ...principalUsers({ reader, writer }),
     `ALTER ROLE db_ddladmin ADD MEMBER [${writer}];`,
     `GRANT VIEW DEFINITION TO [${writer}];`,
     `GRANT SEND ON SERVICE::sx_service TO [${writer}];`,

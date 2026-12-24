@@ -25,16 +25,19 @@ export function registrationDescriptor({
   approvalOptOut = false,
 }) {
   const refuse = (reason) => ({ ok: false, reason });
-  const inputs = [
-    ["registration name", name],
+  const paths = [
     ["nodePath", nodePath],
     ["entryPath", entryPath],
     ["configPath", configPath],
     ...(stateDir === undefined ? [] : [["stateDir", stateDir]]),
     ...(projectDir === undefined ? [] : [["projectDir", projectDir]]),
   ];
-  for (const value of environments) inputs.push(["environment name", value]);
-  for (const value of envNames) inputs.push(["env name", value]);
+  const inputs = [
+    ["registration name", name],
+    ...paths,
+    ...environments.map((value) => ["environment name", value]),
+    ...envNames.map((value) => ["env name", value]),
+  ];
   const unsafe = inputs.find(
     ([, value]) => typeof value === "string" && UNSAFE_CHARACTER.test(value),
   );
@@ -55,14 +58,7 @@ export function registrationDescriptor({
   if (approvalOptOut && !write) {
     return refuse("--no-approval needs --write; without write it has nothing to opt out of");
   }
-  const pathChecks = [
-    ["nodePath", nodePath],
-    ["entryPath", entryPath],
-    ["configPath", configPath],
-    ...(stateDir === undefined ? [] : [["stateDir", stateDir]]),
-    ...(projectDir === undefined ? [] : [["projectDir", projectDir]]),
-  ];
-  for (const [label, path] of pathChecks) {
+  for (const [label, path] of paths) {
     if (typeof path !== "string" || !isAbsolute(path)) {
       return refuse(`${label} ${JSON.stringify(path)} is not an absolute path`);
     }
@@ -88,8 +84,8 @@ export function registrationDescriptor({
       command: nodePath,
       entryPath,
       configPath,
-      ...(stateDir === undefined ? {} : { stateDir }),
-      ...(projectDir === undefined ? {} : { projectDir }),
+      stateDir,
+      projectDir,
       environments,
       writeEnabled: write,
       localWriteOnly,

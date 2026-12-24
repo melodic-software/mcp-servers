@@ -202,9 +202,7 @@ export const discoveryOperations = (session) => ({
     // master lists every database: https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#remarks
     const [server] = padSets(sets, 1);
     const names = toObjects(server).map((row) => row.name);
-    return server.truncated
-      ? { names, complete: false, reason: ROW_CAP_REASON }
-      : { names, complete: true };
+    return judged({ names, truncated: server.truncated }, 1);
   },
 
   async listObjects({ database, schemas = [] }, { signal, startedAt } = {}) {

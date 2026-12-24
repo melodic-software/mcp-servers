@@ -138,13 +138,10 @@ login.
 - **Lock hold before the row cap fires.** The server process reads the rows itself and cancels the
   request at the row past `rowCap`; the client receives one finished result and cannot pause the
   stream. The request timeout ends a read that runs longer.
-- **Load per registration.** Each registration runs one process per client session. Each
-  environment and principal it uses holds up to its `connection.poolMax` connections (default
-  `POOL_MAX`), so a session's connection count is at most the sum over the environments it
-  reaches, and an environment it never calls opens none. Idle connections close after
-  `connection.idleTimeoutMs` and old ones after `connection.maxLifetimeMs`. The optional
-  top-level `limits.maxPools` and `limits.maxInFlightPerHost` cap the total across environments,
-  and an environment's `limits.maxInFlight` caps its own calls in place of the per-host cap.
+- **Load per registration.** Each registration runs one process per client session, so a session's
+  connection count is at most the sum of `connection.poolMax` over the environments and principals
+  it reaches, and an environment it never calls opens none ([The executor](#the-executor) covers
+  the pool and the optional caps).
   The measurement's topology tables record, per process count and per environment count in one
   process, which sessions waited on which.
 - **Locking reads on SQL Server.** `READ_COMMITTED_SNAPSHOT` is off by default on SQL Server, so a
