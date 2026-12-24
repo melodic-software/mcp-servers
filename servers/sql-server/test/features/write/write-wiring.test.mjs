@@ -1,5 +1,3 @@
-// test-scope: plugins/sql-server/.claude-plugin/plugin.json
-// test-scope: plugins/sql-server/skills/**
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';

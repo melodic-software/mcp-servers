@@ -427,6 +427,7 @@ describe('the output redactor: password pairs', () => {
   for (const [name, build] of [
     ['one URL userinfo followed by @ signs', (length) => 'x://u:'.padEnd(length, '@')],
     ['one URL userinfo with no @', (length) => 'x://u:'.padEnd(length, 'a')],
+    ['one URL user name of colons', (length) => 'x://'.padEnd(length, ':')],
     ['one client line of short flags', (length) => 'sqlcmd'.padEnd(length, ' -P x')],
     ['one client line of bare short flags', (length) => 'sqlcmd'.padEnd(length, ' -P')],
     ['short flags with no client', (length) => repeatTo(length, ' -P x')],
@@ -434,6 +435,7 @@ describe('the output redactor: password pairs', () => {
     ['one dash flag followed by blanks', (length) => '--password'.padEnd(length)],
     ['one quoted value never closed', (length) => 'password: "'.padEnd(length, 'a')],
     ['one quoted key with blanks and no value', (length) => '"password":'.padEnd(length)],
+    ['one quoted key with blanks and no colon', (length) => '"password"'.padEnd(length)],
     ['one open JSON string', (length) => '"'.padEnd(length, 'a')],
     ['one line-opening token with no colon', (length) => 'pwd'.padStart(length, 'aP')],
     ['one key followed by blanks and no separator', (length) => 'password'.padEnd(length)],

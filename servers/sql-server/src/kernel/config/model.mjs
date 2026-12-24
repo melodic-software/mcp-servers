@@ -148,7 +148,7 @@ export function createConfigParser(schema) {
     if (!Object.hasOwn(config, "schemaVersion")) throw new ConfigError("missing schemaVersion");
     if (config.schemaVersion !== SCHEMA_VERSION) {
       throw new ConfigError(
-        `unsupported schemaVersion; this plugin reads schemaVersion ${SCHEMA_VERSION}`,
+        `unsupported schemaVersion; this server reads schemaVersion ${SCHEMA_VERSION}`,
       );
     }
     refuseLiterals(config, "");

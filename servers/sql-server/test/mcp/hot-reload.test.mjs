@@ -1,5 +1,3 @@
-// test-scope: plugins/sql-server/.claude-plugin/plugin.json
-// test-scope: plugins/sql-server/skills/**
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';

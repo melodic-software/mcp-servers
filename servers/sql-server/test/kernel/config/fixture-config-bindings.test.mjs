@@ -1,4 +1,3 @@
-// test-scope: plugins/sql-server/test/fixtures/*.json
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,7 +46,7 @@ describe(`every valid fixture binds as it did at ${snapshot.commit}`, () => {
 });
 
 describe(`every invalid fixture is refused for the reason it was at ${snapshot.commit}`, () => {
-  const reworded = { 'unknown-schema-version.json': 'unsupported schemaVersion; this plugin reads schemaVersion 1' };
+  const reworded = { 'unknown-schema-version.json': 'unsupported schemaVersion; this server reads schemaVersion 1' };
   for (const [name, reason] of Object.entries(snapshot.invalid)) {
     it(name, () => {
       const expected = reworded[name] ?? reason;

@@ -6,7 +6,7 @@ async function defaultAzureCredential(clientId, tenantId) {
     identity = await import("@azure/identity");
   } catch (error) {
     throw new Error(
-      `cannot load @azure/identity; install the plugin's dependencies: ${error.message}`,
+      `cannot load @azure/identity; install @melodic-software/sql-server-mcp with its dependencies: ${error.message}`,
     );
   }
   const options = {

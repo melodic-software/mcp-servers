@@ -16,11 +16,6 @@ import { createTediousExecutor } from '../src/main.mjs';
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SELF = fileURLToPath(import.meta.url);
 const GIT_REF = /^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/;
-const OLD_ARM_PATHS = [
-  "servers/sql-server/src",
-  "servers/sql-server/package.json",
-  "servers/sql-server/schemas",
-];
 const ENVIRONMENT_NAMES = ['alpha', 'beta', 'gamma', 'delta'];
 const HINTS = Object.freeze({ maxDop: 1, maxGrantPercent: 5 });
 const ARM_CALLS = 50;
@@ -28,7 +23,7 @@ const ARM_BLOCK = 10;
 const MICRO_CALLS = 20_000;
 const DEFAULT_IMAGE = 'mcr.microsoft.com/mssql/server:2025-CU10-ubuntu-24.04';
 const DEFAULT_DOC = join(PLUGIN_ROOT, 'reference', 'read-safety-measurement.md');
-const START = '<!-- BEGIN GENERATED: measure-read-safety-results. Run node plugins/sql-server/scripts/measure-read-safety.mjs -->';
+const START = '<!-- BEGIN GENERATED: measure-read-safety-results. Run node servers/sql-server/scripts/measure-read-safety.mjs -->';
 const END = '<!-- END GENERATED: measure-read-safety-results -->';
 const RETIRED = ['<!-- measure-read-safety:results:start -->', '<!-- measure-read-safety:results:end -->'];
 const DB = 'measure';
@@ -73,22 +68,25 @@ async function trustingDriver() {
   return { ...tedious, Connection };
 }
 
-/** The S137 old arm: the plugin's source at the --old-ref commit with its own dependencies, never a second worktree. */
 function prepareOldArm(root, ref) {
   console.error(`extracting ${ref} into ${root}`);
   const top = execFileSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   const commit = execFileSync('git', ['-C', top, 'rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
-  const archive = execFileSync('git', ['-C', top, 'archive', commit, ...OLD_ARM_PATHS], { maxBuffer: 256 * 1024 * 1024 });
+  const archive = execFileSync('git', ['-C', top, 'archive', commit], { maxBuffer: 256 * 1024 * 1024 });
   execFileSync('tar', ['-x', '-f', '-', '-C', root], { input: archive, stdio: ['pipe', 'ignore', 'pipe'] });
-  const prefix = join(root, 'plugins', 'sql-server');
+  runNpm(root, ['ci']);
+  runNpm(root, ['run', 'build']);
+}
+
+function runNpm(cwd, args) {
   // npm is a .cmd shim on Windows: https://nodejs.org/api/child_process.html#spawning-bat-and-cmd-files-on-windows
   const windows = process.platform === 'win32';
-  execFileSync(windows ? `npm ci --prefix "${prefix}"` : 'npm', windows ? [] : ['ci', '--prefix', prefix],
-    { shell: windows, timeout: 600_000, stdio: ['ignore', 'ignore', 'pipe'] });
+  execFileSync(windows ? `npm ${args.join(' ')}` : 'npm', windows ? [] : args,
+    { cwd, shell: windows, timeout: 600_000, stdio: ['ignore', 2, 'inherit'] });
 }
 
 async function loadOldArm(root) {
-  const src = join(root, 'plugins', 'sql-server', 'src');
+  const src = join(root, 'servers', 'sql-server', 'src');
   const load = (path) => import(pathToFileURL(join(src, ...path.split('/'))).href);
   const [main, registration] = await Promise.all([load('main.mjs'), load('kernel/config/registration.mjs')]);
   return { createTediousExecutor: main.createTediousExecutor, createServer: main.createServer, bindAllowList: registration.bindAllowList };

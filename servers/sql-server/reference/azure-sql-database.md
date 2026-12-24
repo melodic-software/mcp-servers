@@ -94,7 +94,7 @@ node servers/sql-server/skills/setup/scripts/check-setup.mjs check --config ~/.c
   connection after `retry.baseDelayMs`, inside the call's time budget; a write never retries.
 - **Integration test.** `integration/read-path.mjs --azure-server <server>.database.windows.net`
   runs the read-path checks against an empty `app` database on a logical server you created; the
-  plugin's README lists what it needs. Nothing runs it automatically.
+  package's README lists what it needs. Nothing runs it automatically.
 
 Sources read on 2026-11-01:
 [Azure SQL Database free tier](https://learn.microsoft.com/en-us/azure/azure-sql/database/free-tier),
