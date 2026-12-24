@@ -38,7 +38,7 @@ const setup = (...args) =>
   });
 const check = (...args) => setup("check", ...args);
 
-const DOCS = ["README.md", "reference/azure-sql-database.md"];
+const DOCS = ["reference/config.md", "reference/azure-sql-database.md"];
 const examples = DOCS.flatMap((doc) =>
   [...readFileSync(packageFile(doc), "utf8").matchAll(/```json\n([\s\S]*?)```/g)]
     .map((match) => match[1])

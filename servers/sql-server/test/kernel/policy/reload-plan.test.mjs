@@ -28,7 +28,7 @@ const validate = (config) => {
 };
 
 const A = "/environments/alpha";
-// cant-fail-ok: each reason is the user-facing text an environment-closed refusal names (README "Config reload"), so its words are the contract.
+// cant-fail-ok: each reason is the user-facing text an environment-closed refusal names (reference/config.md "Config reload"), so its words are the contract.
 const LIST_REPLACED =
   "a config reload replaced its databases list with one that keeps no database already listed, so removing the old names would leave none";
 const ENVIRONMENTS_REPLACED =

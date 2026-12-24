@@ -220,7 +220,7 @@ export function start({
 }
 
 export const reloadLines = (lines) => lines.filter((line) => line.includes("event=config-reload"));
-// cant-fail-ok: each reason is the user-facing text an environment-closed refusal names (README "Config reload"), so its words are the contract.
+// cant-fail-ok: each reason is the user-facing text an environment-closed refusal names (reference/config.md "Config reload"), so its words are the contract.
 export const LIST_REPLACED =
   "a config reload replaced its databases list with one that keeps no database already listed, so removing the old names would leave none";
 export const ENVIRONMENTS_REPLACED =
