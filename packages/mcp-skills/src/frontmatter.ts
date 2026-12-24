@@ -13,7 +13,7 @@ const FENCE = "---";
 const LINE = /^([a-z][a-z0-9-]*): (.*)$/;
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_NAME_LENGTH = 64;
-const ASCII_CONTROL = /[\p{ASCII}&&\p{Cc}]/v;
+const CONTROL = /\p{Cc}/u;
 const PLAIN_LEAD = new Set([..."-?:,[]{}#&*!|>'\"%@` "]);
 const YAML_NULL_BOOL = /^(?:null|Null|NULL|~|true|True|TRUE|false|False|FALSE)$/;
 const YAML_INT = /^[-+]?(?:[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$/;
@@ -41,7 +41,7 @@ function parseDoubleQuoted(raw: string): string | undefined {
 
 // Hosts compare their own parse: https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx#frontmatter-verification
 function parseValue(raw: string): FrontmatterValue | undefined {
-  if (raw === "" || ASCII_CONTROL.test(raw)) return undefined;
+  if (raw === "" || CONTROL.test(raw)) return undefined;
   if (raw === "true") return true;
   if (raw === "false") return false;
   if (raw.startsWith('"')) return parseDoubleQuoted(raw);

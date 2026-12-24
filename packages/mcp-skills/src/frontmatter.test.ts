@@ -50,9 +50,9 @@ describe("parseFrontmatter accepts the served subset", () => {
       { ...BASE, hint: "two words here" },
     ],
     [
-      "a control character outside ASCII",
-      withLines("hint: a\u0080b"),
-      { ...BASE, hint: "a\u0080b" },
+      "a no-break space, the first character after the control characters",
+      withLines("hint: a\u00a0b"),
+      { ...BASE, hint: "a\u00a0b" },
     ],
   ];
 
@@ -102,6 +102,8 @@ describe("parseFrontmatter refuses text outside the subset, naming the rule", ()
     ["the first ASCII control character", withLines("hint: a\u0000b"), "frontmatter-value"],
     ["the last low control character", withLines("hint: a\u001fb"), "frontmatter-value"],
     ["the delete character", withLines("hint: a\u007fb"), "frontmatter-value"],
+    ["the first control character after ASCII", withLines("hint: a\u0080b"), "frontmatter-value"],
+    ["the last control character", withLines("hint: a\u009fb"), "frontmatter-value"],
   ];
 
   for (const indicator of [
