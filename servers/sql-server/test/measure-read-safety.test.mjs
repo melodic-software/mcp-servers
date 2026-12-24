@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { POOL_MAX } from '../src/kernel/config/defaults.mjs';
@@ -45,6 +45,24 @@ describe('scripts/measure-read-safety.mjs', () => {
       assert.match(run.stderr, /--old-ref is required/);
       assert.doesNotMatch(run.stderr, /starting sql-server-measure-/);
     }
+  });
+
+  it('shows what a failing npm step printed to stdout while preparing the old commit', (t) => {
+    const bin = mkdtempSync(join(tmpdir(), 'sql-server-measure-test-'));
+    t.after(() => rmSync(bin, { recursive: true, force: true }));
+    const diagnostic = 'src/a.ts(1,1): error TS2322: planted';
+    const [name, text] = process.platform === 'win32'
+      ? ['npm.cmd', `@echo ${diagnostic}\r\n@exit /b 2\r\n`]
+      : ['npm', `#!/bin/sh\necho '${diagnostic}'\nexit 2\n`];
+    writeFileSync(join(bin, name), text, { mode: 0o755 });
+    const run = spawnSync(process.execPath, [script, '--old-ref', 'HEAD'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` },
+    });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /Command failed: npm ci/);
+    assert.ok(run.stderr.includes(diagnostic), run.stderr);
+    assert.equal(run.stdout, '');
   });
 
   it('the committed doc carries exactly one results marker pair, start first', () => {

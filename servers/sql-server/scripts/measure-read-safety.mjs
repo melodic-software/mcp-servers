@@ -82,7 +82,7 @@ function runNpm(cwd, args) {
   // npm is a .cmd shim on Windows: https://nodejs.org/api/child_process.html#spawning-bat-and-cmd-files-on-windows
   const windows = process.platform === 'win32';
   execFileSync(windows ? `npm ${args.join(' ')}` : 'npm', windows ? [] : args,
-    { cwd, shell: windows, timeout: 600_000, stdio: ['ignore', 'ignore', 'pipe'] });
+    { cwd, shell: windows, timeout: 600_000, stdio: ['ignore', 2, 'inherit'] });
 }
 
 async function loadOldArm(root) {
