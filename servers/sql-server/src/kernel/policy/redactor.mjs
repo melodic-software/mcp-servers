@@ -62,7 +62,7 @@ const DASH_FLAG = new RegExp(
   String.raw`((?<![\p{L}\p{N}_-])--?[\p{L}\p{N}_-]*?${PASSWORD_KEY})([ \t]+)(?!-)(${QUOTED_VALUE}|[^\s;"\\]+)`,
   "gu",
 );
-const URL_USERINFO = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]*:)[^\s/]*(?=@)/giu;
+const URL_USERINFO = /(:\/\/[^\s:/]*:)[^\s/]*(?=@)/gu;
 // sqlcmd, bcp and osql take -P attached or after blanks: https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility
 // MySQL and MariaDB clients take -p attached only: https://dev.mysql.com/doc/refman/8.4/en/connection-options.html#option_general_password
 const SQL_CLIENT_LINE = /(?<![\w-])(?:sqlcmd|bcp|osql)(?![\w-])[^\r\n]*/giu;
