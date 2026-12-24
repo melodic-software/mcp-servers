@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { createFakeAuditSink } from "#src/adapters/audit/fake.mjs";
 import { createFakeClock } from "#src/adapters/clock/fake.mjs";
 import { SCRIPT_TOKEN_LIFETIME_MS } from "#src/kernel/config/defaults.mjs";
 import { REQUIRES_USER_INTERACTION } from "#src/kernel/policy/tool-registry.mjs";
 import { createServer, registryFor } from "#src/main.mjs";
-import { SCRIPTS_ON, call, scriptStack } from "../../mcp/stack.mjs";
+
+import { call, SCRIPTS_ON, scriptStack } from "../../mcp/stack.mjs";
+import { byCodeUnit } from "../../support/by-code-unit.mjs";
 
 const SCRIPT = "UPDATE dbo.t SET a = 1;\nGO\nUPDATE dbo.t SET a = 2;\n";
 const at = (s) => ({ scriptText: SCRIPT, database: "app", ...s });
@@ -28,7 +31,7 @@ describe("script_dry_run and script_commit", () => {
       { records: { 5: 3 }, resultSets: [] },
     ]);
     assert.deepEqual([data.environment, data.database], ["alpha", "app"]);
-    assert.deepEqual(Object.keys(data.limits).sort(), [
+    assert.deepEqual(Object.keys(data.limits).sort(byCodeUnit), [
       "batchTimeoutMs",
       "lockTimeoutMs",
       "totalMs",
@@ -49,7 +52,7 @@ describe("script_dry_run and script_commit", () => {
   it("a data change between dry run and commit rolls back with rolled-back-signature-mismatch", async () => {
     let extra = 0;
     const s = scriptStack({
-      onBatch: (text, server) => {
+      onBatch: (_text, server) => {
         server.records += 3 + extra;
       },
     });
@@ -242,10 +245,12 @@ describe("script_dry_run and script_commit", () => {
   it("a commit that fails after it started leaves the token consumed", async () => {
     let fail = false;
     const s = scriptStack({
-      onBatch: (text, server) =>
-        fail
-          ? Object.assign(new Error("Invalid column name."), { kind: "server", number: 207 })
-          : void (server.records += 3),
+      onBatch: (_text, server) => {
+        if (fail)
+          return Object.assign(new Error("Invalid column name."), { kind: "server", number: 207 });
+        server.records += 3;
+        return undefined;
+      },
     });
     const dry = await result(s, "script_dry_run", at());
     fail = true;
@@ -304,7 +309,7 @@ describe("script_dry_run and script_commit", () => {
       data.environments.map((entry) => [entry.environment, entry.scripts]),
     );
     assert.equal(byName.alpha.mode, "approve");
-    assert.deepEqual(Object.keys(byName.alpha.limits).sort(), [
+    assert.deepEqual(Object.keys(byName.alpha.limits).sort(byCodeUnit), [
       "batchTimeoutMs",
       "lockTimeoutMs",
       "totalMs",

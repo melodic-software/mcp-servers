@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import {
   LINKED_SERVER_REFUSAL,
+  precheckBatch,
   RUNNER_LEVELS,
   SERVER_TRIGGER_REFUSAL,
-  VIEW_DEFINITION_REFUSAL,
-  precheckBatch,
   scriptOperations,
+  VIEW_DEFINITION_REFUSAL,
 } from "#src/features/scripts/runner.mjs";
 import { DriverError } from "#src/kernel/session/driver-error.mjs";
 
@@ -36,7 +37,7 @@ function fakeSession(options = {}) {
   } = options;
   const state = {
     trancount: 0,
-    lowest: Infinity,
+    lowest: Number.POSITIVE_INFINITY,
     records: 10,
     requests: [],
     released: 0,
@@ -107,7 +108,7 @@ const run = (ops, batches, extra = {}) =>
     clock: CLOCK,
     ...extra,
   });
-const writes = (text, state) => {
+const writes = (_text, state) => {
   state.records += 3;
 };
 
@@ -193,7 +194,7 @@ describe("the script runner", () => {
   it("a commit whose log records differ rolls back with rolled-back-signature-mismatch, both signatures in its message, and sends no COMMIT", async () => {
     const dry = await run(fakeSession({ onBatch: writes }).ops, ["UPDATE dbo.t SET a = 1;"]);
     const { state, ops } = fakeSession({
-      onBatch: (text, s) => {
+      onBatch: (_text, s) => {
         s.records += 4;
       },
     });
@@ -237,7 +238,7 @@ describe("the script runner", () => {
 
   it("a script that leaves a transaction open above the runner levels is unknown and is never rolled back as a clean run", async () => {
     const { state, ops } = fakeSession({
-      onBatch: (text, s) => {
+      onBatch: (_text, s) => {
         s.trancount += 1;
       },
     });
@@ -377,7 +378,7 @@ describe("the script runner", () => {
     const text =
       "IF 1 = 0 BEGIN TRAN; IF 1 = 0 BEGIN TRAN; UPDATE dbo.t SET a = 1; COMMIT; COMMIT;";
     const { state, ops } = fakeSession({
-      onBatch: (sql, s) => {
+      onBatch: (_sql, s) => {
         s.trancount -= 2;
       },
     });
@@ -392,7 +393,7 @@ describe("the script runner", () => {
 
   it("a script that commits what it began ends at the runner levels and commits them all", async () => {
     const text = "BEGIN TRAN; UPDATE dbo.t SET a = 1; COMMIT;";
-    const balanced = (sql, s) => {
+    const balanced = (_sql, s) => {
       s.records += 3;
     };
     const dry = await run(fakeSession({ onBatch: balanced }).ops, [text]);

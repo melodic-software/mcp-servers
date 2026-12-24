@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { MAX_RESULT_CHARS } from "../../src/kernel/config/defaults.mjs";
 import {
   MAX_RESULT_SIZE_CHARS,

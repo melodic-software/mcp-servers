@@ -1,18 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+
 import { createFakeAuditSink } from "../../src/adapters/audit/fake.mjs";
 import { AUDIT_HOME, createJsonlAuditSink } from "../../src/adapters/audit/jsonl.mjs";
 import {
   BEFORE_IMAGE_MARKER_BASE,
   BEFORE_IMAGE_VAR,
+  beforeImageColumns,
+  beforeImageMarkerColumn,
   MAX_DESCRIBE_COLUMNS,
   ROLLBACK_BATCH,
   VERDICT_MARKER_COLUMN,
-  beforeImageColumns,
-  beforeImageMarkerColumn,
   writeBatchWithBeforeImage,
 } from "../../src/features/write/sql.mjs";
 import { prepareBeforeImageCapture, prepareWrite } from "../../src/features/write/statement.mjs";

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { checkWriteStatement } from "#src/features/write/statement.mjs";
 
 function accepts(sql, terminated = false) {

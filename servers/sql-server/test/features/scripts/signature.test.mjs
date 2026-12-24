@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { buildSignature, compareSignatures } from "#src/features/scripts/signature.mjs";
 
 const USER_DB = 5;

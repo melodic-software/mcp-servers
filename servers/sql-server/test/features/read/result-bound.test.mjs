@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { createServer, createTediousExecutor } from "#src/main.mjs";
 

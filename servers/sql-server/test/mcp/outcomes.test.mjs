@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
 import { createFakeConfigSource } from "../../src/adapters/config/fake.mjs";
 import { parseConfigBytes } from "../../src/adapters/config/file.mjs";
 import { GUARD_REFUSALS } from "../../src/features/write/sql.mjs";
+import { SCRIPT_TOKEN_LIFETIME_MS } from "../../src/kernel/config/defaults.mjs";
 import { CATALOG, OUTCOMES, PENDING } from "../../src/kernel/policy/outcomes.mjs";
 import { REFUSALS } from "../../src/kernel/policy/refusals.mjs";
 import { createConfigGenerations } from "../../src/kernel/session/config-generation.mjs";
 import { DriverError } from "../../src/kernel/session/driver-error.mjs";
 import { createServer } from "../../src/main.mjs";
-import { SCRIPT_TOKEN_LIFETIME_MS } from "../../src/kernel/config/defaults.mjs";
+import { byCodeUnit } from "../support/by-code-unit.mjs";
 import { call, scriptStack, stack, until } from "./stack.mjs";
 
 const serverError = (number, message) => new DriverError(message, { kind: "server", number });
@@ -374,7 +376,11 @@ const RAISED = {
   },
   "rolled-back-signature-mismatch": async () => {
     let extra = 0;
-    const s = scriptStack({ onBatch: (text, server) => void (server.records += 3 + extra) });
+    const s = scriptStack({
+      onBatch: (_text, server) => {
+        server.records += 3 + extra;
+      },
+    });
     const token = await dryRunToken(s);
     extra = 1;
     return toolResult(s, "script_commit", { ...SCRIPT, token });
@@ -420,8 +426,8 @@ describe("the outcome and refusal catalog", () => {
         assert.match(PENDING[code], /^[a-z]+( [a-z]+)*$/, `${code} names its feature in words`);
     }
     assert.deepEqual(
-      Object.keys(CATALOG).sort(),
-      [...new Set([...Object.keys(OUTCOMES), ...Object.keys(REFUSALS)])].sort(),
+      Object.keys(CATALOG).sort(byCodeUnit),
+      [...new Set([...Object.keys(OUTCOMES), ...Object.keys(REFUSALS)])].sort(byCodeUnit),
     );
     assert.ok(
       Object.keys(CATALOG).every((code) => /^[a-z]+(-[a-z]+)*$/.test(code)),

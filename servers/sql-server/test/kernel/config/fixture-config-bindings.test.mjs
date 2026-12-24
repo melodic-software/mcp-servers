@@ -4,9 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
 import { loadConfig } from "#src/adapters/config/file.mjs";
 import { ConfigError } from "#src/kernel/config/model.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
+
+import { byCodeUnit } from "../../support/by-code-unit.mjs";
 
 const fixture = (name) => fileURLToPath(new URL(`../../fixtures/${name}`, import.meta.url));
 const snapshot = JSON.parse(readFileSync(fixture("fixture-config-bindings.json"), "utf8"));
@@ -47,7 +50,7 @@ describe(`every valid fixture binds as it did at ${snapshot.commit}`, () => {
   }
 
   it("covers each valid fixture recorded in the snapshot", () => {
-    assert.deepEqual(Object.keys(snapshot.valid).sort(), [
+    assert.deepEqual(Object.keys(snapshot.valid).sort(byCodeUnit), [
       "valid-entra.json",
       "valid-sql-login.json",
       "valid-write.json",

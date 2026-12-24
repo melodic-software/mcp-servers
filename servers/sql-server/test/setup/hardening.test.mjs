@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import { DEFAULT_ENTRY_PATH } from "#src/descriptor.mjs";
+
 import {
   printedCommands,
   registrationDescriptor,

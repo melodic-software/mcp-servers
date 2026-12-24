@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
 import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+
 import { describeEnvironment } from "#src/kernel/config/describe.mjs";
 import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
 import { REFUSALS } from "#src/kernel/policy/refusals.mjs";
+
 import { call, stack } from "../../mcp/stack.mjs";
 
 const parse = createConfigParser(

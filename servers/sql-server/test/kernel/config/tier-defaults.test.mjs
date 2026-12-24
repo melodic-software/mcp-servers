@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
+import { DESCRIBE_ENVIRONMENTS } from "#src/features/discovery/tools.mjs";
 import { scriptSettings } from "#src/kernel/config/defaults.mjs";
 import { ConfigError, createConfigParser } from "#src/kernel/config/model.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { classifyConfigDiff, planReload } from "#src/kernel/policy/config-diff.mjs";
 import { environmentFingerprint } from "#src/kernel/session/config-fingerprint.mjs";
-import { DESCRIBE_ENVIRONMENTS } from "#src/features/discovery/tools.mjs";
 
 const schema = JSON.parse(
   readFileSync(new URL(import.meta.resolve("#schemas/config.v1.schema.json")), "utf8"),

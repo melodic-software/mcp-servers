@@ -6,6 +6,7 @@ import { after, describe, it } from "node:test";
 
 import { DEFAULT_ENTRY_PATH } from "#src/descriptor.mjs";
 import { parseRegistrationArgs } from "#src/mcp/launch-args.mjs";
+
 import {
   formatRegistrationPlan,
   printedCommands,
@@ -111,7 +112,7 @@ describe("printedCommands and formatRegistrationPlan", () => {
     "user",
     "sql-server",
     "-e",
-    "A=${A}",
+    `A=\${A}`,
     "--",
     "/usr/bin/node",
     "/opt/sql-server/src/main.mjs",
@@ -125,8 +126,8 @@ describe("printedCommands and formatRegistrationPlan", () => {
     const [bash, powershell] = printedCommands("claude", args, { platform: "linux" });
     assert.equal(bash.shell, "bash");
     assert.equal(powershell.shell, "powershell");
-    assert.ok(bash.text.includes("'A=${A}'"), bash.text);
-    assert.ok(powershell.text.includes("'A=${A}'"), powershell.text);
+    assert.ok(bash.text.includes(`'A=\${A}'`), bash.text);
+    assert.ok(powershell.text.includes(`'A=\${A}'`), powershell.text);
   });
 
   it("doubles every apostrophe form PowerShell reads as a single quote", () => {

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const print = (line) => process.stdout.write(`${line}\n`);
+
 const SCRIPT = fileURLToPath(new URL("../skills/setup/scripts/check-setup.mjs", import.meta.url));
 const IMAGE = "mcr.microsoft.com/mssql/server:2022-latest";
 const READY_TIMEOUT_MS = 240_000;
@@ -108,12 +110,12 @@ function runCheck(args, env, cwd) {
 
 async function main() {
   if (docker(["info", "--format", "{{.ServerVersion}}"]).status !== 0) {
-    console.log("SKIP: docker not available");
+    print("SKIP: docker not available");
     return 0;
   }
   const tedious = (await import("tedious")).default;
   const container = `sql-server-setup-connect-${randomBytes(4).toString("hex")}`;
-  console.log(`container: ${container}`);
+  print(`container: ${container}`);
   const dir = mkdtempSync(join(tmpdir(), "sql-server-setup-connect-"));
   const failures = { S105: [], S106: [] };
   const expect = (check, ok, what) => {
@@ -258,7 +260,7 @@ async function main() {
       clean.status === 0,
       `the clean login alone exited ${clean.status}:\n${clean.out}`,
     );
-    if (failures.S105.length || failures.S106.length) console.log(full.out);
+    if (failures.S105.length || failures.S106.length) print(full.out);
   } catch (error) {
     failures.S105.push(`setup: ${error.message}`);
   } finally {
@@ -267,8 +269,8 @@ async function main() {
     rmSync(dir, { recursive: true, force: true });
   }
   for (const [check, list] of Object.entries(failures)) {
-    if (list.length) for (const failure of list) console.log(`FAIL: ${check} ${failure}`);
-    else console.log(`PASS: ${check}`);
+    if (list.length) for (const failure of list) print(`FAIL: ${check} ${failure}`);
+    else print(`PASS: ${check}`);
   }
   return Object.values(failures).some((list) => list.length) ? 1 : 0;
 }

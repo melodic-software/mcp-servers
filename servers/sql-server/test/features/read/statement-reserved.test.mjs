@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { SELECT_RESERVED_KEYWORDS, checkStatement } from "#src/features/read/statement.mjs";
+
+import { checkStatement, SELECT_RESERVED_KEYWORDS } from "#src/features/read/statement.mjs";
 
 const refusedWith = (sql, reason) => {
   const result = checkStatement(sql);

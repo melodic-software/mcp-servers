@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
+import { connectRows } from "../../skills/setup/scripts/connect.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { DriverError } from "../../src/kernel/session/driver-error.mjs";
-import { connectRows } from "../../skills/setup/scripts/connect.mjs";
 
 const SENTINEL = "sentinel-password-7f3a";
 const auth = (prefix) => ({
@@ -37,7 +38,7 @@ describe("connect mode reads through the session and goes on past a failure (S10
   it("sends read batches only, never a transaction, and prints no password", async () => {
     const driver = createFakeDriver({
       answer,
-      connectError: (attempt, target) =>
+      connectError: (_attempt, target) =>
         target.server === "broken.example.test"
           ? new DriverError(`login failed for ${SENTINEL}`, { kind: "auth", number: 18456 })
           : undefined,

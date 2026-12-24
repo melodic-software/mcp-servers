@@ -2,19 +2,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, it } from "node:test";
+
 import { systemClock } from "../../src/adapters/clock/system.mjs";
 import { createEntraDefaultIdentity } from "../../src/adapters/identity/entra-default.mjs";
 import { createFakeIdentity } from "../../src/adapters/identity/fake.mjs";
 import { createSqlLoginIdentity } from "../../src/adapters/identity/sql-login.mjs";
 import {
-  SOFT_EXIT_CODE,
-  SecretCommandError,
   createCommandSecretProvider,
+  SecretCommandError,
+  SOFT_EXIT_CODE,
 } from "../../src/adapters/secret/command.mjs";
 import { createEnvSecretProvider } from "../../src/adapters/secret/env.mjs";
 import { createFakeSecretProvider } from "../../src/adapters/secret/fake.mjs";
 import { principalKey } from "../../src/kernel/config/merge.mjs";
 import { OutcomeError } from "../../src/kernel/policy/outcomes.mjs";
+import { byCodeUnit } from "../support/by-code-unit.mjs";
 
 const SENTINEL = "sentinel-7c-4be1d0a9";
 const printer = (variable) => ({
@@ -131,7 +133,10 @@ describe("sql-login over the SecretProvider port", () => {
   it("names each last-known-good entry by server (case-blind), port, principal, argv and field", async () => {
     const seen = [];
     const secrets = {
-      resolve: async (ref, { cacheKey }) => (seen.push(cacheKey), "v"),
+      resolve: async (_ref, { cacheKey }) => {
+        seen.push(cacheKey);
+        return "v";
+      },
       describe: () => ({}),
     };
     const identity = createSqlLoginIdentity({ secrets });
@@ -186,7 +191,7 @@ describe("sql-login over the SecretProvider port", () => {
 
   /** A provider failing as the command provider does: only its timer sets timedOut, on a clean or an unclean kill. */
   const failing = (code, { soft, timedOut = false }) => ({
-    async resolve(ref, { label }) {
+    async resolve(_ref, { label }) {
       const error = new SecretCommandError(code, { label, timedOut });
       assert.equal(error.soft, soft);
       throw error;
@@ -297,7 +302,7 @@ describe("S87 entra-default holds one credential per identity", () => {
         ),
       ),
     );
-    assert.deepEqual(built.sort(), [
+    assert.deepEqual(built.sort(byCodeUnit), [
       [A, undefined],
       [B, undefined],
     ]);

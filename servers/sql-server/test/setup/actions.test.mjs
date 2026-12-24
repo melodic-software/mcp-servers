@@ -21,16 +21,6 @@ import { fileURLToPath } from "node:url";
 
 import { createRegistrar } from "@melodic-software/harness-registrar";
 
-import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
-import { createFakeConfigSource } from "../../src/adapters/config/fake.mjs";
-import {
-  loadConfig,
-  parseConfigBytes,
-  RELOAD_STATE_FILE,
-  writeReloadState,
-} from "../../src/adapters/config/file.mjs";
-import { DEFAULT_ENTRY_PATH } from "../../src/descriptor.mjs";
-import { createConfigGenerations } from "../../src/kernel/session/config-generation.mjs";
 import { runSetup } from "../../skills/setup/scripts/check-setup.mjs";
 import {
   controllingPaths,
@@ -40,6 +30,11 @@ import {
   ruleCovers,
 } from "../../skills/setup/scripts/deny-set.mjs";
 import { registrationDescriptor } from "../../skills/setup/scripts/launch-command.mjs";
+import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
+import { createFakeConfigSource } from "../../src/adapters/config/fake.mjs";
+import { loadConfig, parseConfigBytes, writeReloadState } from "../../src/adapters/config/file.mjs";
+import { DEFAULT_ENTRY_PATH } from "../../src/descriptor.mjs";
+import { createConfigGenerations } from "../../src/kernel/session/config-generation.mjs";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const CHECK_SETUP = join(PACKAGE_ROOT, "skills", "setup", "scripts", "check-setup.mjs");
@@ -47,7 +42,8 @@ const root = mkdtempSync(join(tmpdir(), "sql-server-setup-actions-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 let made = 0;
 const freshDir = (label) => {
-  const dir = join(root, `${label}-${(made += 1)}`);
+  made += 1;
+  const dir = join(root, `${label}-${made}`);
   mkdirSync(dir, { recursive: true });
   return dir;
 };
@@ -269,7 +265,10 @@ describe("diff, apply, check and status change nothing", () => {
     const box = sandbox();
     box.restore((entry) => ({ mcpServers: { "sql-server": { ...entry, command: "node" } } }));
     const ran = [];
-    box.deps.run = (file) => (ran.push(file), { status: 0, stdout: "v24.0.0\n", stderr: "" });
+    box.deps.run = (file) => {
+      ran.push(file);
+      return { status: 0, stdout: "v24.0.0\n", stderr: "" };
+    };
     const check = await box.run("check");
     assert.equal(check.status, 1);
     assert.match(check.stdout, /^FAIL {2}node: node that sql-server runs is not an absolute path/m);

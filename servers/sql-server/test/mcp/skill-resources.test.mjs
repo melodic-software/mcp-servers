@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
 import { loadSkillCatalog } from "@melodic-software/mcp-skills";
+
 import { bindRegistration } from "../../src/kernel/config/registration.mjs";
 import { createRedactor } from "../../src/kernel/policy/redactor.mjs";
 import { createServer } from "../../src/main.mjs";
 import { ERROR_CODES, PROTOCOL_VERSION, serveStdio } from "../../src/mcp/server.mjs";
+import { byCodeUnit } from "../support/by-code-unit.mjs";
 
 const FIXTURE_ROOT = fileURLToPath(new URL("../fixtures/skills/served/", import.meta.url));
 const PACKAGE_SKILLS = fileURLToPath(new URL("../../skills/", import.meta.url));
@@ -66,7 +69,10 @@ describe("skill resources over stdio", () => {
     assert.ok(onDisk.length >= 1);
     const [response] = await exchange(fixtureServer(), [{ method: "resources/list" }]);
     const uris = response.result.resources.map((resource) => resource.uri);
-    assert.deepEqual([...uris].sort(), onDisk.map((path) => `skill://${path}`).sort());
+    assert.deepEqual(
+      [...uris].sort(byCodeUnit),
+      onDisk.map((path) => `skill://${path}`).sort(byCodeUnit),
+    );
     for (const resource of response.result.resources)
       assert.equal(resource.mimeType, "text/markdown");
     assert.equal(Object.hasOwn(response.result, "nextCursor"), false);
@@ -242,7 +248,7 @@ describe("the lists every registration serves", () => {
   it("are byte-identical across registrations, allow-lists, --write and an invalid config, and across calls", async () => {
     const [first, ...rest] = await Promise.all(STATES.map(([, state]) => serialized(state)));
     assert.ok(first.every((line) => line !== undefined && line.length > 2));
-    rest.forEach((lines, i) => assert.deepEqual(lines, first, STATES[i + 1][0]));
+    for (const [i, lines] of rest.entries()) assert.deepEqual(lines, first, STATES[i + 1][0]);
   });
 });
 

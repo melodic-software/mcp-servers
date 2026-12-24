@@ -11,13 +11,6 @@
       "@melodic-software/harness-registrar": ["./packages/harness-registrar/src/index.ts"]
     }
   },
-  "include": [
-    "packages/*/src/**/*.ts",
-    "servers/*/src/**/*.ts",
-    "scripts/**/*.ts"
-  ],
-  "exclude": [
-    "**/node_modules/**",
-    "**/dist/**"
-  ]
+  "include": ["packages/*/src/**/*.ts", "servers/*/src/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["**/node_modules/**", "**/dist/**"]
 }

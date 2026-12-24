@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { discoveryOperations } from "#src/features/discovery/tools.mjs";
 import { DriverError } from "#src/kernel/session/driver-error.mjs";
 import { CallCancelled } from "#src/kernel/session/pool-registry.mjs";
+
 import { bind, harness, requests } from "../../kernel/session/harness.mjs";
 
 const BOX_EDITION = 3;
@@ -32,7 +34,7 @@ function server({ edition, seesEvery = 1, shows, connectError, onLoginFailure })
   return { list: discoveryOperations(h.session(bind("alpha"))).listDatabases, databases, h };
 }
 
-const refusedTo = (database, number) => (attempt, target) =>
+const refusedTo = (database, number) => (_attempt, target) =>
   target.database === database
     ? { kind: "login", number, message: `Login to ${database} refused.` }
     : undefined;
@@ -154,7 +156,7 @@ describe("listDatabases", () => {
     const unreachable = server({
       edition: AZURE_SQL_DATABASE,
       shows: { app: ["app", "master"] },
-      connectError: (attempt, target) =>
+      connectError: (_attempt, target) =>
         target.database === "master"
           ? { kind: "unreachable", message: "connect ECONNREFUSED" }
           : undefined,
@@ -170,7 +172,7 @@ describe("listDatabases", () => {
     const { list } = server({
       edition: AZURE_SQL_DATABASE,
       shows: { app: ["app", "master"] },
-      connectError: (attempt, target) => {
+      connectError: (_attempt, target) => {
         if (target.database === "master") controller.abort();
         return undefined;
       },

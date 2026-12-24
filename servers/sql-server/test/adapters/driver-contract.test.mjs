@@ -1,9 +1,11 @@
+import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
 import pkg from "#package" with { type: "json" };
+
 import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
 import { systemClock } from "../../src/adapters/clock/system.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";

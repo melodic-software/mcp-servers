@@ -6,6 +6,7 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .claude/worktrees/
+.worktrees/
 .work/
 node_modules/
 dist/

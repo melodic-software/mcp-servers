@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
+
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { createTediousExecutor } from "#src/main.mjs";
 
@@ -186,7 +187,7 @@ describe("the queued-wait defect", () => {
       fake.state.statements[freed].answer();
       await waitForStatements(3 + freed);
     }
-    fake.state.statements.slice(3).forEach((statement) => statement.answer());
+    for (const statement of fake.state.statements.slice(3)) statement.answer();
     const outcome = await settleWithin(Promise.all(calls), 2_000);
     assert.ok(outcome.settled, "the five calls did not settle within 2000 ms");
     assert.deepEqual(

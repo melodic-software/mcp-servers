@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
 import { loadSkillCatalog } from "@melodic-software/mcp-skills";
+
 import { createServer } from "../../src/main.mjs";
 import {
   CACHE_HINTS,
@@ -10,6 +12,7 @@ import {
   PROTOCOL_VERSION,
   serveStdio,
 } from "../../src/mcp/server.mjs";
+import { byCodeUnit } from "../support/by-code-unit.mjs";
 
 const modernMeta = {
   "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
@@ -97,7 +100,7 @@ describe("cache hints", () => {
 
   it("stay off results that are not cacheable", async () => {
     const { result } = await setup().request("ping");
-    assert.deepEqual(Object.keys(result).sort(), ["_meta", "resultType"]);
+    assert.deepEqual(Object.keys(result).sort(byCodeUnit), ["_meta", "resultType"]);
   });
 });
 

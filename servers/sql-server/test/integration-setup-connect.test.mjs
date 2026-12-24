@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { LOGINS, config, seed } from "../integration/setup-connect.mjs";
+
+import { config, LOGINS, seed } from "../integration/setup-connect.mjs";
 
 const isEnvReference = (value) => typeof value?.env === "string" && Object.keys(value).length === 1;
 

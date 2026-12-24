@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
 import { AUDIT_HOME, BEFORE_IMAGES_DIR } from "../src/adapters/audit/jsonl.mjs";
 import { WRITE_NOT_OPTED_IN } from "../src/kernel/policy/refusals.mjs";
 import { REQUIRES_USER_INTERACTION } from "../src/kernel/policy/tool-registry.mjs";
@@ -149,9 +150,7 @@ export async function writeCases(ctx) {
     );
   } else {
     const imgPath = join(auditDir, AUDIT_HOME, committedOutcome.beforeImage);
-    if (!existsSync(imgPath)) {
-      failures.S98.push(`before-image file missing at ${imgPath}`);
-    } else {
+    if (existsSync(imgPath)) {
       const img = JSON.parse(readFileSync(imgPath, "utf8"));
       if (
         img.pendingId !== pendingLines[0].id ||
@@ -161,6 +160,8 @@ export async function writeCases(ctx) {
           `committed write before-image held unexpected content: ${JSON.stringify(img)}`,
         );
       }
+    } else {
+      failures.S98.push(`before-image file missing at ${imgPath}`);
     }
   }
   if (mismatchOutcome?.beforeImage !== undefined) {
@@ -385,11 +386,7 @@ async function writeBoundCases({
         img.columns.includes("doubled") &&
         img.columns.includes("tripled"),
     );
-  if (complexOutcomes.length !== 3) {
-    problems.push(
-      `expected 3 before-image files for dbo.before_img (UPDATE, DELETE, MERGE), found ${complexOutcomes.length}`,
-    );
-  } else {
+  if (complexOutcomes.length === 3) {
     const [upd, del, mrg] = complexOutcomes;
     const updRow = Object.fromEntries(
       upd.img.columns.map((col, idx) => [col, upd.img.rows[0]?.[idx]]),
@@ -431,6 +428,10 @@ async function writeBoundCases({
         `MERGE before-image on dbo.before_img did not filter to UPDATE/DELETE row: ${JSON.stringify(mrg.img)}`,
       );
     }
+  } else {
+    problems.push(
+      `expected 3 before-image files for dbo.before_img (UPDATE, DELETE, MERGE), found ${complexOutcomes.length}`,
+    );
   }
   const insertPending = boundAudit.find(
     (line) =>

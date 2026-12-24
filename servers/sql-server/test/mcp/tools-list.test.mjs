@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+
 import { createServer } from "../../src/main.mjs";
 
 const pinned = JSON.parse(

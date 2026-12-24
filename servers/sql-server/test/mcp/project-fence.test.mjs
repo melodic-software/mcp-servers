@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { READER, code, startMain } from "./main-harness.mjs";
+
+import { code, READER, startMain } from "./main-harness.mjs";
 
 const base = realpathSync.native(mkdtempSync(join(tmpdir(), "sql-server-fence-main-")));
 after(() => rmSync(base, { recursive: true, force: true }));

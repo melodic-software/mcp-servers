@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { createRedactor } from "#src/kernel/policy/redactor.mjs";
 
 const SECRET = 'sentinel-7c-"q\\uote';
@@ -29,8 +30,8 @@ function slowdownOfOneText(build, length) {
   const redactor = createRedactor();
   const whole = [build(length)];
   const pieces = Array.from({ length: PIECES }, () => build(length / PIECES));
-  let fastestWhole = Infinity;
-  let fastestPieces = Infinity;
+  let fastestWhole = Number.POSITIVE_INFINITY;
+  let fastestPieces = Number.POSITIVE_INFINITY;
   for (let round = 1; round <= MAX_ROUNDS; round += 1) {
     fastestPieces = Math.min(fastestPieces, millisecondsToRedact(redactor, pieces));
     fastestWhole = Math.min(fastestWhole, millisecondsToRedact(redactor, whole));

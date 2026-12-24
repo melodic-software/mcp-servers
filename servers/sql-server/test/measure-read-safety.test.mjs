@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+
 import { POOL_MAX } from "../src/kernel/config/defaults.mjs";
 
 const script = fileURLToPath(new URL("../scripts/measure-read-safety.mjs", import.meta.url));
@@ -124,7 +125,10 @@ describe("scripts/measure-read-safety.mjs", () => {
   it("S93 the committed doc holds K-environment rows for K 1, 2 and 4, each peaking at K x pool max, and a passing K-environment check", () => {
     const rows = tableRows(section("### One process serving K environments"));
     assert.ok(rows.length >= 3, `expected K rows, got ${rows.length}`);
-    assert.deepEqual([...new Set(rows.map((cells) => Number(cells[1])))].sort(), [1, 2, 4]);
+    assert.deepEqual(
+      [...new Set(rows.map((cells) => Number(cells[1])))].sort((a, b) => a - b),
+      [1, 2, 4],
+    );
     for (const [, k, calls, peak, expected, , , , , open] of rows) {
       assert.equal(Number(expected), Number(k) * POOL_MAX);
       assert.equal(Number(peak), Number(k) * POOL_MAX, `K=${k} peaked at ${peak} agent sessions`);

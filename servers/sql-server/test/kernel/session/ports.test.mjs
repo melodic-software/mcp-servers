@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+
 import { createFakeAuditSink } from "#src/adapters/audit/fake.mjs";
 import { createJsonlAuditSink } from "#src/adapters/audit/jsonl.mjs";
 import { createFakeClock } from "#src/adapters/clock/fake.mjs";
@@ -17,6 +18,8 @@ import { createFakeStatsSink } from "#src/adapters/stats/fake.mjs";
 import { createJsonlStatsSink } from "#src/adapters/stats/jsonl.mjs";
 import { PORTS } from "#src/kernel/ports/ports.mjs";
 import { createSession } from "#src/kernel/session/session.mjs";
+
+import { byCodeUnit } from "../../support/by-code-unit.mjs";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -44,7 +47,7 @@ describe("every adapter implements its port", () => {
   };
 
   it("has an adapter for every port", () =>
-    assert.deepEqual(Object.keys(adapters).sort(), Object.keys(PORTS).sort()));
+    assert.deepEqual(Object.keys(adapters).sort(byCodeUnit), Object.keys(PORTS).sort(byCodeUnit)));
 
   for (const [port, implementations] of Object.entries(adapters)) {
     it(`${port}: ${PORTS[port].join(", ")}`, () => {
