@@ -129,7 +129,7 @@ valid `--no-approval` changes the `_meta` of `write`, `script_dry_run`, and `scr
 | --- | --- | --- |
 | `describe_environments` | none | Each allowed environment's database names and patterns, default database, read mode, `local`, whether reads go through the reject list, write and script modes, and the limits in force, with the write limits under `write.limits` when the environment takes writes; and the `fingerprint` of the config in force |
 | `query` | `sql` (one `SELECT`, optionally led by `WITH`), `environment`, `database` | The rows |
-| `list_databases` | `environment` | `databases`: the names on the environment's server its allow-list admits, sorted; `complete`, false with a `reason` when the server may hold more: the row cap stopped the list; off Azure SQL Database, the login holds none of `ALTER ANY DATABASE`, `VIEW ANY DATABASE` or `CREATE DATABASE` in `master`; on Azure SQL Database, where it reads `master`, the login cannot sign in to `master`. A list read from `master` on Azure SQL Database counts as complete: there `sys.databases` holds every database on the server ([Remarks](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#remarks)), and the `public` role's default `VIEW ANY DATABASE` shows them to every login ([Permissions](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#permissions)). The plugin does not check that permission there, so a login without it, or an offline database a low-privileged login cannot see, still reads as complete. It runs in the default database, so an environment without one refuses it |
+| `list_databases` | `environment` | `databases`: the names on the environment's server its allow-list admits, sorted; `complete`, false with a `reason` when the server may hold more: the row cap stopped the list; off Azure SQL Database, the login holds none of `ALTER ANY DATABASE`, `VIEW ANY DATABASE` or `CREATE DATABASE` in `master`; on Azure SQL Database, where it reads `master`, the login cannot sign in to `master`. A list read from `master` on Azure SQL Database counts as complete: there `sys.databases` holds every database on the server ([Remarks](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#remarks)), and the `public` role's default `VIEW ANY DATABASE` shows them to every login ([Permissions](https://learn.microsoft.com/en-us/sql/relational-databases/system-catalog-views/sys-databases-transact-sql#permissions)). The server does not check that permission there, so a login without it, or an offline database a low-privileged login cannot see, still reads as complete. It runs in the default database, so an environment without one refuses it |
 | `list_objects` | `environment`, `database`, `schema`, `schemas` (1 to 50 names, plus `schema` when given; duplicates dropped) | Schemas, tables and views, in the named schemas when either is given |
 | `describe_object` | `name`, `schema`, `environment`, `database` | Columns, keys and indexes |
 | `preview_write` | `name`, `schema`, `environment`, `database`, and `sql` with `expectedRows` | The triggers on a table, the foreign keys that cascade from it, and the triggers on each table a cascade reaches; given `sql` and `expectedRows`, a `previewToken` when `write.confirmAbove` asks for one |
@@ -346,14 +346,14 @@ those four stays the control. `query`, `list_objects` and
 (50000), which exempts them from `MAX_MCP_OUTPUT_TOKENS`, so a `query` result within that default
 bound stays inline; `list_objects` and `describe_object` have no character bound of their own.
 
-The server also serves the plugin's instruction-only skills as `skill://<name>/<path>` resources
+The server also serves its instruction-only skills as `skill://<name>/<path>` resources
 through `resources/list` and `resources/read` in both revisions, and through `skills/list` and
 `skills/get` under the MCP Skills Extension, which it declares in 2026-07-28 discovery. A skill
 directory is served when it holds only Markdown files and its `SKILL.md` frontmatter stays in the
 served subset. The setup skill is excluded by name, because it runs scripts on the person's
 machine, so it is never served or reported. Any other directory that breaks a rule is skipped with
 one stderr line naming it and the rule. Over MCP a served skill is named
-`<registration>:<skill>`, and each registration serves its own copy beside the plugin skill, so the
+`<registration>:<skill>`, and each registration serves its own copy, so the
 skills name each other by bare skill name. On 2026-07-28, `server/discover`, `tools/list`,
 `resources/list`, `resources/templates/list`, `resources/read`, `skills/list` and `skills/get`
 results carry fixed `ttlMs` and `cacheScope` cache hints, the same on every registration;
@@ -1052,11 +1052,9 @@ reach no Node.js built-in, package or adapter.
 ### Integration test
 
 `integration/read-path.mjs` runs the server against a real SQL Server. It needs Docker, `openssl`
-and the repository's packages, installed and built. From the repository root:
+and this workspace installed and built (see [Install](#install)). From the repository root:
 
 ```bash
-npm ci
-npm run build
 node servers/sql-server/integration/read-path.mjs
 ```
 
@@ -1066,7 +1064,7 @@ It creates four databases, `app`, `other`, `beta` and `bounds`, a read-only logi
 `beta` but not `other`, and a write login that can read and write `app`. It starts the server on a
 registration confined to `app`, first without `--write` and then with it, then on one serving
 two environments, `local` (`app`) and `beta`, from a config whose environments name the variables
-that hold each login. Each password is generated for the run and reaches the plugin's
+that hold each login. Each password is generated for the run and reaches the MCP
 server only through environment variables; `beta`'s password reaches it through a `command`
 secret reference whose helper reads that variable, echoes it to its own stderr and prints it. It then checks the S1/S2, S4, S5, S6 and S7
 requirements of
@@ -1080,7 +1078,7 @@ allow-list check B1/S140, and prints one line per check:
 | S98 | The run's config names an audit directory. Each of the two writes sent left one pending line closed by its outcome line (`committed`, `rolled-back-count-mismatch`); every line parses, and each pending line holds a SHA-256 digest and no statement text. |
 | S88/S99 | In a fourth database, through its own `--write` registration: an `UPDATE` on a table whose AFTER trigger writes two rows per row, a `DELETE` whose foreign key cascades, and a `MERGE` that updates one row and inserts one each commit with a count equal to the rows their target changed, read as `sa`; the same shapes with a wrong `expectedRows` roll back and leave the tables unchanged; an `INSERT ... VALUES` commits with the bound placed after `INSERT`; an `INSERT` while an `INSTEAD OF INSERT` trigger is enabled is refused with nothing inserted; and a write whose session `sa` kills while its trigger waits returns `unknown`, records `unknown` in the audit, and leaves the row unchanged; a write from the same environment's `--write --no-approval` registration while the linked server `lnk` exists is refused and changes nothing. Local container only. |
 | S5 | Each tool refuses `database: "other"` before connecting. A three-part name into `other` is refused because the login cannot access that database. `list_objects` shows only `app`. |
-| S6 | No password appears in the plugin's files, in the config, registration and audit files the run wrote, or in the output of either server. |
+| S6 | No password appears in this package's files, in the config, registration and audit files the run wrote, or in the output of either server. |
 | S7 | `tools/list` returns the same list after every tool call of the run, with and without `--write`, serving one environment or two. The `tools` capability declares `listChanged` false. |
 | B1/S140 | Serving two environments, the server refuses an environment outside its allow-list, a database outside the named environment's list and a call that names no environment, each with its refusal code, and the server's own session list and login counter, read as `sa`, show no new connection. Two consecutive reads, one in each environment, then succeed from the same process, and `describe_environments` lists both. Local container only. |
 | S82 | A server process started without `NODE_EXTRA_CA_CERTS` reads through an environment whose `connection.caFile` names the run's generated certificate, and its call to an environment with neither `caFile` nor `trustServerCertificate` fails with `tls`. Local container only. |
