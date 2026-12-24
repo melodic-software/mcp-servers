@@ -6,15 +6,12 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { promisify } from "node:util";
 
+import { systemClock } from "#src/adapters/clock/system.mjs";
 import { createCommandSecretProvider } from "#src/adapters/secret/command.mjs";
 
 const run = promisify(execFile);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const WIN = process.platform === "win32";
-const realClock = {
-  setTimeout: (callback, ms) => setTimeout(callback, ms),
-  clearTimeout: (handle) => clearTimeout(handle),
-};
 const LABEL = "environments.alpha.auth.password";
 
 const dirs = [];
@@ -38,7 +35,7 @@ const provider = (overrides = {}) =>
     cwd: tempDir(),
     timeoutMs: 20000,
     maxStdoutBytes: 1 << 20,
-    clock: realClock,
+    clock: systemClock,
     ...overrides,
   });
 
@@ -89,57 +86,54 @@ const WMI_SCRIPT =
   "([wmisearcher]'SELECT ProcessId,ParentProcessId,Name FROM Win32_Process').Get() | " +
   "ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $_.Name }";
 
+async function windowsChildren() {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"),
+  );
+  const shell = join(
+    process.env.SystemRoot,
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe",
+  );
+  const { stdout } = await run(
+    shell,
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WMI_SCRIPT],
+    { env, windowsHide: true },
+  );
+  const rows = stdout
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => line.split(" "))
+    .map(([pid, parent, ...name]) => ({
+      pid: Number(pid),
+      parent: Number(parent),
+      name: name.join(" "),
+    }));
+  return (parent) => rows.filter((row) => row.parent === parent);
+}
+
+async function posixChildren(parent) {
+  const { stdout } = await run("/bin/ps", ["-o", "pid=,comm=", "--ppid", String(parent)]).catch(
+    () => ({ stdout: "" }),
+  );
+  return stdout
+    .split("\n")
+    .map((text) => text.trim())
+    .filter(Boolean)
+    .map((line) => line.split(/\s+/))
+    .map(([pid, ...name]) => ({ pid: Number(pid), name: name.join(" ") }));
+}
+
 async function descendants(root) {
-  if (WIN) {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"),
-    );
-    const shell = join(
-      process.env.SystemRoot,
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
-    );
-    const { stdout } = await run(
-      shell,
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WMI_SCRIPT],
-      { env, windowsHide: true },
-    );
-    const rows = stdout
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .map((line) => line.split(" "))
-      .map(([pid, parent, ...name]) => ({
-        pid: Number(pid),
-        parent: Number(parent),
-        name: name.join(" "),
-      }));
-    const found = [];
-    const pending = [root];
-    while (pending.length > 0) {
-      const parent = pending.pop();
-      for (const row of rows.filter((candidate) => candidate.parent === parent)) {
-        found.push(row);
-        pending.push(row.pid);
-      }
-    }
-    return found;
-  }
+  const childrenOf = WIN ? await windowsChildren() : posixChildren;
   const found = [];
   const pending = [root];
   while (pending.length > 0) {
-    const parent = pending.pop();
-    const { stdout } = await run("/bin/ps", ["-o", "pid=,comm=", "--ppid", String(parent)]).catch(
-      () => ({ stdout: "" }),
-    );
-    for (const line of stdout
-      .split("\n")
-      .map((text) => text.trim())
-      .filter(Boolean)) {
-      const [pid, ...name] = line.split(/\s+/);
-      found.push({ pid: Number(pid), name: name.join(" ") });
-      pending.push(Number(pid));
+    for (const row of await childrenOf(pending.pop())) {
+      found.push(row);
+      pending.push(row.pid);
     }
   }
   return found;
@@ -182,25 +176,32 @@ function recordingProvider(overrides) {
   return { secrets: provider({ spawn, ...overrides }), children };
 }
 
+async function hungTree(timeoutMs) {
+  const { secrets, children } = recordingProvider({ timeoutMs });
+  const pending = secrets.resolve({ command: TREE }, { key: "alpha/read", label: LABEL });
+  pending.catch(() => {});
+  const [child] = children;
+  const tree = [{ pid: child.pid, name: "intermediate" }, ...(await treeOf(child))];
+  return { secrets, pending, tree };
+}
+
+async function survivorsAfter(tree, ms) {
+  const survivors = () => tree.filter(({ pid }) => alive(pid));
+  const deadline = performance.now() + ms;
+  while (survivors().length > 0 && performance.now() < deadline) await sleep(50);
+  return survivors();
+}
+
 describe("the command secret provider: ending the process tree", () => {
   it("CMD-TREE a timed-out helper leaves no process of its tree alive 2 s after the call returns", async () => {
-    const { secrets, children } = recordingProvider({ timeoutMs: WIN ? 6000 : 3000 });
-    const pending = secrets.resolve({ command: TREE }, { key: "alpha/read", label: LABEL });
-    pending.catch(() => {});
-    const [child] = children;
-    const tree = [{ pid: child.pid, name: "intermediate" }, ...(await treeOf(child))];
+    const { secrets, pending, tree } = await hungTree(WIN ? 6000 : 3000);
     try {
       assert.ok(tree.length >= 2, `the tree holds a grandchild: ${JSON.stringify(tree)}`);
       await assert.rejects(
         pending,
         (error) => error.code === "secret-command-timeout" && Object.is(error.timedOut, true),
       );
-      await sleep(2000);
-      assert.deepEqual(
-        tree.filter(({ pid }) => alive(pid)),
-        [],
-        "every process of the tree is gone",
-      );
+      assert.deepEqual(await survivorsAfter(tree, 2000), [], "every process of the tree is gone");
     } finally {
       reap(tree.map(({ pid }) => pid));
       await secrets.close();
@@ -231,19 +232,11 @@ describe("the command secret provider: ending the process tree", () => {
   });
 
   it("CMD-TREE close ends an in-flight hung tree, leaving no process alive 2 s later", async () => {
-    const { secrets, children } = recordingProvider({ timeoutMs: 30000 });
-    const pending = secrets.resolve({ command: TREE }, { key: "alpha/read", label: LABEL });
-    pending.catch(() => {});
-    const [child] = children;
-    const tree = [{ pid: child.pid, name: "intermediate" }, ...(await treeOf(child))];
+    const { secrets, pending, tree } = await hungTree(30000);
     try {
       await secrets.close();
       await assert.rejects(pending, { code: "secret-command-closed" });
-      await sleep(2000);
-      assert.deepEqual(
-        tree.filter(({ pid }) => alive(pid)),
-        [],
-      );
+      assert.deepEqual(await survivorsAfter(tree, 2000), []);
     } finally {
       reap(tree.map(({ pid }) => pid));
     }

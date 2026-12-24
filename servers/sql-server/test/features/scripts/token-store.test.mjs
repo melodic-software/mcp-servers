@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { createFakeClock } from "#src/adapters/clock/fake.mjs";
 import { createTokenStore, scriptDigest } from "#src/features/scripts/token-store.mjs";
 
 const LIFETIME_MS = 1000;
 
-const fakeClock = (start = 5000) => {
-  let now = start;
-  return { now: () => now, set: (value) => (now = value) };
+const startedClock = () => {
+  const clock = createFakeClock();
+  clock.advance(5000);
+  return clock;
 };
 
 const binding = () => ({
@@ -31,8 +33,8 @@ const drySignature = () => ({
 });
 
 const issued = () => {
-  const clock = fakeClock();
-  const store = createTokenStore({ monotonicNow: clock.now, lifetimeMs: LIFETIME_MS });
+  const clock = startedClock();
+  const store = createTokenStore({ monotonicNow: clock.monotonic, lifetimeMs: LIFETIME_MS });
   const { token, expiresAt } = store.issue(binding());
   return { clock, store, token, expiresAt };
 };
@@ -49,10 +51,6 @@ describe("complete and the stored dry-run signature", () => {
     assert.deepEqual(store.redeem(token, binding()), { ok: false, kind: "incomplete" });
     assert.deepEqual(store.complete(token, drySignature()), { ok: false, kind: "reused" });
   });
-  it("returns the stored dry-run signature on a matching redeem", () => {
-    const { store, token } = setup();
-    assert.deepEqual(store.redeem(token, binding()), { ok: true, signature: drySignature() });
-  });
   it("keeps the signature it stored when the caller changes its own copy afterwards", () => {
     const { store, token } = issued();
     const signature = drySignature();
@@ -68,12 +66,12 @@ describe("complete and the stored dry-run signature", () => {
     });
   });
   it("refuses to complete a token it never issued or one that expired", () => {
-    const { clock, store, token, expiresAt } = issued();
+    const { clock, store, token } = issued();
     assert.deepEqual(store.complete("AAAAAAAAAAAAAAAAAAAAAA", drySignature()), {
       ok: false,
       kind: "unknown",
     });
-    clock.set(expiresAt);
+    clock.advance(LIFETIME_MS);
     assert.deepEqual(store.complete(token, drySignature()), { ok: false, kind: "expired" });
   });
   it("throws a TypeError when the signature is not an object", () => {
@@ -168,8 +166,8 @@ describe("redeem accepts", () => {
     assert.deepEqual(store.redeem(token, rebuilt), { ok: true, signature: drySignature() });
   });
   it("a token presented one millisecond before it expires", () => {
-    const { clock, store, token, expiresAt } = setup();
-    clock.set(expiresAt - 1);
+    const { clock, store, token } = setup();
+    clock.advance(LIFETIME_MS - 1);
     assert.deepEqual(store.redeem(token, binding()), { ok: true, signature: drySignature() });
   });
 });
@@ -212,13 +210,16 @@ describe("redeem refuses", () => {
     assert.deepEqual(store.redeem(token, binding()), { ok: false, kind: "reused" });
   });
   it("a token presented at its expiry, as expired", () => {
-    const { clock, store, token, expiresAt } = setup();
-    clock.set(expiresAt);
+    const { clock, store, token } = setup();
+    clock.advance(LIFETIME_MS);
     assert.deepEqual(store.redeem(token, binding()), { ok: false, kind: "expired" });
   });
   it("a token from before a restart, as unknown to a new store", () => {
     const { token } = setup();
-    const restarted = createTokenStore({ monotonicNow: fakeClock().now, lifetimeMs: LIFETIME_MS });
+    const restarted = createTokenStore({
+      monotonicNow: startedClock().monotonic,
+      lifetimeMs: LIFETIME_MS,
+    });
     assert.deepEqual(restarted.redeem(token, binding()), { ok: false, kind: "unknown" });
   });
   it("a token string it never issued, as unknown", () => {

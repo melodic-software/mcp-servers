@@ -41,14 +41,20 @@ const dirs = [];
 after(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
-const cacheDir = () => {
-  const base = mkdtempSync(join(tmpdir(), "sql-server-cache-"));
+const tempBase = (purpose = "") => {
+  const base = mkdtempSync(join(tmpdir(), `sql-server-cache-${purpose}`));
   dirs.push(base);
-  return join(base, "cache");
+  return base;
 };
-const newCache = (dir = cacheDir()) => ({
+const cacheDir = () => join(tempBase(), "cache");
+const newCache = (dir = cacheDir(), extra = {}) => ({
   dir,
-  cache: createSecretCache({ dir, platform: process.platform, acl: WIN ? passingAcl : undefined }),
+  cache: createSecretCache({
+    dir,
+    platform: process.platform,
+    acl: WIN ? passingAcl : undefined,
+    ...extra,
+  }),
 });
 
 function commandOver(cache, exits, extra = {}) {
@@ -86,18 +92,20 @@ function commandOver(cache, exits, extra = {}) {
     cache,
     ...extra,
   });
-  return { provider, spawns: () => spawned, clock };
+  const resolve = ({ optIn = true, ...options } = {}) =>
+    provider.resolve(ref(optIn), { key: KEY, label: LABEL, ...options });
+  return { provider, resolve, spawns: () => spawned, clock };
 }
 
 function spied(cache) {
   let reads = 0;
   return {
     cache: {
+      ...cache,
       read: (key) => {
         reads += 1;
         return cache.read(key);
       },
-      write: (key, value) => cache.write(key, value),
     },
     reads: () => reads,
   };
@@ -107,20 +115,17 @@ describe("the last-known-good cache behind the command provider", () => {
   it("CACHE-SOFTHARD a soft exit with a cached value serves it", async () => {
     const { cache } = newCache();
     await cache.write(KEY, "sentinel-7c-cached");
-    const { provider } = commandOver(cache, [[SOFT_EXIT_CODE, ""]]);
-    assert.equal(
-      await provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-cached",
-    );
+    const command = commandOver(cache, [[SOFT_EXIT_CODE, ""]]);
+    assert.equal(await command.resolve(), "sentinel-7c-cached");
   });
 
   it("CACHE-SOFTHARD a hard exit with a cached value throws hard and never reads the cache", async () => {
     const { cache } = newCache();
     await cache.write(KEY, "sentinel-7c-cached");
     const spy = spied(cache);
-    const { provider } = commandOver(spy.cache, [[1, ""]]);
+    const command = commandOver(spy.cache, [[1, ""]]);
     await assert.rejects(
-      provider.resolve(ref(true), { key: KEY, label: LABEL }),
+      command.resolve(),
       (error) => error.code === "secret-command-exit" && Object.is(error.soft, false),
     );
     assert.equal(spy.reads(), 0);
@@ -128,9 +133,9 @@ describe("the last-known-good cache behind the command provider", () => {
 
   it("CACHE-SOFTHARD a soft exit with no cache entry rethrows the soft error", async () => {
     const { cache } = newCache();
-    const { provider } = commandOver(cache, [[SOFT_EXIT_CODE, ""]]);
+    const command = commandOver(cache, [[SOFT_EXIT_CODE, ""]]);
     await assert.rejects(
-      provider.resolve(ref(true), { key: KEY, label: LABEL }),
+      command.resolve(),
       (error) => error.code === "secret-command-soft-exit" && Object.is(error.soft, true),
     );
   });
@@ -139,8 +144,8 @@ describe("the last-known-good cache behind the command provider", () => {
     const { cache } = newCache();
     await cache.write(KEY, "sentinel-7c-cached");
     const spy = spied(cache);
-    const { provider } = commandOver(spy.cache, [[SOFT_EXIT_CODE, ""]]);
-    await assert.rejects(provider.resolve(ref(false), { key: KEY, label: LABEL }), {
+    const command = commandOver(spy.cache, [[SOFT_EXIT_CODE, ""]]);
+    await assert.rejects(command.resolve({ optIn: false }), {
       code: "secret-command-soft-exit",
     });
     assert.equal(spy.reads(), 0);
@@ -149,19 +154,13 @@ describe("the last-known-good cache behind the command provider", () => {
   it("CACHE-SOFTHARD a success writes the cache only when the reference opts in", async () => {
     const optedIn = newCache();
     const first = commandOver(optedIn.cache, [[0, "sentinel-7c-live\n"]]);
-    assert.equal(
-      await first.provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-live",
-    );
+    assert.equal(await first.resolve(), "sentinel-7c-live");
     await first.provider.close();
     assert.deepEqual(await optedIn.cache.read(KEY), { hit: true, value: "sentinel-7c-live" });
 
     const optedOut = newCache();
     const second = commandOver(optedOut.cache, [[0, "sentinel-7c-live\n"]]);
-    assert.equal(
-      await second.provider.resolve(ref(false), { key: KEY, label: LABEL }),
-      "sentinel-7c-live",
-    );
+    assert.equal(await second.resolve({ optIn: false }), "sentinel-7c-live");
     await second.provider.close();
     assert.deepEqual(await optedOut.cache.read(KEY), { hit: false, reason: "absent" });
   });
@@ -173,39 +172,23 @@ describe("the last-known-good cache behind the command provider", () => {
       [SOFT_EXIT_CODE, ""],
       [0, "sentinel-7c-fresh\n"],
     ]);
-    assert.equal(
-      await command.provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-cached",
-    );
-    assert.equal(
-      await command.provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-fresh",
-    );
+    assert.equal(await command.resolve(), "sentinel-7c-cached");
+    assert.equal(await command.resolve(), "sentinel-7c-fresh");
     assert.equal(command.spawns(), 2);
   });
 
   it("CACHE-SOFTHARD a value served from the cache past maxAgeMs is not served on the next resolve", async () => {
-    const dir = cacheDir();
     let now = 1_000;
-    const aged = createSecretCache({
-      dir,
-      platform: process.platform,
-      acl: WIN ? passingAcl : undefined,
-      now: () => now,
-      maxAgeMs: 60_000,
-    });
+    const { cache: aged } = newCache(cacheDir(), { now: () => now, maxAgeMs: 60_000 });
     await aged.write(KEY, "sentinel-7c-aging");
     const command = commandOver(aged, [
       [SOFT_EXIT_CODE, ""],
       [SOFT_EXIT_CODE, ""],
     ]);
     now = 61_000;
-    assert.equal(
-      await command.provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-aging",
-    );
+    assert.equal(await command.resolve(), "sentinel-7c-aging");
     now = 61_001;
-    await assert.rejects(command.provider.resolve(ref(true), { key: KEY, label: LABEL }), {
+    await assert.rejects(command.resolve(), {
       code: "secret-command-soft-exit",
     });
   });
@@ -213,21 +196,14 @@ describe("the last-known-good cache behind the command provider", () => {
   it("CACHE-KEY the cache reads and writes under cacheKey, apart from the memo key", async () => {
     const { cache } = newCache();
     const first = commandOver(cache, [[0, "sentinel-7c-keyed\n"]]);
-    assert.equal(
-      await first.provider.resolve(ref(true), { key: KEY, label: LABEL, cacheKey: "server-a" }),
-      "sentinel-7c-keyed",
-    );
+    assert.equal(await first.resolve({ cacheKey: "server-a" }), "sentinel-7c-keyed");
     await first.provider.close();
     const other = commandOver(cache, [[SOFT_EXIT_CODE, ""]]);
-    await assert.rejects(
-      other.provider.resolve(ref(true), { key: KEY, label: LABEL, cacheKey: "server-b" }),
-      { code: "secret-command-soft-exit" },
-    );
+    await assert.rejects(other.resolve({ cacheKey: "server-b" }), {
+      code: "secret-command-soft-exit",
+    });
     const same = commandOver(cache, [[SOFT_EXIT_CODE, ""]]);
-    assert.equal(
-      await same.provider.resolve(ref(true), { key: KEY, label: LABEL, cacheKey: "server-a" }),
-      "sentinel-7c-keyed",
-    );
+    assert.equal(await same.resolve({ cacheKey: "server-a" }), "sentinel-7c-keyed");
   });
 
   it("CACHE-REJECT invalidate after a refused sign-in removes the entry, so a later soft failure serves nothing", async () => {
@@ -236,15 +212,11 @@ describe("the last-known-good cache behind the command provider", () => {
       [0, "sentinel-7c-rejected\n"],
       [SOFT_EXIT_CODE, ""],
     ]);
-    assert.equal(
-      await fetched.provider.resolve(ref(true), { key: KEY, label: LABEL, cacheKey: "server-a" }),
-      "sentinel-7c-rejected",
-    );
+    assert.equal(await fetched.resolve({ cacheKey: "server-a" }), "sentinel-7c-rejected");
     fetched.provider.invalidate(KEY);
-    await assert.rejects(
-      fetched.provider.resolve(ref(true), { key: KEY, label: LABEL, cacheKey: "server-a" }),
-      { code: "secret-command-soft-exit" },
-    );
+    await assert.rejects(fetched.resolve({ cacheKey: "server-a" }), {
+      code: "secret-command-soft-exit",
+    });
     await fetched.provider.close();
     assert.deepEqual(await cache.read("server-a"), { hit: false, reason: "absent" });
   });
@@ -252,34 +224,24 @@ describe("the last-known-good cache behind the command provider", () => {
   it("CACHE-REJECT when the entry cannot be removed, this process still never serves the refused value, until a fresh fetch replaces it", async () => {
     const { cache } = newCache();
     await cache.write(KEY, "sentinel-7c-stuck");
-    const stuck = {
-      read: (key) => cache.read(key),
-      write: (key, value) => cache.write(key, value),
-      remove: async () => Promise.reject(new Error("EPERM")),
-    };
+    const stuck = { ...cache, remove: async () => Promise.reject(new Error("EPERM")) };
     const command = commandOver(stuck, [
       [SOFT_EXIT_CODE, ""],
       [SOFT_EXIT_CODE, ""],
       [0, "sentinel-7c-new\n"],
       [SOFT_EXIT_CODE, ""],
     ]);
-    assert.equal(
-      await command.provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-stuck",
-    );
+    assert.equal(await command.resolve(), "sentinel-7c-stuck");
     command.provider.invalidate(KEY);
-    await assert.rejects(command.provider.resolve(ref(true), { key: KEY, label: LABEL }), {
+    await assert.rejects(command.resolve(), {
       code: "secret-command-soft-exit",
     });
-    assert.equal(
-      await command.provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-new",
-    );
+    assert.equal(await command.resolve(), "sentinel-7c-new");
     command.provider.invalidate(KEY);
     await command.provider.close();
     const reader = commandOver(cache, [[SOFT_EXIT_CODE, ""]]);
     assert.equal(
-      await reader.provider.resolve(ref(true), { key: KEY, label: LABEL }),
+      await reader.resolve(),
       "sentinel-7c-new",
       "a later process reads what is on disk",
     );
@@ -293,16 +255,15 @@ describe("the last-known-good cache behind the command provider", () => {
     let openGate;
     const gate = new Promise((resolve) => (openGate = resolve));
     const deferred = {
+      ...cache,
       read: async (key) => {
         readCalled();
         await gate;
         return cache.read(key);
       },
-      write: (key, value) => cache.write(key, value),
-      remove: (key) => cache.remove(key),
     };
     const command = commandOver(deferred, [[SOFT_EXIT_CODE, ""]]);
-    const resolving = command.provider.resolve(ref(true), { key: KEY, label: LABEL });
+    const resolving = command.resolve();
     await called;
     command.provider.invalidate(KEY);
     openGate();
@@ -319,17 +280,13 @@ describe("the last-known-good cache behind the command provider", () => {
     const { cache } = newCache();
     const events = [];
     const stuck = {
-      read: (key) => cache.read(key),
-      write: (key, value) => cache.write(key, value),
+      ...cache,
       remove: async () => Promise.reject(new Error("EPERM sentinel-7c-path")),
     };
     const command = commandOver(stuck, [[0, "sentinel-7c-kept\n"]], {
       log: (fields) => events.push(fields),
     });
-    assert.equal(
-      await command.provider.resolve(ref(true), { key: KEY, label: LABEL, cacheKey: "server-a" }),
-      "sentinel-7c-kept",
-    );
+    assert.equal(await command.resolve({ cacheKey: "server-a" }), "sentinel-7c-kept");
     command.provider.invalidate(KEY);
     await command.provider.close();
     assert.deepEqual(events, [
@@ -350,12 +307,9 @@ describe("the last-known-good cache behind the command provider", () => {
       [SOFT_EXIT_CODE, ""],
       [SOFT_EXIT_CODE, ""],
     ]);
-    assert.equal(
-      await command.provider.resolve(ref(true), { key: KEY, label: LABEL }),
-      "sentinel-7c-stale",
-    );
+    assert.equal(await command.resolve(), "sentinel-7c-stale");
     command.provider.invalidate(KEY);
-    await assert.rejects(command.provider.resolve(ref(true), { key: KEY, label: LABEL }), {
+    await assert.rejects(command.resolve(), {
       code: "secret-command-soft-exit",
     });
     await command.provider.close();
@@ -369,7 +323,7 @@ describe("the cache after a timeout", () => {
     await cache.write(KEY, "sentinel-7c-cached");
     const spy = spied(cache);
     const command = commandOver(spy.cache, [["hang"]]);
-    const pending = command.provider.resolve(ref(true), { key: KEY, label: LABEL });
+    const pending = command.resolve();
     command.clock.advance(1000);
     await assert.rejects(
       pending,
@@ -381,14 +335,7 @@ describe("the cache after a timeout", () => {
 
 describe("the cache age limit", () => {
   const at = (ms) => () => ms;
-  const agedCache = (dir, now, maxAgeMs) =>
-    createSecretCache({
-      dir,
-      platform: process.platform,
-      acl: WIN ? passingAcl : undefined,
-      now,
-      maxAgeMs,
-    });
+  const agedCache = (dir, now, maxAgeMs) => newCache(dir, { now, maxAgeMs }).cache;
 
   it("CACHE-AGE with no maxAgeMs an entry of any age is a hit", async () => {
     const dir = cacheDir();
@@ -488,17 +435,17 @@ describe("the last-known-good key and the listed environment", () => {
     label: LABEL,
     cacheKey: JSON.stringify(["db.example.test", 1433, "principal", ["/opt/helper"], "password"]),
   };
-  const providersFor = (base, token) =>
+  const providersFor = (base, token, extra = {}) =>
     createSecretProviders({
       env: { ...process.env, TEST_TOKEN: token },
       clock: systemClock,
       stateDir: base,
       acl: WIN ? passingAcl : undefined,
+      ...extra,
     });
 
   it("CACHE-KEY two references alike but for a listed env value miss each other's entry, and no value reaches the file name or file", async () => {
-    const base = mkdtempSync(join(tmpdir(), "sql-server-cache-env-"));
-    dirs.push(base);
+    const base = tempBase("env-");
     const writer = providersFor(base, `${TOKEN}-one`);
     assert.equal(await writer.resolve(PRINTS, OPTIONS), "sentinel-7c-live");
     await writer.close();
@@ -525,16 +472,10 @@ describe("the last-known-good key and the listed environment", () => {
   });
 
   it("CACHE-REJECT the providers report an entry they cannot delete through log, naming its file only", async () => {
-    const base = mkdtempSync(join(tmpdir(), "sql-server-cache-stuck-"));
-    dirs.push(base);
+    const base = tempBase("stuck-");
     const events = [];
-    const secrets = createSecretProviders({
-      env: { ...process.env, TEST_TOKEN: TOKEN },
-      clock: systemClock,
-      stateDir: base,
-      acl: WIN ? passingAcl : undefined,
-      log: (fields) => events.push(fields),
-    });
+    const log = (fields) => events.push(fields);
+    const secrets = providersFor(base, TOKEN, { log });
     assert.equal(await secrets.resolve(PRINTS, OPTIONS), "sentinel-7c-live");
     await secrets.close();
     const dir = join(base, "last-known-good");
@@ -542,13 +483,7 @@ describe("the last-known-good key and the listed environment", () => {
     rmSync(join(dir, file));
     mkdirSync(join(dir, file));
     writeFileSync(join(dir, file, "keep"), "");
-    const again = createSecretProviders({
-      env: { ...process.env, TEST_TOKEN: TOKEN },
-      clock: systemClock,
-      stateDir: base,
-      acl: WIN ? passingAcl : undefined,
-      log: (fields) => events.push(fields),
-    });
+    const again = providersFor(base, TOKEN, { log });
     assert.equal(await again.resolve(PRINTS, OPTIONS), "sentinel-7c-live");
     again.invalidate("alpha");
     await again.close();
@@ -567,8 +502,7 @@ describe("one cache directory per process", () => {
     async () => {
       const protectedDirs = [];
       const acl = { ...passingAcl, protectDirectory: async (dir) => void protectedDirs.push(dir) };
-      const base = mkdtempSync(join(tmpdir(), "sql-server-cache-once-"));
-      dirs.push(base);
+      const base = tempBase("once-");
       const secrets = createSecretProviders({
         env: process.env,
         clock: systemClock,

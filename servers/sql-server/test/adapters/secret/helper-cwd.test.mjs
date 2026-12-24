@@ -37,7 +37,6 @@ describe("the helper working directory", () => {
     const UID = 1000;
     const fakeFs = () => {
       const entries = new Map();
-      let made = 0;
       const calls = { mkdtemp: 0, rm: [] };
       const fs = {
         async lstat(path) {
@@ -52,8 +51,7 @@ describe("the helper working directory", () => {
         },
         async mkdtemp(prefix) {
           calls.mkdtemp += 1;
-          made += 1;
-          const path = `${prefix}${made}`;
+          const path = `${prefix}${calls.mkdtemp}`;
           entries.set(path, { dir: true, link: false, uid: UID, mode: 0o40700 });
           return path;
         },

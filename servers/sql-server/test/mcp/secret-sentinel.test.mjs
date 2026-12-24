@@ -10,7 +10,7 @@ import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { DriverError } from "../../src/kernel/session/driver-error.mjs";
 import { fatalLine, main } from "../../src/main.mjs";
 import { byCodeUnit } from "../support/by-code-unit.mjs";
-import { until } from "./stack.mjs";
+import { call, until } from "./stack.mjs";
 
 const SENTINEL = 'sentinel-7c-"q\\5d1e';
 const FORMS = [
@@ -59,7 +59,7 @@ function configFile() {
   return path;
 }
 
-async function serve(driver, messages) {
+function startServer({ path, environments, flags = [], env, ...rest }) {
   const input = new PassThrough();
   const output = new PassThrough();
   const stderr = new PassThrough();
@@ -67,34 +67,49 @@ async function serve(driver, messages) {
   let err = "";
   output.on("data", (chunk) => (out += chunk));
   stderr.on("data", (chunk) => (err += chunk));
-  const argv = [
-    "--config",
-    configFile(),
-    ...Object.keys(HELPERS).flatMap((name) => ["--environment", name]),
-  ];
   const running = main({
-    argv,
+    argv: ["--config", path, ...environments.flatMap((name) => ["--environment", name]), ...flags],
     input,
     output,
     stderr,
     projectDir,
-    driver,
     clock: systemClock,
-    env: { ...process.env, TEST_USER: "reader", TEST_SECRET: SENTINEL },
+    env: { ...process.env, TEST_USER: "reader", ...env },
+    ...rest,
   });
-  input.write(messages.map((message) => `${JSON.stringify(message)}\n`).join(""));
-  await until(() => out.split("\n").length > messages.length, "every call to answer", 20_000);
-  input.end();
-  assert.equal(await running, 0);
-  return { out, err };
+  return {
+    send: (...messages) =>
+      input.write(messages.map((message) => `${JSON.stringify(message)}\n`).join("")),
+    answered: (count, what) => until(() => out.split("\n").length > count, what, 20_000),
+    async stop() {
+      input.end();
+      assert.equal(await running, 0);
+      return { out, err };
+    },
+  };
 }
 
-const query = (id, environment, sql = "SELECT 1 AS one") => ({
-  jsonrpc: "2.0",
-  id,
-  method: "tools/call",
-  params: { name: "query", arguments: { environment, sql } },
-});
+async function serve(driver, messages) {
+  const server = startServer({
+    path: configFile(),
+    environments: Object.keys(HELPERS),
+    driver,
+    env: { TEST_SECRET: SENTINEL },
+  });
+  server.send(...messages);
+  await server.answered(messages.length, "every call to answer");
+  return server.stop();
+}
+
+const query = (id, environment, sql = "SELECT 1 AS one") => call(id, "query", { environment, sql });
+
+const responsesOf = (out) =>
+  out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+const resultsById = (...outs) =>
+  Object.fromEntries(outs.flatMap(responsesOf).map(({ id, result }) => [id, result]));
 
 describe("S85 no resolved secret reaches any server output", () => {
   it("S85 a helper echoing its value to stderr, a refused sign-in quoting the password, its re-fetch, a result holding it, and every helper failure leave no value on stdout or stderr", async () => {
@@ -130,13 +145,7 @@ describe("S85 no resolved secret reaches any server output", () => {
     });
     const answered = await serve(answering, [query(2, "exit-0", "SELECT leak AS value")]);
 
-    const responses = [failed, answered].flatMap(({ out }) =>
-      out
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line)),
-    );
-    const byId = Object.fromEntries(responses.map((response) => [response.id, response.result]));
+    const byId = resultsById(failed.out, answered.out);
     assert.deepEqual(Object.keys(byId).sort(byCodeUnit), ["1", "2", "3", "4", "5", "6"]);
     assert.equal(byId[1].structuredContent.code, "auth-failed");
     const { message: refusalMessage, ...refusalFields } = byId[1].structuredContent;
@@ -201,13 +210,7 @@ describe("S85 no resolved secret reaches any server output", () => {
       query(1, "exit-0", "SELECT cells FROM t"),
       query(2, "exit-0", "SELECT fails FROM t"),
     ]);
-    const byId = Object.fromEntries(
-      out
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line))
-        .map((response) => [response.id, response.result]),
-    );
+    const byId = resultsById(out);
 
     assert.equal(byId[1].isError, false);
     const text = byId[1].content[0].text;
@@ -241,27 +244,15 @@ describe("S85 no resolved secret reaches any server output", () => {
         environments: { short: { server: "short.example.test", databases: ["app"], auth } },
       }),
     );
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const stderr = new PassThrough();
-    let out = "";
-    let err = "";
-    output.on("data", (chunk) => (out += chunk));
-    stderr.on("data", (chunk) => (err += chunk));
-    const running = main({
-      argv: ["--config", path, "--environment", "short"],
-      input,
-      output,
-      stderr,
-      projectDir,
+    const server = startServer({
+      path,
+      environments: ["short"],
       driver: createFakeDriver(),
-      clock: systemClock,
-      env: { ...process.env, TEST_USER: "reader", TEST_SHORT: SHORT },
+      env: { TEST_SHORT: SHORT },
     });
-    input.write(`${JSON.stringify(query(1, "short"))}\n${JSON.stringify(query(2, "short"))}\n`);
-    await until(() => out.split("\n").length > 2, "both calls to answer", 20_000);
-    input.end();
-    assert.equal(await running, 0);
+    server.send(query(1, "short"), query(2, "short"));
+    await server.answered(2, "both calls to answer");
+    const { err } = await server.stop();
     const warnings = err.split("\n").filter((line) => line.includes("shorter than 4 characters"));
     assert.deepEqual(warnings, [
       "sql-server: the password at environments.short.auth.password is shorter than 4 characters, so output masks it only where it appears on its own (a whole message or a whole JSON string)",
@@ -294,25 +285,17 @@ describe("S85 no resolved secret reaches any server output", () => {
       answer: (sql) => {
         if (/dm_exec_describe_first_result_set/.test(sql)) {
           return [
-            {
-              ordinal: 1,
-              name: "id",
-              systemType: "int",
-              userTypeSchema: null,
-              userTypeName: null,
-              errorNumber: null,
-              errorMessage: null,
-            },
-            {
-              ordinal: 2,
-              name: "note",
-              systemType: "nvarchar(200)",
-              userTypeSchema: null,
-              userTypeName: null,
-              errorNumber: null,
-              errorMessage: null,
-            },
-          ];
+            ["id", "int"],
+            ["note", "nvarchar(200)"],
+          ].map(([name, systemType], index) => ({
+            ordinal: index + 1,
+            name,
+            systemType,
+            userTypeSchema: null,
+            userTypeName: null,
+            errorNumber: null,
+            errorMessage: null,
+          }));
         }
         if (/BEGIN TRANSACTION;/.test(sql)) {
           writes += 1;
@@ -332,37 +315,21 @@ describe("S85 no resolved secret reaches any server output", () => {
         return undefined;
       },
     });
-    const input = new PassThrough();
-    const output = new PassThrough();
-    let out = "";
-    output.on("data", (chunk) => (out += chunk));
-    const running = main({
-      argv: ["--config", path, "--environment", "audited", "--write"],
-      input,
-      output,
-      stderr: new PassThrough(),
-      projectDir,
+    const server = startServer({
+      path,
+      environments: ["audited"],
+      flags: ["--write"],
       driver,
-      clock: systemClock,
-      env: { ...process.env, TEST_USER: "reader", TEST_WRITER: "writer", TEST_SECRET: SENTINEL },
+      env: { TEST_WRITER: "writer", TEST_SECRET: SENTINEL },
       ownerOnly: { protectDirectory: async () => {}, protectFile: async () => {} },
     });
-    const write = (id) => ({
-      jsonrpc: "2.0",
-      id,
-      method: "tools/call",
-      params: { name: "write", arguments: { sql: "DELETE FROM t WHERE id = 1", expectedRows: 1 } },
-    });
-    input.write(`${JSON.stringify(write(1))}\n`);
-    await until(() => out.split("\n").length > 1, "the first write to answer", 20_000);
-    input.write(`${JSON.stringify(write(2))}\n`);
-    await until(() => out.split("\n").length > 2, "the second write to answer", 20_000);
-    input.end();
-    assert.equal(await running, 0);
-    const outcomes = out
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line).result);
+    const write = (id) => call(id, "write", { sql: "DELETE FROM t WHERE id = 1", expectedRows: 1 });
+    server.send(write(1));
+    await server.answered(1, "the first write to answer");
+    server.send(write(2));
+    await server.answered(2, "the second write to answer");
+    const { out } = await server.stop();
+    const outcomes = responsesOf(out).map(({ result }) => result);
     assert.deepEqual(
       [outcomes[0].structuredContent.code, JSON.parse(outcomes[1].content[0].text).outcome],
       ["unknown", "committed"],
