@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { isPluginFrame } from "#src/kernel/session/session.mjs";
+import { isServerFrame } from "#src/kernel/session/session.mjs";
 
 const WINDOWS_ROOT = "C:\\Work\\EXAMPL~1\\my servers\\sql-server\\src\\";
 
@@ -51,13 +51,13 @@ describe("which stack frames are server source", () => {
     ],
   ];
   for (const [name, frame, root, expected] of cases) {
-    it(name, () => assert.equal(isPluginFrame(frame, root), expected));
+    it(name, () => assert.equal(isServerFrame(frame, root), expected));
   }
 
   it("reads a very long frame in linear time", () => {
     const frame = `at ${" (a".repeat(30_000)}`;
     const started = performance.now();
-    assert.equal(isPluginFrame(frame, WINDOWS_ROOT), false);
+    assert.equal(isServerFrame(frame, WINDOWS_ROOT), false);
     assert.ok(performance.now() - started < 1000);
   });
 });

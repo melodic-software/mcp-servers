@@ -87,8 +87,8 @@ describe('the boundary check refuses', () => {
 });
 
 describe('the setup scripts', () => {
-  /** A plugin-shaped tree: src/ with a slice, a kernel module and an adapter, and one setup script. */
-  function plugin(setupScript) {
+  /** A package-shaped tree: src/ with a slice, a kernel module and an adapter, and one setup script. */
+  function checkPackage(setupScript) {
     const root = tree({
       'src/main.mjs': '',
       'src/launch.mjs': "import './main.mjs';\n",
@@ -108,7 +108,7 @@ describe('the setup scripts', () => {
   });
 
   it('may import the kernel, the adapters, launch-args, launch.mjs and one another', () => {
-    const { status, report } = plugin(
+    const { status, report } = checkPackage(
       "import '#src/kernel/config/model.mjs';\nimport '#src/adapters/config/file.mjs';\n" +
         "import '#src/mcp/launch-args.mjs';\nimport '#src/launch.mjs';\nimport './helper.mjs';\n",
     );
@@ -117,7 +117,7 @@ describe('the setup scripts', () => {
   });
 
   it('may not import a feature slice', () => {
-    const { status, report } = plugin("import '#src/features/read/tools.mjs';\n");
+    const { status, report } = checkPackage("import '#src/features/read/tools.mjs';\n");
     assert.equal(status, 1);
     assert.deepEqual(report.violations, [
       'skills/setup/scripts/check.mjs imports #src/features/read/tools.mjs: a setup script imports only the kernel, the adapters, mcp/launch-args.mjs, descriptor.mjs and launch.mjs',

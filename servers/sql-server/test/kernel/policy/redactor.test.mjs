@@ -301,10 +301,15 @@ describe('the output redactor: password pairs', () => {
     });
   }
 
-  it('REDACT-PAIR leaves a URL with no userinfo password untouched', () => {
-    const text = 'see https://example.test/docs and mssql://alpha:1433/app';
-    assert.equal(createRedactor().redact(text), text);
-  });
+  for (const text of [
+    'see https://example.test/docs and mssql://alpha:1433/app',
+    'ssh://git@host:22/path@x',
+    'https://host:1433/path@x',
+  ]) {
+    it(`REDACT-PAIR leaves a URL with no userinfo password untouched: ${text}`, () => {
+      assert.equal(createRedactor().redact(text), text);
+    });
+  }
 
   for (const [text, expected] of [
     ['PGPASSWORD=hunter-x psql', 'PGPASSWORD=[redacted]'],
@@ -363,11 +368,19 @@ describe('the output redactor: password pairs', () => {
   for (const [text, expected] of [
     ['connect mssql://sa:p@ss@host/db failed', 'connect mssql://sa:[redacted]@host/db failed'],
     ['mssql://sa:a@b@c@host:1433', 'mssql://sa:[redacted]@host:1433'],
+    ['mssql://sa@corp:hunter-x@host/db', 'mssql://sa@corp:[redacted]@host/db'],
+    ['conn_mssql://sa:hunter-x@host/db', 'conn_mssql://sa:[redacted]@host/db'],
+    [`${'s'.repeat(40)}://sa:hunter-x@host/db`, `${'s'.repeat(40)}://sa:[redacted]@host/db`],
   ]) {
     it(`REDACT-PAIR removes URL userinfo up to the last @ before the host: ${JSON.stringify(text)}`, () => {
       assert.equal(createRedactor().redact(text), expected);
     });
   }
+
+  it('REDACT-PAIR removes a URL password after a user name of any length', () => {
+    const url = `mssql://${'u'.repeat(5_000)}:`;
+    assert.equal(createRedactor().redact(`connect ${url}hunter-x@host/db failed`), `connect ${url}[redacted]@host/db failed`);
+  });
 
   for (const [text, expected] of [
     ['run --password hunter-x --host h', 'run --password [redacted] --host h'],
@@ -417,7 +430,7 @@ describe('the output redactor: password pairs', () => {
     'pwd={;', 'pwd=";', '"password":"', 'a_', 'aP', 'ab', ' password: x', ' pwd: ab c',
     '"aP', '"a_', '"dbPassword"', '-pwd', 'password: ', 'aPwd', 'PwdPwd:', '"a\\"', '\n aP',
     'PWDA', 'APWD', 'password: "', "password: '", 'password: \\"', '"password"', '\\"password\\":', "'pwd':",
-    'a://b:', '--a-password ', '-pwd ', '-', 'password: "a', 'password: \\"a',
+    'a://b:', '://', '://a@', '--a-password ', '-pwd ', '-', 'password: "a', 'password: \\"a',
   ]) {
     it(`REDACT-PAIR scans ${JSON.stringify(unit)} repeated in time proportional to the length`, () => {
       assertLinearTime((length) => repeatTo(length, unit));
@@ -427,6 +440,8 @@ describe('the output redactor: password pairs', () => {
   for (const [name, build] of [
     ['one URL userinfo followed by @ signs', (length) => 'x://u:'.padEnd(length, '@')],
     ['one URL userinfo with no @', (length) => 'x://u:'.padEnd(length, 'a')],
+    ['one URL user name with no colon', (length) => 'x://'.padEnd(length, 'a')],
+    ['one URL user name of @ signs', (length) => 'x://'.padEnd(length, '@')],
     ['one URL user name of colons', (length) => 'x://'.padEnd(length, ':')],
     ['one client line of short flags', (length) => 'sqlcmd'.padEnd(length, ' -P x')],
     ['one client line of bare short flags', (length) => 'sqlcmd'.padEnd(length, ' -P')],

@@ -5,14 +5,14 @@ import { describe, it } from 'node:test';
 import * as defaults from '../../src/kernel/config/defaults.mjs';
 import { REFUSALS } from '../../src/kernel/policy/refusals.mjs';
 
-const pluginRoot = join(import.meta.dirname, '..', '..');
+const packageRoot = join(import.meta.dirname, '..', '..');
 const SKILLS = ['choose-environment', 'query-safely', 'write-rows', 'run-scripts'];
 const LATER_TOOLS = ['script_dry_run', 'script_commit', 'apply_config'];
 
-const skillDir = (name) => join(pluginRoot, 'skills', name);
+const skillDir = (name) => join(packageRoot, 'skills', name);
 const readSkill = (name) => readFileSync(join(skillDir(name), 'SKILL.md'), 'utf8');
 
-const listedTools = JSON.parse(readFileSync(join(pluginRoot, 'test', 'fixtures', 'tools-list.json'), 'utf8')).map((tool) => tool.name);
+const listedTools = JSON.parse(readFileSync(join(packageRoot, 'test', 'fixtures', 'tools-list.json'), 'utf8')).map((tool) => tool.name);
 
 const defaultNumbers = Object.values(defaults)
   .flatMap((value) => (typeof value === 'object' && value !== null ? Object.values(value) : [value]))

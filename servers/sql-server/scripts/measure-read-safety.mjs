@@ -13,7 +13,7 @@ import { DEFAULT_LIMITS, IDLE_TIMEOUT_MS, POOL_MAX } from '../src/kernel/config/
 import { APP_NAME } from '../src/kernel/session/session.mjs';
 import { createTediousExecutor } from '../src/main.mjs';
 
-const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SELF = fileURLToPath(import.meta.url);
 const GIT_REF = /^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/;
 const ENVIRONMENT_NAMES = ['alpha', 'beta', 'gamma', 'delta'];
@@ -22,7 +22,7 @@ const ARM_CALLS = 50;
 const ARM_BLOCK = 10;
 const MICRO_CALLS = 20_000;
 const DEFAULT_IMAGE = 'mcr.microsoft.com/mssql/server:2025-CU10-ubuntu-24.04';
-const DEFAULT_DOC = join(PLUGIN_ROOT, 'reference', 'read-safety-measurement.md');
+const DEFAULT_DOC = join(PACKAGE_ROOT, 'reference', 'read-safety-measurement.md');
 const START = '<!-- BEGIN GENERATED: measure-read-safety-results. Run node servers/sql-server/scripts/measure-read-safety.mjs -->';
 const END = '<!-- END GENERATED: measure-read-safety-results -->';
 const RETIRED = ['<!-- measure-read-safety:results:start -->', '<!-- measure-read-safety:results:end -->'];
@@ -70,7 +70,7 @@ async function trustingDriver() {
 
 function prepareOldArm(root, ref) {
   console.error(`extracting ${ref} into ${root}`);
-  const top = execFileSync('git', ['-C', PLUGIN_ROOT, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const top = execFileSync('git', ['-C', PACKAGE_ROOT, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   const commit = execFileSync('git', ['-C', top, 'rev-parse', '--verify', `${ref}^{commit}`], { encoding: 'utf8' }).trim();
   const archive = execFileSync('git', ['-C', top, 'archive', commit], { maxBuffer: 256 * 1024 * 1024 });
   execFileSync('tar', ['-x', '-f', '-', '-C', root], { input: archive, stdio: ['pipe', 'ignore', 'pipe'] });

@@ -75,7 +75,7 @@ export function compareConnectionIdentity(before, after, role, settingsBefore, s
  * @param {object} ports
  * @param {import('../ports/ports.mjs').Driver} ports.driver
  * @param {import('../ports/ports.mjs').Clock} ports.clock
- * @param {(fields: object) => void} [ports.log] One structured event per call; never values from outside plugin code.
+ * @param {(fields: object) => void} [ports.log] One structured event per call; never values from outside server code.
  * @param {{ maxPools?: number, maxInFlightPerHost?: number }} [ports.limits] Process-wide caps, off when unset.
  * @param {(event: { environment: string, role: string, windowMs: number }) => boolean | Promise<boolean>} [ports.onLoginFailure]
  *   Called at most once per (environment, role) per window when the server refuses a sign-in; true retries the connect once.

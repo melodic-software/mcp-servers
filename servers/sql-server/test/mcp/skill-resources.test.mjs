@@ -12,7 +12,7 @@ import { createServer } from '../../src/main.mjs';
 import { ERROR_CODES, PROTOCOL_VERSION, serveStdio } from '../../src/mcp/server.mjs';
 
 const FIXTURE_ROOT = fileURLToPath(new URL('../fixtures/skills/served/', import.meta.url));
-const PLUGIN_SKILLS = fileURLToPath(new URL('../../skills/', import.meta.url));
+const PACKAGE_SKILLS = fileURLToPath(new URL('../../skills/', import.meta.url));
 const modernMeta = { 'io.modelcontextprotocol/protocolVersion': PROTOCOL_VERSION, 'io.modelcontextprotocol/clientCapabilities': {} };
 const sha256 = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
@@ -173,20 +173,20 @@ describe('the lists every registration serves', () => {
   });
 });
 
-describe('the plugin tree', () => {
+describe('the package tree', () => {
   it('serves at least one usage guide and never setup', () => {
     const lines = [];
-    const catalog = loadSkillCatalog(PLUGIN_SKILLS, { log: (line) => lines.push(line), logPrefix: 'sql-server', exclude: ['setup'] });
+    const catalog = loadSkillCatalog(PACKAGE_SKILLS, { log: (line) => lines.push(line), logPrefix: 'sql-server', exclude: ['setup'] });
     const names = catalog.skills.map((skill) => skill.frontmatter.name);
     assert.equal(names.includes('setup'), false);
-    assert.ok(names.length >= 1, `no usage skill is served from ${PLUGIN_SKILLS}; skipped: ${lines.join(' | ')}`);
+    assert.ok(names.length >= 1, `no usage skill is served from ${PACKAGE_SKILLS}; skipped: ${lines.join(' | ')}`);
     assert.deepEqual(lines, [], 'every skill directory but setup is served, and setup is skipped without a line');
   });
 
   it('serves text the output redactor leaves unchanged, so each digest holds on the wire', () => {
     const redactor = createRedactor();
-    redactor.register('plugin-tree-sentinel-secret');
-    const catalog = loadSkillCatalog(PLUGIN_SKILLS, { exclude: ['setup'] });
+    redactor.register('package-tree-sentinel-secret');
+    const catalog = loadSkillCatalog(PACKAGE_SKILLS, { exclude: ['setup'] });
     assert.ok(catalog.resources.length >= 1);
     for (const { uri } of catalog.resources) {
       const { text } = catalog.read(uri);

@@ -52,7 +52,7 @@ const PHASES = Object.freeze(["queue", "secret", "connect", "execute", "breaker"
 /** A call that ended with an outcome other than a refusal. */
 export class OutcomeError extends Error {
   /**
-   * @param {string} message Plugin text; a driver message is passed only through driverMessage.
+   * @param {string} message This package's own text; a driver message is passed only through driverMessage.
    * @param {{ code: keyof typeof OUTCOMES, phase?: string, environment?: string, sent?: boolean, timedOut?: boolean, cause?: unknown,
    *   auditFailed?: boolean }} details auditFailed: the outcome is true, but the audit sink could not record it.
    */
