@@ -9,6 +9,16 @@ import {
 
 export const WRITE_MAX_ROWS_CEILING = 2_147_483_647;
 
+export function assertExpectedRows(expectedRows) {
+  if (
+    !Number.isInteger(expectedRows) ||
+    expectedRows < 0 ||
+    expectedRows > WRITE_MAX_ROWS_CEILING
+  ) {
+    throw new RangeError(`expectedRows must be an integer from 0 to ${WRITE_MAX_ROWS_CEILING}`);
+  }
+}
+
 const OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
 const LOOPBACK_HOST = new RegExp(`^(localhost|127(\\.${OCTET}){3}|::1)$`, "iu");
 

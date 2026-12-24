@@ -8,6 +8,7 @@ import {
   writeSettings,
 } from "../config/defaults.mjs";
 import { OutcomeError } from "../policy/outcomes.mjs";
+import { quoteIdent } from "../policy/tokens.mjs";
 import { CallCancelled, createPoolRegistry, LOGIN_FAILED } from "./pool-registry.mjs";
 
 export const APP_NAME = "sql-server-plugin (agent session)";
@@ -31,7 +32,6 @@ class StaleSignIn extends Error {
 }
 
 const nString = (value) => `N'${String(value).replaceAll("'", "''")}'`;
-const bracketed = (name) => `[${String(name).replaceAll("]", "]]")}]`;
 
 const queryHash = (sql) => createHash("sha256").update(sql).digest("hex").slice(0, 16);
 
@@ -73,7 +73,7 @@ const impersonateBatch = (reader) =>
   `DECLARE @c varbinary(100);\nEXECUTE AS USER = ${nString(reader)} WITH COOKIE INTO @c;\nSELECT @c AS cookie;`;
 
 const revertBatch = (database, cookie) =>
-  `USE ${bracketed(database)};\nREVERT WITH COOKIE = ${cookie};\nSELECT CASE WHEN SUSER_SNAME() = ORIGINAL_LOGIN() THEN 1 ELSE 0 END AS reverted;`;
+  `USE ${quoteIdent(database)};\nREVERT WITH COOKIE = ${cookie};\nSELECT CASE WHEN SUSER_SNAME() = ORIGINAL_LOGIN() THEN 1 ELSE 0 END AS reverted;`;
 
 const toJson = (value) => {
   if (Buffer.isBuffer(value)) return `0x${value.toString("hex")}`;
@@ -83,49 +83,6 @@ const toJson = (value) => {
 
 const withTimedOut = (error) =>
   Object.assign(error instanceof Error ? error : new Error(String(error)), { timedOut: true });
-
-class RunState {
-  #flags = new Set();
-  statement = undefined;
-  rowError = undefined;
-
-  #setFlag(name, value) {
-    if (value) this.#flags.add(name);
-    else this.#flags.delete(name);
-  }
-
-  get timedOut() {
-    return this.#flags.has("timedOut");
-  }
-
-  set timedOut(value) {
-    this.#setFlag("timedOut", value);
-  }
-
-  get cancelled() {
-    return this.#flags.has("cancelled");
-  }
-
-  set cancelled(value) {
-    this.#setFlag("cancelled", value);
-  }
-
-  get sent() {
-    return this.#flags.has("sent");
-  }
-
-  set sent(value) {
-    this.#setFlag("sent", value);
-  }
-
-  get capped() {
-    return this.#flags.has("capped");
-  }
-
-  set capped(value) {
-    this.#setFlag("capped", value);
-  }
-}
 
 function makeStatementCollector(resolved, context) {
   const { multiSet = false, keepSet, rowLimit = context.rowCap } = resolved;
@@ -396,6 +353,30 @@ export function createSession(
   const send = (connection, sql, options) =>
     Promise.resolve().then(() => connection.runBatch(sql, options));
 
+  async function readScalar(connection, sql) {
+    let value;
+    await send(connection, sql, {
+      onRow: (values) => {
+        value = values[0];
+      },
+    });
+    return value;
+  }
+
+  const guardSql = () =>
+    guardBatch(settings.limits.lockTimeoutMs, {
+      deadlockPriority: settings.limits.deadlockPriority,
+      expect: binding.expect,
+    });
+
+  const cancelOn = (connection, hash) => () => {
+    try {
+      connection.cancel();
+    } catch (error) {
+      emit({ event: "cancel-failed", environment, role, hash, error });
+    }
+  };
+
   async function run(database, statements, options = {}) {
     const startedAt = options.startedAt ?? clock.monotonic();
     try {
@@ -426,12 +407,7 @@ export function createSession(
 
   async function runImpersonation(connection) {
     if (impersonate === undefined) return undefined;
-    let cookie;
-    await send(connection, impersonateBatch(impersonate), {
-      onRow: (values) => {
-        cookie = values[0];
-      },
-    });
+    const cookie = await readScalar(connection, impersonateBatch(impersonate));
     if (typeof cookie !== "string" || !/^0x[0-9a-f]+$/i.test(cookie)) {
       throw new OutcomeError(`${environment}: the server returned no impersonation cookie`, {
         code: "internal",
@@ -476,12 +452,7 @@ export function createSession(
   }
 
   async function revertImpersonation(connection, database, cookie, hash) {
-    let reverted;
-    await send(connection, revertBatch(database, cookie), {
-      onRow: (values) => {
-        reverted = values[0];
-      },
-    });
+    const reverted = await readScalar(connection, revertBatch(database, cookie));
     if (reverted !== 1) {
       emit({ event: "impersonation-not-reverted", environment, role, hash });
       return false;
@@ -502,12 +473,7 @@ export function createSession(
     if (cookie !== undefined && !(await revertImpersonation(connection, database, cookie, hash))) {
       return { reusable: false, reason: "revert-failed" };
     }
-    let trancount;
-    await send(connection, TRANCOUNT_CHECK, {
-      onRow: (values) => {
-        trancount = values[0];
-      },
-    });
+    const trancount = await readScalar(connection, TRANCOUNT_CHECK);
     const reusable = trancount === 0 && !state.timedOut && !state.cancelled;
     if (!reusable) {
       return { reusable: false, reason: trancount === 0 ? "interrupted" : "open-transaction" };
@@ -557,18 +523,19 @@ export function createSession(
       refusalExpected,
     });
     const { connection } = lease;
-    const state = new RunState();
+    const state = {
+      timedOut: false,
+      cancelled: false,
+      sent: false,
+      capped: false,
+      statement: undefined,
+      rowError: undefined,
+    };
     const timerMs = Math.max(
       0,
       Math.min(settings.limits.requestTimeoutMs, deadline - clock.monotonic()),
     );
-    const cancel = () => {
-      try {
-        connection.cancel();
-      } catch (error) {
-        emit({ event: "cancel-failed", environment, role, hash, error });
-      }
-    };
+    const cancel = cancelOn(connection, hash);
     const timer = clock.setTimeout(() => {
       if (state.capped) return;
       state.timedOut = true;
@@ -588,18 +555,11 @@ export function createSession(
     let reason = "unclean";
     try {
       if (state.cancelled) throw new CallCancelled();
-      await send(
-        connection,
-        guardBatch(settings.limits.lockTimeoutMs, {
-          deadlockPriority: settings.limits.deadlockPriority,
-          expect: binding.expect,
-        }),
-        {
-          onRow: (values) => {
-            lease.entry.engineEdition ??= values[0];
-          },
+      await send(connection, guardSql(), {
+        onRow: (values) => {
+          lease.entry.engineEdition ??= values[0];
         },
-      );
+      });
       const cookie = await runImpersonation(connection);
       const results = [];
       for (const [index, entry] of statements.entries()) {
@@ -670,13 +630,7 @@ export function createSession(
       signal?.removeEventListener("abort", onAbort);
       return held.release({ reusable: false, reason: "lease-ended" });
     };
-    const cancel = () => {
-      try {
-        connection.cancel();
-      } catch (error) {
-        emit({ event: "cancel-failed", environment, role, error });
-      }
-    };
+    const cancel = cancelOn(connection);
     const onAbort = () => {
       if (ended) return;
       cancel();
@@ -686,15 +640,7 @@ export function createSession(
     else signal?.addEventListener("abort", onAbort, { once: true });
     const guardBudgetMs = Math.max(0, deadline - clock.monotonic());
     try {
-      await runLeasedRequest(
-        connection,
-        cancel,
-        guardBatch(settings.limits.lockTimeoutMs, {
-          deadlockPriority: settings.limits.deadlockPriority,
-          expect: binding.expect,
-        }),
-        { timeoutMs: guardBudgetMs },
-      );
+      await runLeasedRequest(connection, cancel, guardSql(), { timeoutMs: guardBudgetMs });
     } catch (error) {
       await end();
       const timedOut = error instanceof Error && Boolean(error.timedOut);

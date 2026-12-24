@@ -2,6 +2,9 @@ import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process
 import { createHash } from "node:crypto";
 import path from "node:path";
 
+import { compareCodeUnits } from "../../kernel/config/compare.mjs";
+import { isRootedWindowsPath, system32Path } from "../../kernel/session/path-guard.mjs";
+
 const sha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
 
 export const SOFT_EXIT_CODE = 75;
@@ -83,16 +86,18 @@ function argvRefusal(command, platform) {
     return "secret-command-invalid";
   const [target] = command;
   if (platform === "win32") {
-    const driveRelative = /^[\\/](?![\\/])/.test(target);
-    if (!path.win32.isAbsolute(target) || driveRelative) return "secret-command-relative";
+    if (!isRootedWindowsPath(target)) return "secret-command-relative";
     if (isBatch(target)) return "secret-command-batch";
     return undefined;
   }
   return path.posix.isAbsolute(target) ? undefined : "secret-command-relative";
 }
 
+const foldFor = (platform) =>
+  platform === "win32" ? (name) => name.toUpperCase() : (name) => name;
+
 function childEnvironment(env, allowedEnv, platform) {
-  const fold = platform === "win32" ? (name) => name.toUpperCase() : (name) => name;
+  const fold = foldFor(platform);
   const allowed = new Set([...BASE_ENV_NAMES, ...allowedEnv].map(fold));
   const childEnv = {};
   for (const [name, value] of Object.entries(env)) {
@@ -103,8 +108,8 @@ function childEnvironment(env, allowedEnv, platform) {
 
 export function allowedEnvTag(env, allowedEnv, platform) {
   const childEnv = childEnvironment(env, allowedEnv, platform);
-  const fold = platform === "win32" ? (name) => name.toUpperCase() : (name) => name;
-  const names = [...allowedEnv].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const fold = foldFor(platform);
+  const names = [...allowedEnv].sort(compareCodeUnits);
   const values = names.map(
     (name) => Object.entries(childEnv).find(([key]) => fold(key) === fold(name))?.[1] ?? null,
   );
@@ -112,11 +117,8 @@ export function allowedEnvTag(env, allowedEnv, platform) {
 }
 
 function taskkillPath(env) {
-  const name = Object.keys(env).find((key) => key.toUpperCase() === "SYSTEMROOT");
-  const root = name === undefined ? undefined : env[name];
-  if (typeof root !== "string" || !path.win32.isAbsolute(root) || /^[\\/](?![\\/])/.test(root))
-    return undefined;
-  return path.win32.join(root, "System32", "taskkill.exe");
+  const system32 = system32Path(env);
+  return system32 === undefined ? undefined : path.win32.join(system32, "taskkill.exe");
 }
 
 export function describeCommandRef(ref) {
@@ -208,9 +210,7 @@ export function createCommandSecretProvider({
     const fallback = () => {
       try {
         child.kill();
-      } catch {
-        return false;
-      }
+      } catch {}
       return false;
     };
     const taskkill = taskkillPath(env);
@@ -282,17 +282,11 @@ export function createCommandSecretProvider({
         if (settled || ending) return;
         ending = true;
         clock.clearTimeout(timer);
-        void treeKill(child, () => exited).then(
-          (reached) => {
-            const unclean = !reached && code === "secret-command-timeout";
-            fail(unclean ? "secret-command-timeout-unclean" : code, details);
-          },
-          () =>
-            fail(
-              code === "secret-command-timeout" ? "secret-command-timeout-unclean" : code,
-              details,
-            ),
-        );
+        const finish = (reached) => {
+          const unclean = !reached && code === "secret-command-timeout";
+          fail(unclean ? "secret-command-timeout-unclean" : code, details);
+        };
+        void treeKill(child, () => exited).then(finish, () => finish(false));
       };
       stop = () => endTree("secret-command-closed");
 

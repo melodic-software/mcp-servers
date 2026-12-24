@@ -1,3 +1,4 @@
+import { compareCodeUnits } from "../config/compare.mjs";
 import {
   ENCRYPT,
   effectiveSettings,
@@ -135,28 +136,18 @@ function trustServerCertificate(_before, _after, context) {
 const projectRoots = (config, name) =>
   config.environments[name].allowedProjectRoots ?? config.allowedProjectRoots;
 
+const rootsWiden = (before, after) =>
+  before !== undefined && (after === undefined || after.some((root) => !before.includes(root)));
+
 function allowedProjectRoots(_before, _after, context) {
-  const shared = sharedEnvironments(context);
-  const widens = (name) => {
-    const [before, after] = [
-      projectRoots(context.previous, name),
-      projectRoots(context.next, name),
-    ];
-    return (
-      before !== undefined && (after === undefined || after.some((root) => !before.includes(root)))
-    );
-  };
-  const narrows = (name) => {
-    const [before, after] = [
-      projectRoots(context.previous, name),
-      projectRoots(context.next, name),
-    ];
-    return (
-      after !== undefined && (before === undefined || before.some((root) => !after.includes(root)))
-    );
-  };
-  if (shared.some(widens)) return [WIDENING, "project-roots-widened"];
-  if (shared.some(narrows)) return [NARROWING, "project-roots-narrowed"];
+  const changes = sharedEnvironments(context).map((name) => [
+    projectRoots(context.previous, name),
+    projectRoots(context.next, name),
+  ]);
+  if (changes.some(([before, after]) => rootsWiden(before, after)))
+    return [WIDENING, "project-roots-widened"];
+  if (changes.some(([before, after]) => rootsWiden(after, before)))
+    return [NARROWING, "project-roots-narrowed"];
   return undefined;
 }
 
@@ -188,21 +179,6 @@ function local(before, after) {
 
 const writeMode = (_before, after) =>
   after === "off" ? [NARROWING, "write-mode-off"] : [WIDENING, "write-mode-loosened"];
-
-const maxRows = (before, after) =>
-  ceiling(after) < ceiling(before)
-    ? [NARROWING, "max-rows-lowered"]
-    : [WIDENING, "max-rows-raised"];
-
-const confirmAbove = (before, after) =>
-  ceiling(after) < ceiling(before)
-    ? [NARROWING, "confirm-above-lowered"]
-    : [WIDENING, "confirm-above-raised"];
-
-const tokenLifetime = (before, after) =>
-  (after ?? PREVIEW_TOKEN_LIFETIME_MS) < (before ?? PREVIEW_TOKEN_LIFETIME_MS)
-    ? [NARROWING, "token-lifetime-lowered"]
-    : [WIDENING, "token-lifetime-raised"];
 
 const scriptsMode = (_before, after) =>
   (after ?? "off") === "off" ? [NARROWING, "scripts-mode-off"] : [WIDENING, "scripts-mode-on"];
@@ -302,8 +278,10 @@ const breakerRows = (prefix) =>
   blockRows(prefix, ["enabled", "failureThreshold", "breakMs", "maxBreakMs"]);
 
 const tierRows = (prefix) => ({
-  [`${prefix}/write/maxRows`]: inherited(maxRows),
-  [`${prefix}/write/confirmAbove`]: inherited(confirmAbove),
+  [`${prefix}/write/maxRows`]: inherited(lowerNarrows(Number.POSITIVE_INFINITY, "max-rows")),
+  [`${prefix}/write/confirmAbove`]: inherited(
+    lowerNarrows(Number.POSITIVE_INFINITY, "confirm-above"),
+  ),
   [`${prefix}/write/limits`]: LEAVES,
   ...Object.fromEntries(
     WRITE_LIMIT_KEYS.map((key) => [`${prefix}/write/limits/${key}`, writeLimit(key)]),
@@ -390,7 +368,10 @@ export const CONFIG_KEY_CLASSES = Object.freeze({
   ),
   ...authRows(`${ENVIRONMENT}/write/auth`),
   [`${ENVIRONMENT}/write/mode`]: writeMode,
-  [`${ENVIRONMENT}/write/previewTokenLifetimeMs`]: tokenLifetime,
+  [`${ENVIRONMENT}/write/previewTokenLifetimeMs`]: lowerNarrows(
+    PREVIEW_TOKEN_LIFETIME_MS,
+    "token-lifetime",
+  ),
   ...tierRows(ENVIRONMENT),
   [`${ENVIRONMENT}/scripts/mode`]: scriptsMode,
 });
@@ -445,7 +426,7 @@ function compare(before, after, at, context, changes) {
     changes[side].push(Object.freeze({ pointer: at.pointer, kind, rule }));
 }
 
-const byPointer = (a, b) => (a.pointer < b.pointer ? -1 : a.pointer > b.pointer ? 1 : 0);
+const byPointer = (a, b) => compareCodeUnits(a.pointer, b.pointer);
 const holdAll = (kind, rule) =>
   Object.freeze({
     narrowing: Object.freeze([]),

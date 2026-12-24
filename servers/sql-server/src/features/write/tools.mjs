@@ -432,9 +432,10 @@ const guardRefusal = (error, writeStatementIndex = 0) =>
       error.message === text,
   )?.[1];
 
+const savedFields = (saved) =>
+  saved === undefined ? {} : { beforeImage: saved.file, beforeImageRows: saved.rowCount };
+
 function failed(error, { writeStatementIndex = 0, saved } = {}) {
-  const imageFields =
-    saved === undefined ? {} : { beforeImage: saved.file, beforeImageRows: saved.rowCount };
   if (!error?.sent) {
     if (error instanceof OutcomeError) return { outcome: error.code, error };
     return {
@@ -453,7 +454,7 @@ function failed(error, { writeStatementIndex = 0, saved } = {}) {
     };
   return {
     outcome: "unknown",
-    ...imageFields,
+    ...savedFields(saved),
     error: unknown(`the write was sent and then failed: ${error.message}`, error),
   };
 }
@@ -474,9 +475,6 @@ function extractCapturedRows(capturedSet, fallbackColumns, withAction) {
     actions: hasActionCol ? unmarkedRows.map((row) => row[0]) : [],
   };
 }
-
-const savedFields = (saved) =>
-  saved === undefined ? {} : { beforeImage: saved.file, beforeImageRows: saved.rowCount };
 
 function interpretVerdictOutcome(verdict, finalized, expectedRows, saved) {
   const affected = Number(verdict[1]);

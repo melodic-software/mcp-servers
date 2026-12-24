@@ -1,4 +1,4 @@
-import { WRITE_MAX_ROWS_CEILING } from "../../kernel/config/semantics.mjs";
+import { assertExpectedRows } from "../../kernel/config/semantics.mjs";
 import { writesAcrossDatabases } from "../../kernel/policy/cross-database.mjs";
 import {
   BATCH_REFUSAL,
@@ -9,7 +9,16 @@ import {
   STATEMENT_WORDS,
   tokenizeOrRefuse,
 } from "../../kernel/policy/statement.mjs";
-import { isName, isPunct, namePart, readNameAt } from "../../kernel/policy/tokens.mjs";
+import {
+  groupEnd,
+  isName,
+  isPunct,
+  isWord,
+  namePart,
+  readNameAt,
+  skipTableHint,
+  skipTop,
+} from "../../kernel/policy/tokens.mjs";
 
 const DML_WORDS = new Set(["INSERT", "UPDATE", "DELETE", "MERGE"]);
 
@@ -89,12 +98,11 @@ function scanWriteTokens(tokens) {
   const state = { depth: 0, main: undefined, updates: 0, sets: 0, selects: 0, sourced: false };
   for (let k = 0; k < tokens.length; k += 1) {
     const reason = stepWriteToken(state, tokens, k);
-    if (reason !== undefined) return { reason };
+    if (reason !== undefined) return reason;
   }
-  if (state.depth !== 0) return { reason: "unbalanced parentheses" };
-  if (state.main === undefined)
-    return { reason: "a WITH must lead an INSERT, UPDATE, DELETE or MERGE" };
-  return { reason: undefined };
+  if (state.depth !== 0) return "unbalanced parentheses";
+  if (state.main === undefined) return "a WITH must lead an INSERT, UPDATE, DELETE or MERGE";
+  return undefined;
 }
 
 export function checkWriteStatement(sql) {
@@ -109,52 +117,44 @@ export function checkWriteStatement(sql) {
   if (first.kind !== "word" || !(DML_WORDS.has(first.value) || first.value === "WITH")) {
     return refuse("only one INSERT, UPDATE, DELETE or MERGE, optionally led by WITH, is allowed");
   }
-  const { reason } = scanWriteTokens(tokens);
+  const reason = scanWriteTokens(tokens);
   if (reason !== undefined) return refuse(reason);
   if (writesAcrossDatabases(tokens)) return refuse(CROSS_DATABASE_REFUSAL);
   return { ok: true, terminated };
 }
 
-const isWord = (token, value) => token?.kind === "word" && token.value === value;
 const lex = (text) => tokenizeOrRefuse(text, { strict: true }).tokens;
 const sameTokens = (a, b) =>
   a.length === b.length && a.every((t, k) => t.kind === b[k].kind && t.value === b[k].value);
-const occurrences = (text, word) =>
-  [...text.matchAll(new RegExp(word, "giu"))].map((match) => match.index);
 
-function place(text, tokens, index, inserted, candidates) {
+function place(text, tokens, index, inserted, { offset, insert }) {
   const expected = [...tokens.slice(0, index), ...inserted, ...tokens.slice(index)];
-  for (const { offset, insert } of candidates) {
-    const candidate = text.slice(0, offset) + insert + text.slice(offset);
-    const tokenized = tokenizeOrRefuse(candidate, { strict: true });
-    if ("tokens" in tokenized && sameTokens(tokenized.tokens, expected)) return candidate;
+  const candidate = text.slice(0, offset) + insert + text.slice(offset);
+  const tokenized = tokenizeOrRefuse(candidate, { strict: true });
+  return "tokens" in tokenized && sameTokens(tokenized.tokens, expected) ? candidate : undefined;
+}
+
+function findTopLevelToken(body, start, predicate) {
+  let depth = 0;
+  for (let k = start; k < body.length; k += 1) {
+    if (isPunct(body[k], "(")) depth += 1;
+    else if (isPunct(body[k], ")")) depth -= 1;
+    else if (depth === 0 && predicate(body[k])) return k;
   }
-  return undefined;
+  return body.length;
 }
 
 function mainWordIndex(tokens) {
-  let depth = 0;
-  for (let k = 0; k < tokens.length; k += 1) {
-    const t = tokens[k];
-    if (t.kind === "punct" && t.value === "(") depth += 1;
-    if (t.kind === "punct" && t.value === ")") depth -= 1;
-    if (depth === 0 && t.kind === "word" && DML_WORDS.has(t.value)) return k;
-  }
-  return -1;
+  const k = findTopLevelToken(tokens, 0, (t) => t.kind === "word" && DML_WORDS.has(t.value));
+  return k === tokens.length ? -1 : k;
 }
 
 export function prepareWrite(sql, { expectedRows } = {}) {
   const checked = checkWriteStatement(sql);
   if (!checked.ok) return checked;
-  if (
-    !Number.isInteger(expectedRows) ||
-    expectedRows < 0 ||
-    expectedRows > WRITE_MAX_ROWS_CEILING
-  ) {
-    throw new RangeError(`expectedRows must be an integer from 0 to ${WRITE_MAX_ROWS_CEILING}`);
-  }
+  assertExpectedRows(expectedRows);
   const text = String(sql);
-  const strict = tokenizeOrRefuse(text, { strict: true });
+  const strict = tokenizeOrRefuse(text, { strict: true, offsets: true });
   if ("refusal" in strict) return strict.refusal;
   const { tokens } = strict;
   const body = checked.terminated ? tokens.slice(0, -1) : tokens;
@@ -165,14 +165,10 @@ export function prepareWrite(sql, { expectedRows } = {}) {
 
   const bound = expectedRows + 1;
   const top = `TOP (${bound})`;
-  const topTokens = lex(top);
-  const bounded = place(
-    text,
-    tokens,
-    main + 1,
-    topTokens,
-    occurrences(text, kind).map((at) => ({ offset: at + kind.length, insert: ` ${top}` })),
-  );
+  const bounded = place(text, tokens, main + 1, lex(top), {
+    offset: body[main].end,
+    insert: ` ${top}`,
+  });
   if (bounded === undefined) return refuse("the server could not place the row bound");
   return Object.freeze({
     ok: true,
@@ -220,39 +216,9 @@ const ALIAS_STOPS = new Set([
   "TABLESAMPLE",
 ]);
 
-function groupEndIndex(tokens, openIndex) {
-  let depth = 0;
-  for (let k = openIndex; k < tokens.length; k += 1) {
-    if (isPunct(tokens[k], "(")) depth += 1;
-    else if (isPunct(tokens[k], ")")) depth -= 1;
-    if (depth === 0) return k + 1;
-  }
-  return tokens.length;
-}
-
-function skipTopClause(tokens, index) {
-  if (!isWord(tokens[index], "TOP") || !isPunct(tokens[index + 1], "(")) return index;
-  const next = groupEndIndex(tokens, index + 1);
-  return isWord(tokens[next], "PERCENT") ? next + 1 : next;
-}
-
-function skipTableHint(tokens, index) {
-  if (isWord(tokens[index], "WITH") && isPunct(tokens[index + 1], "("))
-    return groupEndIndex(tokens, index + 1);
-  return index;
-}
-
 function findFromClauseStart(tokens, startIndex) {
-  let depth = 0;
-  for (let k = startIndex; k < tokens.length; k += 1) {
-    if (isPunct(tokens[k], "(")) depth += 1;
-    else if (isPunct(tokens[k], ")")) depth -= 1;
-    else if (depth === 0) {
-      if (isWord(tokens[k], "FROM")) return k + 1;
-      if (isWord(tokens[k], "WHERE") || isWord(tokens[k], "OPTION")) return -1;
-    }
-  }
-  return -1;
+  const k = findTopLevelToken(tokens, startIndex, (t) => isWord(t, "FROM", "WHERE", "OPTION"));
+  return isWord(tokens[k], "FROM") ? k + 1 : -1;
 }
 
 function readTableAlias(tokens, after) {
@@ -272,7 +238,7 @@ function matchFromSourceAlias(text, tokens, k, aliasUpper) {
   const { parts, next } = readNameAt(tokens, k);
   if (parts.length === 0) return { matched: undefined, nextIndex: k };
   const sourceText = text.slice(tokens[k].start, tokens[next - 1].end);
-  let after = isPunct(tokens[next], "(") ? groupEndIndex(tokens, next) : next;
+  let after = isPunct(tokens[next], "(") ? groupEnd(tokens, next) : next;
   after = skipTableHint(tokens, after);
   const { aliasToken, after: afterAlias } = readTableAlias(tokens, after);
   if (aliasToken !== undefined && isName(aliasToken) && namePart(aliasToken.value) === aliasUpper) {
@@ -285,7 +251,7 @@ function matchFromSourceAlias(text, tokens, k, aliasUpper) {
 function stepFromSource(text, tokens, k, aliasUpper, state) {
   if (isPunct(tokens[k], "(")) {
     if (isWord(tokens[k + 1], "SELECT")) {
-      return { matched: undefined, nextIndex: groupEndIndex(tokens, k) - 1, expectSource: false };
+      return { matched: undefined, nextIndex: groupEnd(tokens, k) - 1, expectSource: false };
     }
     state.fromDepth += 1;
     return { matched: undefined, nextIndex: k, expectSource: true };
@@ -296,13 +262,12 @@ function stepFromSource(text, tokens, k, aliasUpper, state) {
 
 function stepFromConnector(tokens, k, state) {
   const t = tokens[k];
-  if (isPunct(t, "(")) return { nextIndex: groupEndIndex(tokens, k) - 1, expectSource: false };
+  if (isPunct(t, "(")) return { nextIndex: groupEnd(tokens, k) - 1, expectSource: false };
   if (isPunct(t, ")")) {
     state.fromDepth = Math.max(0, state.fromDepth - 1);
     return { nextIndex: k, expectSource: false };
   }
-  const isJoin =
-    isWord(t, "JOIN") || isWord(t, "APPLY") || (isPunct(t, ",") && state.fromDepth === 0);
+  const isJoin = isWord(t, "JOIN", "APPLY") || (isPunct(t, ",") && state.fromDepth === 0);
   return { nextIndex: k, expectSource: isJoin };
 }
 
@@ -329,30 +294,16 @@ function resolveFromAlias(text, tokens, startIndex, aliasUpper) {
   return undefined;
 }
 
-function findTopLevelToken(body, start, predicate) {
-  let depth = 0;
-  for (let k = start; k < body.length; k += 1) {
-    if (isPunct(body[k], "(")) depth += 1;
-    else if (isPunct(body[k], ")")) depth -= 1;
-    else if (depth === 0 && predicate(body[k])) return k;
-  }
-  return body.length;
-}
-
 function outputInsertIndex(body, kind, afterTarget) {
   if (kind === "DELETE") return skipTableHint(body, afterTarget);
   if (kind === "MERGE") return findTopLevelToken(body, afterTarget, (t) => isWord(t, "OPTION"));
   const setIndex = findTopLevelToken(body, afterTarget, (t) => isWord(t, "SET"));
   if (setIndex === body.length) return body.length;
-  return findTopLevelToken(
-    body,
-    setIndex + 1,
-    (t) => isWord(t, "FROM") || isWord(t, "WHERE") || isWord(t, "OPTION"),
-  );
+  return findTopLevelToken(body, setIndex + 1, (t) => isWord(t, "FROM", "WHERE", "OPTION"));
 }
 
 function resolveCaptureTarget(text, body, main, kind) {
-  let targetStart = skipTopClause(body, main + 1);
+  let targetStart = skipTop(body, main + 1);
   if (
     (kind === "DELETE" && isWord(body[targetStart], "FROM")) ||
     (kind === "MERGE" && isWord(body[targetStart], "INTO"))
@@ -376,16 +327,15 @@ function createOutputSqlBuilder({ text, tokens, body, insertAt, offset, withActi
     const clause = withAction
       ? `OUTPUT $action, deleted.* INTO ${tableVar}`
       : `OUTPUT deleted.* INTO ${tableVar}`;
-    const inserted = lex(clause);
     const prefix =
       insertAt === body.length || (offset > 0 && !/\s/u.test(text[offset - 1])) ? "\n" : "";
     const suffix = insertAt < body.length ? " " : "";
-    const candidate = `${text.slice(0, offset)}${prefix}${clause}${suffix}${text.slice(offset)}`;
-    const tokenized = tokenizeOrRefuse(candidate, { strict: true });
-    const expected = [...tokens.slice(0, insertAt), ...inserted, ...tokens.slice(insertAt)];
-    if (!("tokens" in tokenized) || !sameTokens(tokenized.tokens, expected)) {
+    const candidate = place(text, tokens, insertAt, lex(clause), {
+      offset,
+      insert: `${prefix}${clause}${suffix}`,
+    });
+    if (candidate === undefined)
       throw new Error("the server could not place the before-image OUTPUT clause");
-    }
     return candidate;
   };
 }

@@ -27,6 +27,27 @@ export function readNameAt(tokens, start) {
 
 export const readName = (tokens, start) => readNameAt(tokens, start).parts;
 
+export const quoteIdent = (name) => `[${String(name).replaceAll("]", "]]")}]`;
+
+export function groupEnd(tokens, i) {
+  let depth = 0;
+  for (let j = i; j < tokens.length; j += 1) {
+    if (isPunct(tokens[j], "(")) depth += 1;
+    else if (isPunct(tokens[j], ")")) depth -= 1;
+    if (depth === 0) return j + 1;
+  }
+  return tokens.length;
+}
+
+export function skipTop(tokens, i) {
+  if (!isWord(tokens[i], "TOP") || !isPunct(tokens[i + 1], "(")) return i;
+  const next = groupEnd(tokens, i + 1);
+  return isWord(tokens[next], "PERCENT") ? next + 1 : next;
+}
+
+export const skipTableHint = (tokens, i) =>
+  isWord(tokens[i], "WITH") && isPunct(tokens[i + 1], "(") ? groupEnd(tokens, i + 1) : i;
+
 const OPERATOR_PUNCT = ["+", "-", "*", "/", "%", "=", "<", ">", "!", "&", "|", "^", "~"];
 const OPERATOR_WORDS = ["AND", "OR", "LIKE", "IN", "BETWEEN", "ESCAPE", "NOT"];
 

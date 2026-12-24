@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { compareCodeUnits } from "../config/compare.mjs";
 import { effectiveSettings } from "../config/defaults.mjs";
 import { mergeDefaults } from "../config/merge.mjs";
 
@@ -17,7 +18,7 @@ function canonicalJson(value) {
   if (typeof value === "object") {
     const members = Object.keys(value)
       .filter((key) => value[key] !== undefined)
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+      .sort(compareCodeUnits)
       .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`);
     return `{${members.join(",")}}`;
   }

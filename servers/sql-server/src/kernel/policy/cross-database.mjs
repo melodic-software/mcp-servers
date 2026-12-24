@@ -1,4 +1,5 @@
 import {
+  groupEnd,
   isName,
   isPunct,
   isWord,
@@ -6,6 +7,8 @@ import {
   readName,
   readNameAt,
   skipExpression,
+  skipTableHint,
+  skipTop,
 } from "./tokens.mjs";
 
 // https://learn.microsoft.com/sql/t-sql/language-elements/reserved-keywords-transact-sql
@@ -38,12 +41,6 @@ const DOUBTFUL_ALIASES = [
 ];
 
 const DML_WORDS = ["INSERT", "UPDATE", "DELETE", "MERGE"];
-
-function skipTop(tokens, i) {
-  if (!isWord(tokens[i], "TOP") || !isPunct(tokens[i + 1], "(")) return i;
-  const next = groupEnd(tokens, i + 1);
-  return isWord(tokens[next], "PERCENT") ? next + 1 : next;
-}
 
 function readNameList(tokens, i) {
   const starts = [];
@@ -79,10 +76,7 @@ function collectIndexTargets(tokens, i, add) {
     if (!isWord(tokens[on], "ON")) break;
     add(on + 1, i);
     const { next } = readNameAt(tokens, on + 1);
-    const after =
-      isWord(tokens[next], "WITH") && isPunct(tokens[next + 1], "(")
-        ? groupEnd(tokens, next + 1)
-        : next;
+    const after = skipTableHint(tokens, next);
     if (!isPunct(tokens[after], ",")) break;
     j = after + 1;
   }
@@ -210,11 +204,14 @@ const FROM_ENDS = [
   ...DML_WORDS,
 ];
 
+const isRemoteName = (parts, ctes) =>
+  parts.length >= 3 || (parts.length === 1 && ctes.has(parts[0]));
+
 function holdsRemoteSource(tokens, tableAt, from, to, ctes) {
   for (let i = from; i < to; i += 1) {
     if (!tableAt[i] || isPunct(tokens[i - 1], ".")) continue;
     const { parts } = readNameAt(tokens, i);
-    if (parts.length >= 3 || (parts.length === 1 && ctes.has(parts[0]))) return true;
+    if (isRemoteName(parts, ctes)) return true;
   }
   return false;
 }
@@ -232,16 +229,6 @@ function skipSystemTime(tokens, j) {
   if (!isWord(tokens[j], "FROM")) return undefined;
   const to = expression(j + 1);
   return to !== undefined && isWord(tokens[to], "TO") ? expression(to + 1) : undefined;
-}
-
-function groupEnd(tokens, i) {
-  let depth = 0;
-  for (let j = i; j < tokens.length; j += 1) {
-    if (isPunct(tokens[j], "(")) depth += 1;
-    else if (isPunct(tokens[j], ")")) depth -= 1;
-    if (depth === 0) return j + 1;
-  }
-  return tokens.length;
 }
 
 function collectRemoteCtes(tokens, tableAt) {
@@ -264,7 +251,7 @@ function matchRemoteSource(tokens, tableAt, i, ctes) {
     return holdsRemoteSource(tokens, tableAt, i + 1, next, ctes) ? { parts: [], next } : undefined;
   }
   const { parts, next } = readNameAt(tokens, i);
-  if (!(parts.length >= 3 || (parts.length === 1 && ctes.has(parts[0])))) return undefined;
+  if (!isRemoteName(parts, ctes)) return undefined;
   return { parts, next: isPunct(tokens[next], "(") ? groupEnd(tokens, next) : next };
 }
 
@@ -277,9 +264,7 @@ function recordRemoteStandIn(tokens, j, parts, found) {
       return;
     }
   }
-  if (isWord(tokens[cursor], "WITH") && isPunct(tokens[cursor + 1], "(")) {
-    cursor = groupEnd(tokens, cursor + 1);
-  }
+  cursor = skipTableHint(tokens, cursor);
   const as = isWord(tokens[cursor], "AS");
   const alias = tokens[as ? cursor + 1 : cursor];
   const aliased =
@@ -377,21 +362,24 @@ function writesRemote(tokens) {
       (parts.length === 2 && found.exposed.has(`.${parts[1]}`))
     );
   };
-  const remote = ({ parts, at, binds }) =>
-    parts.length >= 3 || (parts.length === 1 && ctes.has(parts[0])) || (binds && bound(parts, at));
+  const remote = ({ parts, at, binds }) => isRemoteName(parts, ctes) || (binds && bound(parts, at));
   return writeTargets(tokens).some(remote);
 }
 
 function createsRemoteView(tokens) {
   const inline = tokens.some((t, j) => isWord(t, "RETURNS") && isWord(tokens[j + 1], "TABLE"));
-  const { tableAt } = layout(tokens);
+  let tableAt;
+  const tables = () => {
+    tableAt ??= layout(tokens).tableAt;
+    return tableAt;
+  };
   return tokens.some(
     (t, i) =>
       (isWord(t, "VIEW") || (inline && isWord(t, "FUNCTION"))) &&
       isWord(tokens[i - 1], "CREATE", "ALTER") &&
       !isWord(tokens[i - 2], "GRANT", "DENY", "REVOKE") &&
       !isPunct(tokens[i - 2], ",") &&
-      holdsRemoteSource(tokens, tableAt, i + 1, tokens.length, new Set()),
+      holdsRemoteSource(tokens, tables(), i + 1, tokens.length, new Set()),
   );
 }
 
