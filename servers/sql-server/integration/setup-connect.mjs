@@ -192,8 +192,9 @@ async function main() {
     const all = join(dir, "all.json");
     writeFileSync(all, JSON.stringify(config({ port, serverName, auditDir })));
     const full = runCheck(["--config", all, "--state-dir", data], env, project);
-    const row = (status, item, detail = "") =>
-      new RegExp(`^${status} {2}${item}: .*${detail}`, "m").test(full.out);
+    const hasRow = (out, status, item, detail = "") =>
+      new RegExp(`^${status} {2}${item}: .*${detail}`, "m").test(out);
+    const row = (...wanted) => hasRow(full.out, ...wanted);
 
     expect("S105", full.status === 1, `full run exit ${full.status}`);
     for (const name of ["direct", "object", "role"])
@@ -259,6 +260,19 @@ async function main() {
       "S105",
       clean.status === 0,
       `the clean login alone exited ${clean.status}:\n${clean.out}`,
+    );
+
+    await batch(admin, tedious, "EXEC sp_droplinkedsrvlogin N'loop_link', NULL;");
+    const unmapped = runCheck(["--config", cleanOnly], env, project);
+    expect(
+      "S106",
+      unmapped.status === 0 && hasRow(unmapped.out, "PASS", "connect clean read"),
+      `the check after sp_droplinkedsrvlogin exited ${unmapped.status}:\n${unmapped.out}`,
+    );
+    expect(
+      "S106",
+      !hasRow(unmapped.out, "WARN", "linked servers clean"),
+      "sp_droplinkedsrvlogin, the fix that the linked-server WARN names, did not clear it. Correct linkedServerDetail or the LINKED query in skills/setup/scripts/connect.mjs; removing this check is not a fix",
     );
     if (failures.S105.length || failures.S106.length) print(full.out);
   } catch (error) {
