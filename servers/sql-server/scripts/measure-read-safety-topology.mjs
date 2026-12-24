@@ -18,7 +18,14 @@ import {
 
 const MEASURE_SCRIPT = fileURLToPath(new URL("./measure-read-safety.mjs", import.meta.url));
 
-export function serverProcess({
+const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+
+export function killRunning(children) {
+  for (const child of children)
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+}
+
+export async function serverProcess({
   config,
   cwd,
   reader,
@@ -59,32 +66,30 @@ export function serverProcess({
       pending.set(id, done);
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
-  return (async () => {
-    await send(0, "initialize", {
-      protocolVersion: "2025-06-18",
-      capabilities: {},
-      clientInfo: { name: "measure", version: "1" },
-    });
-    const targets = environments.flatMap((environment) =>
-      Array.from({ length: calls }, () => environment),
-    );
-    const latencies = await Promise.all(
-      targets.map(async (environment, i) => {
-        const began = now();
-        const args = environments.length > 1 ? { sql, environment } : { sql };
-        const response = await send(i + 1, "tools/call", { name: "query", arguments: args });
-        if (response.error || response.result?.isError) {
-          throw new Error(
-            `a query call failed: ${JSON.stringify(response.error ?? response.result.content)} ${stderr}`,
-          );
-        }
-        return now() - began;
-      }),
-    );
-    child.stdin.end();
-    await exited;
-    return latencies;
-  })();
+  await send(0, "initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "measure", version: "1" },
+  });
+  const targets = environments.flatMap((environment) =>
+    Array.from({ length: calls }, () => environment),
+  );
+  const latencies = await Promise.all(
+    targets.map(async (environment, i) => {
+      const began = now();
+      const args = environments.length > 1 ? { sql, environment } : { sql };
+      const response = await send(i + 1, "tools/call", { name: "query", arguments: args });
+      if (response.error || response.result?.isError) {
+        throw new Error(
+          `a query call failed: ${JSON.stringify(response.error ?? response.result.content)} ${stderr}`,
+        );
+      }
+      return now() - began;
+    }),
+  );
+  child.stdin.end();
+  await exited;
+  return latencies;
 }
 
 export function writeConfig(lab, work, environments, limits) {
@@ -148,15 +153,13 @@ export async function topology(lab, { work, reader }, { processes, environments 
     ).flat();
     wallMs = Math.round(now() - began);
   } finally {
-    for (const child of children)
-      if (child.exitCode === null && child.signalCode === null) child.kill();
+    killRunning(children);
     writing = false;
     sample = await stopSampler();
     await writerLoop;
     writer.close();
   }
   if (writerError) throw writerError;
-  latencies.sort((a, b) => a - b);
   return {
     processes,
     environments: environments.length,
@@ -165,8 +168,8 @@ export async function topology(lab, { work, reader }, { processes, environments 
     pairs: sample.pairs,
     tableLocks: sample.tableLocks,
     open: await lab.openTransactions(APP_NAME),
-    medianMs: Math.round(latencies[Math.floor(latencies.length / 2)]),
-    maxMs: Math.round(latencies.at(-1)),
+    medianMs: Math.round(median(latencies)),
+    maxMs: Math.round(Math.max(...latencies)),
     wallMs,
     writerMaxMs: Math.round(Math.max(...writes)),
   };
@@ -203,7 +206,6 @@ export function environmentRows(shared, separate, runs) {
       ? `K-environment check: PASS. Every run's peak agent sessions equal K x pool max, no agent lock wait reached the lock timeout (${d.lockTimeoutMs} ms), every call returned within the request timeout (${d.requestTimeoutMs} ms), and no transaction was left open.`
       : `K-environment check: FAIL. ${wrongPeak.length} row(s) with peak sessions other than K x pool max, ${lockTimeouts.length} agent lock wait(s) at the lock timeout, ${open} open transaction(s).`,
   );
-  const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
   const verdicts = [1, 2, 4].map((k) => {
     const kMedian = median(shared.filter((t) => t.environments === k).map((t) => t.writerMaxMs));
     const processMax = Math.max(
@@ -264,7 +266,6 @@ export function attribution(results, runs) {
   }
 
   const max = (values) => Math.max(0, ...values);
-  const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
   const writerMax = max(results.map((t) => t.writerMaxMs));
   const tableLocks = max(results.map((t) => t.tableLocks));
   const agentCaused = rows.filter((r) => r.blocker === "agent" && r.blockerWaiting === "no");

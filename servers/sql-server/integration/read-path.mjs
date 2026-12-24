@@ -38,6 +38,7 @@ import {
   pluginRequests,
   pluginSessionsByLogin,
   poll,
+  rowObjects,
   SetupError,
   sleep,
   sqlLogin,
@@ -295,46 +296,26 @@ async function main() {
       )}\n`,
     );
     const registrationPath = join(dir, "registration.json");
-    const registration = {
+    const serving = (environments, ...flags) => ({
       type: "stdio",
       command: process.execPath,
       args: [
         join(PACKAGE_ROOT, "src", "main.mjs"),
         "--config",
         configPath,
-        "--environment",
-        target.kind,
-      ],
-    };
-    const writeRegistration = { ...registration, args: [...registration.args, "--write"] };
-    const twoEnvironments = {
-      ...registration,
-      args: [...registration.args, "--environment", SECOND_ENVIRONMENT_DATABASE],
-    };
-    const serving = (...environments) => ({
-      ...registration,
-      args: [
-        join(PACKAGE_ROOT, "src", "main.mjs"),
-        "--config",
-        configPath,
         ...environments.flatMap((name) => ["--environment", name]),
+        ...flags,
       ],
     });
-    const labRegistration = serving(LAB_ENVIRONMENT);
-    const tlsRegistration = serving(CA_ENVIRONMENT, UNTRUSTED_ENVIRONMENT);
-    const impersonatedRegistration = serving(IMPERSONATED_ENVIRONMENT);
-    const boundRegistration = {
-      ...serving(WRITE_BOUND_DATABASE),
-      args: [...serving(WRITE_BOUND_DATABASE).args, "--write"],
-    };
-    const unapprovedRegistration = {
-      ...boundRegistration,
-      args: [...boundRegistration.args, "--no-approval"],
-    };
-    const scriptRegistration = {
-      ...serving(SCRIPTS_A, SCRIPTS_B),
-      args: [...serving(SCRIPTS_A, SCRIPTS_B).args, "--write"],
-    };
+    const registration = serving([target.kind]);
+    const writeRegistration = serving([target.kind], "--write");
+    const twoEnvironments = serving([target.kind, SECOND_ENVIRONMENT_DATABASE]);
+    const labRegistration = serving([LAB_ENVIRONMENT]);
+    const tlsRegistration = serving([CA_ENVIRONMENT, UNTRUSTED_ENVIRONMENT]);
+    const impersonatedRegistration = serving([IMPERSONATED_ENVIRONMENT]);
+    const boundRegistration = serving([WRITE_BOUND_DATABASE], "--write");
+    const unapprovedRegistration = serving([WRITE_BOUND_DATABASE], "--write", "--no-approval");
+    const scriptRegistration = serving([SCRIPTS_A, SCRIPTS_B], "--write");
     writeFileSync(
       registrationPath,
       `${JSON.stringify(
@@ -424,8 +405,7 @@ async function main() {
         problems.push(`after ${after} ${open} plugin session(s) held an open transaction`);
     }
 
-    const rowsOf = ({ data }) =>
-      data.rows.map((row) => Object.fromEntries(data.columns.map((column, i) => [column, row[i]])));
+    const rowsOf = ({ data }) => rowObjects(data);
 
     async function sessionDrift(after, sql = SESSION_PROBE, expected = EXPECTED_SESSION) {
       const probe = await call("query", { sql });

@@ -10,9 +10,10 @@ import { APP_NAME } from "../src/kernel/session/session.mjs";
 import { fingerprintQuery, LOGIN_COUNT } from "./target.mjs";
 
 export const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const IMAGE = "mcr.microsoft.com/mssql/server:2022-latest";
-const READY_TIMEOUT_MS = 240_000;
+export const IMAGE = "mcr.microsoft.com/mssql/server:2022-latest";
+export const READY_TIMEOUT_MS = 240_000;
 const CALL_TIMEOUT_MS = 60_000;
+const APP_NAME_LITERAL = `N'${APP_NAME.replaceAll("'", "''")}'`;
 
 const log = (line) => process.stderr.write(`read-path: ${line}\n`);
 
@@ -164,13 +165,13 @@ async function waitForServer(tedious, container, options) {
           `SQL Server did not accept the sa login within ${READY_TIMEOUT_MS / 1000} s: ${error.message}\n${containerLogs(container)}`,
         );
       }
-      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      await sleep(2_000);
     }
   }
 }
 
 const OPEN_PLUGIN_TRANSACTIONS = `SELECT COUNT(*) FROM sys.dm_exec_sessions
-WHERE program_name = N'${APP_NAME.replaceAll("'", "''")}' AND open_transaction_count > 0;`;
+WHERE program_name = ${APP_NAME_LITERAL} AND open_transaction_count > 0;`;
 
 export async function openPluginTransactions(admin, tedious) {
   const { rows } = await batch(admin, tedious, OPEN_PLUGIN_TRANSACTIONS);
@@ -178,7 +179,7 @@ export async function openPluginTransactions(admin, tedious) {
 }
 
 const PLUGIN_SESSIONS = `SELECT session_id, CONVERT(nvarchar(33), login_time, 126) FROM sys.dm_exec_sessions
-WHERE program_name = N'${APP_NAME.replaceAll("'", "''")}';`;
+WHERE program_name = ${APP_NAME_LITERAL};`;
 
 export async function connectionState(admin, tedious) {
   const sessions = (await batch(admin, tedious, PLUGIN_SESSIONS)).rows.map(
@@ -196,17 +197,15 @@ export function connectionsOpened(before, after) {
 }
 
 export async function fingerprint(admin, tedious, target) {
-  const { columns, rows } = await batch(admin, tedious, fingerprintQuery(target));
-  return Object.fromEntries(columns.map((column, i) => [column, rows[0][i]]));
+  return rowObjects(await batch(admin, tedious, fingerprintQuery(target)))[0];
 }
 
 export async function huntFingerprint(admin, tedious) {
-  const { columns, rows } = await batch(admin, tedious, HUNT_FINGERPRINT);
-  return Object.fromEntries(columns.map((column, i) => [column, rows[0][i]]));
+  return rowObjects(await batch(admin, tedious, HUNT_FINGERPRINT))[0];
 }
 
 const PLUGIN_SESSIONS_BY_LOGIN = `SELECT login_name, COUNT(*) FROM sys.dm_exec_sessions
-WHERE program_name = N'${APP_NAME.replaceAll("'", "''")}' GROUP BY login_name;`;
+WHERE program_name = ${APP_NAME_LITERAL} GROUP BY login_name;`;
 
 export async function pluginSessionsByLogin(admin, tedious) {
   return Object.fromEntries(
@@ -218,7 +217,7 @@ export async function pluginSessionsByLogin(admin, tedious) {
 }
 
 const PLUGIN_REQUESTS = `SELECT COUNT(*) FROM sys.dm_exec_requests AS r JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id
-WHERE s.program_name = N'${APP_NAME.replaceAll("'", "''")}';`;
+WHERE s.program_name = ${APP_NAME_LITERAL};`;
 
 export async function pluginRequests(admin, tedious) {
   return (await batch(admin, tedious, PLUGIN_REQUESTS)).rows[0][0];

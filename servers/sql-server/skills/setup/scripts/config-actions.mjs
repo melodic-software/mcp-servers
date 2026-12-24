@@ -8,8 +8,6 @@ import { classifyConfigDiff } from "#src/kernel/policy/config-diff.mjs";
 import { fileFingerprint } from "#src/kernel/session/config-fingerprint.mjs";
 import { isInside } from "#src/kernel/session/path-guard.mjs";
 
-import { descriptorFromConfig } from "./register.mjs";
-
 export const previousConfigPath = (configPath) => `${configPath}.previous`;
 
 export const parseText = (text, source) =>
@@ -84,8 +82,6 @@ export function writeConfig({ configPath, text, projectDir }) {
   place(target, text);
   return { ok: true, ...(kept === undefined ? {} : { kept }) };
 }
-
-export const registrationPlan = (input) => descriptorFromConfig(input);
 
 const canonical = (path) => {
   const file = resolve(path);

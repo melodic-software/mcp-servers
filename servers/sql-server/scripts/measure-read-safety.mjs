@@ -10,8 +10,9 @@ import { parseArgs } from "node:util";
 import { systemClock } from "../src/adapters/clock/system.mjs";
 import { createTediousDriver } from "../src/adapters/driver/tedious.mjs";
 import { DEFAULT_LIMITS, IDLE_TIMEOUT_MS, POOL_MAX } from "../src/kernel/config/defaults.mjs";
+import { bindAllowList } from "../src/kernel/config/registration.mjs";
 import { APP_NAME } from "../src/kernel/session/session.mjs";
-import { createTediousExecutor } from "../src/main.mjs";
+import { createServer, createTediousExecutor, main } from "../src/main.mjs";
 import {
   BASELINE_APP,
   DB,
@@ -32,6 +33,7 @@ import {
 import {
   attribution,
   environmentRows,
+  killRunning,
   serverProcess,
   topology,
   writeConfig,
@@ -373,8 +375,7 @@ async function grantsDuring(lab, { work, reader }, { limits, sql }) {
   try {
     await serverProcess({ config, cwd, reader, calls: 1, sql, children });
   } finally {
-    for (const child of children)
-      if (child.exitCode === null && child.signalCode === null) child.kill();
+    killRunning(children);
     stop = true;
   }
   const failure = await sampling;
@@ -417,25 +418,27 @@ const pastHints = (s) => s.dop > 1 && s.requested > grantCap(s.poolMaxKb);
 
 const mean = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
 
+const localConfig = (port) => ({
+  schemaVersion: 1,
+  environments: {
+    local: { server: "127.0.0.1", port, databases: [DB], auth: READER_AUTH },
+  },
+});
+
+const localServer = (create, binding, executor) =>
+  create({
+    state: { write: false, environments: new Map([["local", { binding, executor }]]) },
+    clock: systemClock,
+  });
+
 async function overheadArms(lab, old) {
   const sql = "SELECT 1 AS one;";
   const driver = await trustingDriver();
   const env = { MEASURE_SQL_USER: READER_USER, MEASURE_SQL_PASSWORD: lab.reader };
   const oldExecutor = old.createTediousExecutor(registration(lab, DEFAULT_LIMITS), { driver, env });
-  const { createServer: createMcpServer } = await import("../src/main.mjs");
-  const { bindAllowList } = await import("../src/kernel/config/registration.mjs");
-  const config = {
-    schemaVersion: 1,
-    environments: {
-      local: { server: "127.0.0.1", port: lab.port, databases: [DB], auth: READER_AUTH },
-    },
-  };
-  const binding = bindAllowList(config, ["local"]).get("local");
+  const binding = bindAllowList(localConfig(lab.port), ["local"]).get("local");
   const newExecutor = createTediousExecutor(binding, { driver, env });
-  const server = createMcpServer({
-    state: { write: false, environments: new Map([["local", { binding, executor: newExecutor }]]) },
-    clock: systemClock,
-  });
+  const server = localServer(createServer, binding, newExecutor);
   let id = 0;
   const arms = {
     old: async () => {
@@ -480,27 +483,17 @@ async function overheadArms(lab, old) {
 }
 
 async function microbenchmark(old) {
-  const { createServer: createMcpServer } = await import("../src/main.mjs");
-  const { bindAllowList } = await import("../src/kernel/config/registration.mjs");
-  const config = {
-    schemaVersion: 1,
-    environments: {
-      local: { server: "127.0.0.1", port: 1433, databases: [DB], auth: READER_AUTH },
-    },
-  };
+  const config = localConfig(1433);
   const executor = {
     query: async () => ({ columns: ["one"], rows: [[1]], rowCount: 1, truncated: false }),
   };
   const serverOf = (create, bind) => {
     const binding = bind(config, ["local"]).get("local");
-    return create({
-      state: { write: false, environments: new Map([["local", { binding, executor }]]) },
-      clock: systemClock,
-    });
+    return localServer(create, binding, executor);
   };
   const servers = {
     old: serverOf(old.createServer, old.bindAllowList),
-    new: serverOf(createMcpServer, bindAllowList),
+    new: serverOf(createServer, bindAllowList),
   };
   const message = (id) => ({
     jsonrpc: "2.0",
@@ -842,7 +835,6 @@ async function overheadRows(lab, old, runs) {
 }
 
 if (process.argv[2] === "--serve") {
-  const { main } = await import("../src/main.mjs");
   const tedious = await trustingDriver();
   process.exitCode = await main({
     argv: process.argv.slice(3),

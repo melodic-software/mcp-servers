@@ -7,7 +7,6 @@ export function createFakeConfigSource(
 ) {
   let bytes = toBytes(initial);
   let markers = { mtimeMs, ctimeMs: mtimeMs, size: bytes.length };
-  let failure;
   const listeners = new Set();
   const counts = { reads: 0, stats: 0, replaces: 0 };
   const store = (next, given) => {
@@ -22,12 +21,10 @@ export function createFakeConfigSource(
     counts,
     read() {
       counts.reads += 1;
-      if (failure) throw failure;
       return Uint8Array.from(bytes);
     },
     stat() {
       counts.stats += 1;
-      if (failure) throw failure;
       return { ...markers };
     },
     watch(onChange) {
@@ -40,12 +37,6 @@ export function createFakeConfigSource(
     },
     set: (value, given) => store(toBytes(value), given),
     text: () => bytes.toString("utf8"),
-    fail(error) {
-      failure = error;
-    },
-    fire() {
-      for (const listener of [...listeners]) listener();
-    },
     watchers: () => listeners.size,
   };
 }

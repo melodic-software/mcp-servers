@@ -99,13 +99,14 @@ export function storedEntries({ projectDir, env = process.env, readFile = readFi
 }
 
 const refsOf = (auth) => (auth?.type === "sql-login" ? [auth.user, auth.password] : []);
+export const secretRefsOf = (entry) => [...refsOf(entry.auth), ...refsOf(entry.write?.auth)];
 
 function forwardedNames(config, environments) {
   const names = [];
   for (const name of environments) {
     const entry = config.environments[name];
     if (entry === undefined) continue;
-    for (const ref of [...refsOf(entry.auth), ...refsOf(entry.write?.auth)]) {
+    for (const ref of secretRefsOf(entry)) {
       for (const variable of Array.isArray(ref?.command) ? (ref.allowedEnv ?? []) : [ref?.env]) {
         if (typeof variable === "string" && !names.includes(variable)) names.push(variable);
       }
@@ -158,10 +159,10 @@ export function descriptorFromConfig({
     name,
     envNames,
     nodePath,
-    ...(entryPath === undefined ? {} : { entryPath }),
+    entryPath,
     configPath: resolve(configPath),
-    ...(stateDir === undefined ? {} : { stateDir }),
-    ...(projectDir === undefined ? {} : { projectDir }),
+    stateDir,
+    projectDir,
     environments: allowed,
     write: writeEnabled,
     localWriteOnly,
@@ -241,13 +242,7 @@ export async function removeRegistration({
   dryRun = false,
   registrar = createRegistrar(),
 }) {
-  const options = {
-    ...(scope === undefined ? {} : { scope }),
-    ...(mode === undefined ? {} : { mode }),
-    ...(configPath === undefined ? {} : { configPath }),
-    ...(pluginDir === undefined ? {} : { pluginDir }),
-    ...(dryRun ? { dryRun: true } : {}),
-  };
+  const options = buildRegisterOptions({ scope, mode, configPath, pluginDir, dryRun });
   return dryRun
     ? { plan: await registrar.planRemove(harness, name, options), applied: false }
     : registrar.remove(harness, name, options);
@@ -267,7 +262,7 @@ const HELP_TEXT = `Usage:
     [--config-path <path>] [--plugin-dir <dir>] [--dry-run]
 `;
 
-function parseWrapperTokens(raw) {
+export function parseWrapperTokens(raw) {
   if (raw === undefined || raw.length === 0) return undefined;
   if (raw.length === 1) {
     const single = raw[0]?.trim() ?? "";
@@ -288,8 +283,9 @@ export async function runRegisterCli(argv, io = {}) {
     stdout(HELP_TEXT);
     return 0;
   }
-  const subcommand = first === "register" || first === "remove" ? first : "register";
-  const flagArgs = first === "register" || first === "remove" ? rest : argv;
+  const named = first === "register" || first === "remove";
+  const subcommand = named ? first : "register";
+  const flagArgs = named ? rest : argv;
 
   let values;
   try {
@@ -360,7 +356,7 @@ export async function runRegisterCli(argv, io = {}) {
       projectDir: values["project-dir"],
       name,
       environments: values.environment,
-      write: values.write === undefined ? false : Boolean(values.write),
+      write: Boolean(values.write),
       approvalOptOut: Boolean(values["no-approval"]),
       forwardEnv: !values["no-env-forward"],
     });
@@ -370,36 +366,25 @@ export async function runRegisterCli(argv, io = {}) {
     }
     for (const note of built.notes) stderr(`NOTE: ${note}\n`);
 
-    const wrapper = parseWrapperTokens(values.wrapper);
-    if (values["dry-run"]) {
-      const plan = await planRegistration({
-        harness,
-        descriptor: built.descriptor,
-        scope: values.scope,
-        mode: values.mode,
-        wrapper,
-        configPath: values["config-path"],
-        pluginDir: values["plugin-dir"],
-        disabled: Boolean(values.disabled),
-        unsafeAllowUnverifiedWrite: Boolean(values["unsafe-allow-unverified-write"]),
-        registrar,
-      });
-      stdout(formatRegistrationPlan(plan, { platform }));
-      return plan.blockedReason === undefined ? 0 : 1;
-    }
-
-    const result = await applyRegistration({
+    const options = {
       harness,
       descriptor: built.descriptor,
       scope: values.scope,
       mode: values.mode,
-      wrapper,
+      wrapper: parseWrapperTokens(values.wrapper),
       configPath: values["config-path"],
       pluginDir: values["plugin-dir"],
       disabled: Boolean(values.disabled),
       unsafeAllowUnverifiedWrite: Boolean(values["unsafe-allow-unverified-write"]),
       registrar,
-    });
+    };
+    if (values["dry-run"]) {
+      const plan = await planRegistration(options);
+      stdout(formatRegistrationPlan(plan, { platform }));
+      return plan.blockedReason === undefined ? 0 : 1;
+    }
+
+    const result = await applyRegistration(options);
     for (const warning of result.plan.warnings) stderr(`WARNING: ${warning}\n`);
     for (const note of result.plan.notes) stderr(`NOTE: ${note}\n`);
     if (result.output !== undefined) stdout(result.output);
@@ -413,15 +398,15 @@ export async function runRegisterCli(argv, io = {}) {
   }
 }
 
-function isDirectEntry() {
+export function isDirectEntry(moduleUrl) {
   if (!process.argv[1]) return false;
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(moduleUrl));
   } catch {
     return false;
   }
 }
 
-if (isDirectEntry()) {
+if (isDirectEntry(import.meta.url)) {
   process.exitCode = await runRegisterCli(process.argv.slice(2));
 }
