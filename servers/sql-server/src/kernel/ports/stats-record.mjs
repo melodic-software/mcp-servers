@@ -1,3 +1,5 @@
+import { isPlainObject } from "../policy/values.mjs";
+
 export const STATS_FIELDS = Object.freeze({
   client: "name",
   tool: "name",
@@ -21,7 +23,7 @@ function allowed(type, value) {
 
 export function statsRecord(fields) {
   const record = {};
-  if (typeof fields === "object" && fields !== null && !Array.isArray(fields)) {
+  if (isPlainObject(fields)) {
     for (const [key, type] of Object.entries(STATS_FIELDS)) {
       if (Object.hasOwn(fields, key) && allowed(type, fields[key])) record[key] = fields[key];
     }

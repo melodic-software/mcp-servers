@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 
 import { CATALOG, OutcomeError } from "../kernel/policy/outcomes.mjs";
 import { ToolInputError } from "../kernel/policy/refusals.mjs";
+import { isPlainObject } from "../kernel/policy/values.mjs";
 import { describeError } from "../kernel/session/session.mjs";
 
 export const PROTOCOL_VERSION = "2026-07-28";
@@ -33,7 +34,7 @@ const META_SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 const META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo";
 
 const clientName = (info) =>
-  isObject(info) && typeof info.name === "string" && info.name !== "" ? info.name : undefined;
+  isPlainObject(info) && typeof info.name === "string" && info.name !== "" ? info.name : undefined;
 
 export const ERROR_CODES = Object.freeze({
   parse: -32700,
@@ -53,9 +54,8 @@ class RpcError extends Error {
   }
 }
 
-const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const isId = (value) => typeof value === "string" || Number.isInteger(value);
-const isCancelledError = (error) => isObject(error) && Boolean(error.cancelled);
+const isCancelledError = (error) => isPlainObject(error) && Boolean(error.cancelled);
 
 function errorResponse(id, code, message, data) {
   return {
@@ -74,7 +74,7 @@ function toolResult(data) {
 }
 
 const withNotes = (data, notes) =>
-  Object.keys(notes).length === 0 || !isObject(data) ? data : { ...data, ...notes };
+  Object.keys(notes).length === 0 || !isPlainObject(data) ? data : { ...data, ...notes };
 
 const toolError = (message, refusal) => ({
   content: [
@@ -90,7 +90,7 @@ const toolError = (message, refusal) => ({
 const noop = () => {};
 
 function parseModernMeta(params) {
-  const meta = isObject(params._meta) ? params._meta : {};
+  const meta = isPlainObject(params._meta) ? params._meta : {};
   const modern = Object.hasOwn(meta, META_VERSION);
   if (!modern) return { meta, modern: false };
   if (meta[META_VERSION] !== PROTOCOL_VERSION) {
@@ -99,17 +99,17 @@ function parseModernMeta(params) {
       requested: meta[META_VERSION],
     });
   }
-  if (!isObject(meta[META_CAPABILITIES])) {
+  if (!isPlainObject(meta[META_CAPABILITIES])) {
     throw new RpcError(ERROR_CODES.invalidParams, `_meta is missing ${META_CAPABILITIES}`);
   }
   return { meta, modern: true };
 }
 
 function validateEnvelope(message) {
-  if (!isObject(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+  if (!isPlainObject(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
     return {
       response: errorResponse(
-        isObject(message) && isId(message.id) ? message.id : null,
+        isPlainObject(message) && isId(message.id) ? message.id : null,
         ERROR_CODES.invalidRequest,
         "Invalid Request",
       ),
@@ -126,7 +126,7 @@ function validateEnvelope(message) {
     };
   }
   const params = message.params ?? {};
-  if (!isObject(params)) {
+  if (!isPlainObject(params)) {
     return {
       response: errorResponse(message.id, ERROR_CODES.invalidParams, "params must be an object"),
     };
@@ -282,14 +282,14 @@ export function createServer({
 const EOF_GRACE_MS = 1_000;
 
 const isCancel = (message) =>
-  isObject(message) &&
+  isPlainObject(message) &&
   message.method === "notifications/cancelled" &&
   !Object.hasOwn(message, "id");
 
 const mapStrings = (value, redact) => {
   if (typeof value === "string") return redact(value);
   if (Array.isArray(value)) return value.map((item) => mapStrings(item, redact));
-  return isObject(value)
+  return isPlainObject(value)
     ? Object.fromEntries(
         Object.entries(value).map(([key, item]) => [key, mapStrings(item, redact)]),
       )
@@ -299,7 +299,7 @@ const mapStrings = (value, redact) => {
 function scrubStrings(value, redactor) {
   if (typeof value === "string") return redactor.redact(value);
   if (Array.isArray(value)) return value.map((item) => scrubStrings(item, redactor));
-  if (!isObject(value)) return value;
+  if (!isPlainObject(value)) return value;
   const scrubbed = Object.fromEntries(
     Object.entries(value).map(([key, item]) => [key, scrubStrings(item, redactor)]),
   );
@@ -319,7 +319,7 @@ function scrubbedResultText(value, scrubbed, redactor) {
       return undefined;
     }
   }
-  if (!Object.is(value.isError, true) || !isObject(value.structuredContent)) return undefined;
+  if (!Object.is(value.isError, true) || !isPlainObject(value.structuredContent)) return undefined;
   const { message, ...fields } = value.structuredContent;
   if (text !== `${message}\n${JSON.stringify(fields)}`) return undefined;
   const { message: scrubbedMessage, ...scrubbedFields } = scrubbed.structuredContent;
@@ -327,7 +327,7 @@ function scrubbedResultText(value, scrubbed, redactor) {
 }
 
 function handleCancelNotification(message, calls) {
-  const requestId = isObject(message.params) ? message.params.requestId : undefined;
+  const requestId = isPlainObject(message.params) ? message.params.requestId : undefined;
   const call = isId(requestId) ? calls.get(requestId) : undefined;
   if (call !== undefined) {
     call.cancelled = true;
@@ -337,7 +337,7 @@ function handleCancelNotification(message, calls) {
 
 function trackToolCall(message, calls) {
   if (
-    !isObject(message) ||
+    !isPlainObject(message) ||
     message.method !== "tools/call" ||
     !isId(message.id) ||
     calls.has(message.id)

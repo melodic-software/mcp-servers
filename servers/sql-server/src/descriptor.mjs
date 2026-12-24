@@ -56,14 +56,7 @@ export function createSqlServerDescriptor(options) {
     env,
   } = options;
 
-  validateDescriptorOptions({
-    configPath,
-    environments,
-    stateDir,
-    projectDir,
-    writeEnabled,
-    approvalOptOut,
-  });
+  validateDescriptorOptions(options);
 
   const args = [
     entryPath,
