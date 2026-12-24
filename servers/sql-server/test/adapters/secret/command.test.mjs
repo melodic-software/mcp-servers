@@ -75,13 +75,31 @@ function harness({
     clock,
     ...overrides,
   });
-  return { provider, spawns, kills, execs, clock };
+  return { platform, provider, spawns, kills, execs, clock };
 }
 
 const HELPER = { linux: "/opt/helpers/secret", win32: "C:\\tools\\secret.exe" };
 const refFor = (platform) => ({ command: [HELPER[platform], "--entry", ARG_SENTINEL] });
-const resolveWith = (h, platform = "linux", key = "alpha/read", options = {}) =>
-  h.provider.resolve(refFor(platform), { key, label: LABEL, ...options });
+const resolveWith = (h, { key = "alpha/read", ...options } = {}) =>
+  h.provider.resolve(refFor(h.platform), { key, label: LABEL, ...options });
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+const rejectionOf = (promise) =>
+  promise.then(
+    () => assert.fail("the hung fetch resolved"),
+    (rejection) => rejection,
+  );
+const TREE_KILL = {
+  linux: { kills: [{ pid: -FAKE_PID, signal: "SIGKILL" }], execs: [] },
+  win32: {
+    kills: [],
+    execs: [
+      {
+        file: "C:\\Windows\\System32\\taskkill.exe",
+        args: ["/pid", String(FAKE_PID), "/T", "/F"],
+      },
+    ],
+  },
+};
 
 function surfaces(error) {
   const own = Object.getOwnPropertyNames(error).map((name) => String(error[name]));
@@ -204,7 +222,7 @@ describe("the command secret provider: argv rules", () => {
     let ready;
     const h = harness({ cwd: () => new Promise((resolve) => (ready = resolve)) });
     const pending = resolveWith(h);
-    await new Promise((resolve) => setImmediate(resolve));
+    await turn();
     await h.provider.close();
     ready("/run/user/1000/helper");
     await assert.rejects(pending, { code: "secret-command-closed" });
@@ -223,7 +241,7 @@ describe("the command secret provider: argv rules", () => {
   for (const platform of ["linux", "win32"]) {
     it(`CMD-ARGV ${platform}: an accepted call passes argv as an array with no shell and stderr ignored`, async () => {
       const h = harness({ platform });
-      assert.equal(await resolveWith(h, platform), "v");
+      assert.equal(await resolveWith(h), "v");
       assert.equal(h.spawns.length, 1);
       const [{ file, args, options }] = h.spawns;
       assert.equal(file, HELPER[platform]);
@@ -331,24 +349,13 @@ describe("the command secret provider: exit-code contract", () => {
         platform,
         behave: (child) => setImmediate(() => child.stdout.write(SENTINEL.repeat(10))),
       });
-      await assert.rejects(resolveWith(h, platform), (error) => {
+      await assert.rejects(resolveWith(h), (error) => {
         assert.equal(error.code, "secret-command-output-too-large");
         assert.equal(error.soft, false);
         assertNoContent(error);
         return true;
       });
-      if (platform === "win32") {
-        assert.deepEqual(h.execs, [
-          {
-            file: "C:\\Windows\\System32\\taskkill.exe",
-            args: ["/pid", String(FAKE_PID), "/T", "/F"],
-          },
-        ]);
-        assert.deepEqual(h.kills, []);
-      } else {
-        assert.deepEqual(h.kills, [{ pid: -FAKE_PID, signal: "SIGKILL" }]);
-        assert.deepEqual(h.execs, []);
-      }
+      assert.deepEqual({ kills: h.kills, execs: h.execs }, TREE_KILL[platform]);
     });
   }
 
@@ -401,7 +408,7 @@ describe("the command secret provider: single flight", () => {
     let release;
     const h = harness({ behave: (child) => (release = () => child.succeed("v\n")) });
     const controller = new AbortController();
-    const abandoned = resolveWith(h, "linux", "alpha/read", { signal: controller.signal });
+    const abandoned = resolveWith(h, { signal: controller.signal });
     controller.abort();
     await assert.rejects(
       abandoned,
@@ -415,7 +422,7 @@ describe("the command secret provider: single flight", () => {
 
   it("CMD-FLIGHT a waiter whose signal is already aborted rejects without spawning", async () => {
     const h = harness();
-    await assert.rejects(resolveWith(h, "linux", "alpha/read", { signal: AbortSignal.abort() }), {
+    await assert.rejects(resolveWith(h, { signal: AbortSignal.abort() }), {
       code: "secret-command-abandoned",
     });
     assert.equal(h.spawns.length, 0);
@@ -425,8 +432,8 @@ describe("the command secret provider: single flight", () => {
     const h = harness({
       behave: (child, count) => (count === 1 ? undefined : child.succeed("b\n")),
     });
-    const hung = resolveWith(h, "linux", "alpha/read");
-    assert.equal(await resolveWith(h, "linux", "beta/read"), "b");
+    const hung = resolveWith(h);
+    assert.equal(await resolveWith(h, { key: "beta/read" }), "b");
     hung.catch(() => {});
     await h.provider.close();
   });
@@ -434,14 +441,14 @@ describe("the command secret provider: single flight", () => {
   for (const platform of ["linux", "win32"]) {
     it(`CMD-FLIGHT ${platform}: a hang ends at timeoutMs as a soft timeout with one recorded tree kill`, async () => {
       const h = harness({ platform, behave: () => {} });
-      const hung = resolveWith(h, platform);
+      const hung = resolveWith(h);
       let settled = false;
       hung.then(
         () => (settled = true),
         () => (settled = true),
       );
       h.clock.advance(999);
-      await new Promise((resolve) => setImmediate(resolve));
+      await turn();
       assert.equal(settled, false);
       h.clock.advance(1);
       await assert.rejects(hung, (error) => {
@@ -451,18 +458,7 @@ describe("the command secret provider: single flight", () => {
         assertNoContent(error);
         return true;
       });
-      if (platform === "win32") {
-        assert.deepEqual(h.execs, [
-          {
-            file: "C:\\Windows\\System32\\taskkill.exe",
-            args: ["/pid", String(FAKE_PID), "/T", "/F"],
-          },
-        ]);
-        assert.deepEqual(h.kills, []);
-      } else {
-        assert.deepEqual(h.kills, [{ pid: -FAKE_PID, signal: "SIGKILL" }]);
-        assert.deepEqual(h.execs, []);
-      }
+      assert.deepEqual({ kills: h.kills, execs: h.execs }, TREE_KILL[platform]);
       assert.deepEqual(h.spawns[0].child.directKills, []);
     });
   }
@@ -472,7 +468,7 @@ describe("the command secret provider: single flight", () => {
     const hung = resolveWith(h);
     await h.provider.close();
     await assert.rejects(hung, { code: "secret-command-closed" });
-    assert.deepEqual(h.kills, [{ pid: -FAKE_PID, signal: "SIGKILL" }]);
+    assert.deepEqual(h.kills, TREE_KILL.linux.kills);
     await assert.rejects(resolveWith(h), { code: "secret-command-closed" });
     assert.equal(h.spawns.length, 1);
     assert.equal(h.clock.pending(), 0);
@@ -480,13 +476,10 @@ describe("the command secret provider: single flight", () => {
 });
 
 describe("the command secret provider: a tree it cannot reach", () => {
-  async function timeOut(h, platform = "linux") {
-    const hung = resolveWith(h, platform);
+  async function timeOut(h) {
+    const hung = resolveWith(h);
     h.clock.advance(1000);
-    const error = await hung.then(
-      () => assert.fail("the hung fetch resolved"),
-      (rejection) => rejection,
-    );
+    const error = await rejectionOf(hung);
     return { error, child: h.spawns[0].child };
   }
 
@@ -516,7 +509,7 @@ describe("the command secret provider: a tree it cannot reach", () => {
       killError: Object.assign(new Error("kill ESRCH"), { code: "ESRCH" }),
     });
     assertUnclean(await timeOut(h));
-    assert.deepEqual(h.kills, [{ pid: -FAKE_PID, signal: "SIGKILL" }]);
+    assert.deepEqual(h.kills, TREE_KILL.linux.kills);
   });
 
   it("CMD-UNCLEAN win32: a failing taskkill ends hard, destroys the streams and falls back to a direct kill", async () => {
@@ -525,7 +518,7 @@ describe("the command secret provider: a tree it cannot reach", () => {
       behave: () => {},
       taskkillError: Object.assign(new Error("taskkill exited 128"), { code: 128 }),
     });
-    const outcome = await timeOut(h, "win32");
+    const outcome = await timeOut(h);
     assertUnclean(outcome);
     assert.equal(h.execs.length, 1);
     assert.equal(outcome.child.directKills.length, 1);
@@ -537,7 +530,7 @@ describe("the command secret provider: a tree it cannot reach", () => {
       behave: () => {},
       env: { PATH: "C:\\Windows\\System32" },
     });
-    assertUnclean(await timeOut(h, "win32"));
+    assertUnclean(await timeOut(h));
     assert.deepEqual(h.execs, []);
   });
 
@@ -547,14 +540,11 @@ describe("the command secret provider: a tree it cannot reach", () => {
       platform: "win32",
       behave: (child) => setImmediate(() => exited.push(child.emit("exit", 0, null))),
     });
-    const hung = resolveWith(h, "win32");
-    await new Promise((resolve) => setImmediate(resolve));
+    const hung = resolveWith(h);
+    await turn();
     assert.equal(exited.length, 1, "the direct child exited before the timeout");
     h.clock.advance(1000);
-    const error = await hung.then(
-      () => assert.fail("the hung fetch resolved"),
-      (rejection) => rejection,
-    );
+    const error = await rejectionOf(hung);
     assertUnclean({ error, child: h.spawns[0].child });
     assert.deepEqual(h.execs, [], "no taskkill names a PID that may have been reused");
     assert.deepEqual(h.spawns[0].child.directKills, []);
@@ -563,10 +553,10 @@ describe("the command secret provider: a tree it cannot reach", () => {
   it("CMD-UNCLEAN linux: after the child exits, the group kill still runs, since the group id is not reused while a member lives", async () => {
     const h = harness({ behave: (child) => setImmediate(() => child.emit("exit", 0, null)) });
     const hung = resolveWith(h);
-    await new Promise((resolve) => setImmediate(resolve));
+    await turn();
     h.clock.advance(1000);
     await assert.rejects(hung, { code: "secret-command-timeout", soft: true });
-    assert.deepEqual(h.kills, [{ pid: -FAKE_PID, signal: "SIGKILL" }]);
+    assert.deepEqual(h.kills, TREE_KILL.linux.kills);
   });
 });
 

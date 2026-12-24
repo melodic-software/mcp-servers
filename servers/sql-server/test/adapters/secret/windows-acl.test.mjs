@@ -114,6 +114,12 @@ describe("parseVerifyOutput", () => {
 });
 
 describe("owner handling under an elevated token", () => {
+  const FILE_GRANTS = [
+    ["/reset"],
+    ["/inheritance:r", "/grant:r", `*${ENTRA_USER}:F`, "*S-1-5-18:F"],
+  ];
+  const SET_OWNER = ["/setowner", `*${ENTRA_USER}`];
+
   it("ACL-SDDL refuses verify output whose owner is Administrators", () => {
     const parsed = parseVerifyOutput(
       `user=${ENTRA_USER}\nsddl=O:BAD:P(A;;FA;;;${ENTRA_USER})(A;;FA;;;SY)\n`,
@@ -164,20 +170,13 @@ describe("owner handling under an elevated token", () => {
     );
     icaclsCalls.length = 0;
     await acl.protectFile("C:\\cache\\f.tmp");
-    assert.deepEqual(icaclsCalls, [
-      ["/reset"],
-      ["/inheritance:r", "/grant:r", `*${ENTRA_USER}:F`, "*S-1-5-18:F"],
-      ["/setowner", `*${ENTRA_USER}`],
-    ]);
+    assert.deepEqual(icaclsCalls, [...FILE_GRANTS, SET_OWNER]);
   });
 
   it("ACL-OWNER protectFile resets, then grants, and runs no /setowner on a file the user already owns", async () => {
     const { acl, icaclsCalls } = elevatedWindows({ owners: { "C:\\cache\\f.tmp": ENTRA_USER } });
     await acl.protectFile("C:\\cache\\f.tmp");
-    assert.deepEqual(icaclsCalls, [
-      ["/reset"],
-      ["/inheritance:r", "/grant:r", `*${ENTRA_USER}:F`, "*S-1-5-18:F"],
-    ]);
+    assert.deepEqual(icaclsCalls, FILE_GRANTS);
   });
 
   it("ACL-OWNER protectFile fails when the file still does not verify after /setowner", async () => {
@@ -200,11 +199,7 @@ describe("owner handling under an elevated token", () => {
     await acl.protectDirectory("C:\\cache");
     icaclsCalls.length = 0;
     await acl.protectFile("C:\\cache\\f.tmp");
-    assert.deepEqual(icaclsCalls, [
-      ["/reset"],
-      ["/inheritance:r", "/grant:r", `*${ENTRA_USER}:F`, "*S-1-5-18:F"],
-      ["/setowner", `*${ENTRA_USER}`],
-    ]);
+    assert.deepEqual(icaclsCalls, [...FILE_GRANTS, SET_OWNER]);
   });
 });
 
@@ -256,6 +251,15 @@ function recordedAcl() {
     acl: createWindowsAcl({ execFile: recording, env: process.env, timeoutMs: 20000 }),
     icaclsCalls,
   };
+}
+
+async function writtenEntry(value) {
+  const { acl } = recordedAcl();
+  const dir = join(tempDir(), "cache");
+  const cache = createSecretCache({ dir, platform: "win32", acl });
+  await cache.write("alpha/read", value);
+  const [name] = readdirSync(dir);
+  return { acl, cache, file: join(dir, name) };
 }
 
 const trustees = (aces) => aces.map((ace) => ace[5]);
@@ -310,13 +314,9 @@ describe("the Windows ACL helper on this machine", { skip: !WIN && "Windows only
   });
 
   it("ACL-WIN a cache write leaves a file that verifies after the rename and carries no inherited ACE", async () => {
-    const { acl } = recordedAcl();
-    const dir = join(tempDir(), "cache");
-    const cache = createSecretCache({ dir, platform: "win32", acl });
-    await cache.write("alpha/read", "sentinel-7c-acl-1");
-    const [file] = readdirSync(dir);
-    assert.equal(await acl.verify(join(dir, file)), true);
-    const descriptor = await descriptorOf(join(dir, file));
+    const { acl, cache, file } = await writtenEntry("sentinel-7c-acl-1");
+    assert.equal(await acl.verify(file), true);
+    const descriptor = await descriptorOf(file);
     assert.ok(
       onlyUserAndSystem(descriptor),
       "the file names a trustee other than the user and SYSTEM",
@@ -330,22 +330,14 @@ describe("the Windows ACL helper on this machine", { skip: !WIN && "Windows only
   });
 
   it("ACL-WIN an extra Everyone ACE on the file makes the read a miss", async () => {
-    const { acl } = recordedAcl();
-    const dir = join(tempDir(), "cache");
-    const cache = createSecretCache({ dir, platform: "win32", acl });
-    await cache.write("alpha/read", "sentinel-7c-acl-2");
-    const [file] = readdirSync(dir);
-    await icacls(join(dir, file), "/grant", "*S-1-1-0:(R)");
+    const { cache, file } = await writtenEntry("sentinel-7c-acl-2");
+    await icacls(file, "/grant", "*S-1-1-0:(R)");
     assert.deepEqual(await cache.read("alpha/read"), { hit: false, reason: "acl-refused" });
   });
 
   it("ACL-WIN a file whose inheritance is turned back on makes the read a miss", async () => {
-    const { acl } = recordedAcl();
-    const dir = join(tempDir(), "cache");
-    const cache = createSecretCache({ dir, platform: "win32", acl });
-    await cache.write("alpha/read", "sentinel-7c-acl-3");
-    const [file] = readdirSync(dir);
-    await icacls(join(dir, file), "/inheritance:e");
+    const { cache, file } = await writtenEntry("sentinel-7c-acl-3");
+    await icacls(file, "/inheritance:e");
     assert.deepEqual(await cache.read("alpha/read"), { hit: false, reason: "acl-refused" });
   });
 });

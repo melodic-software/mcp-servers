@@ -8,6 +8,7 @@ import { after, describe, it } from "node:test";
 import { systemClock } from "../../src/adapters/clock/system.mjs";
 import { createFakeDriver } from "../../src/adapters/driver/fake.mjs";
 import { main } from "../../src/main.mjs";
+import { call } from "./stack.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "sql-server-auth-config-"));
 const projectDir = mkdtempSync(join(tmpdir(), "sql-server-auth-project-"));
@@ -60,7 +61,7 @@ describe("S87 (3) an expired sign-in", () => {
       }),
     });
     input.end(
-      `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "query", arguments: { environment: "alpha", sql: "SELECT 1 AS one" } } })}\n`,
+      `${JSON.stringify(call(1, "query", { environment: "alpha", sql: "SELECT 1 AS one" }))}\n`,
     );
     assert.equal(await running, 0);
     const { result } = JSON.parse(out);
