@@ -1,0 +1,305 @@
+import { fileURLToPath } from "node:url";
+
+import { createStdioDescriptor, type ServerDescriptor } from "@melodic-software/harness-registrar";
+import { loadSkillCatalog, type SkillCatalog } from "@melodic-software/mcp-skills";
+import { registerSkillCatalog } from "@melodic-software/mcp-skills/sdk";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+import {
+  type ConfigEnvPort,
+  type ConfigFsPort,
+  loadHostInspectConfig,
+  type ResolvedHostInspectConfig,
+  type TargetConfig,
+} from "./config.ts";
+import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "./exec.ts";
+import { probeHostHealth } from "./probes/health.ts";
+import { probeActiveProcesses } from "./probes/processes.ts";
+import { probeGitWorkspaces } from "./probes/workspaces.ts";
+import { errorResponse, jsonResponse } from "./response.ts";
+import { writeStderr } from "./stderr.ts";
+
+export const SERVER_NAME = "host-inspect-mcp";
+export const SERVER_VERSION = "0.1.0";
+
+export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
+
+const SERVER_INSTRUCTIONS =
+  "Read-only, pull-on-demand host inspection across local and SSH-reachable machines: " +
+  "configured targets, OS/CPU/RAM/disk/battery health, redacted active processes (never argv/env), " +
+  "and read-only Git workspace status (zero network fetches) with zero idle overhead on remote hosts.";
+
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+export interface CreateHostInspectServerOptions {
+  readonly config?: ResolvedHostInspectConfig | undefined;
+  readonly configPath?: string | undefined;
+  readonly fs?: ConfigFsPort | undefined;
+  readonly env?: ConfigEnvPort | undefined;
+  readonly exec?: ExecPort | undefined;
+  readonly skillsDir?: string | undefined;
+  readonly skillCatalog?: SkillCatalog | undefined;
+  readonly enableSkillsExtension?: boolean | undefined;
+  readonly log?: ((line: string) => void) | undefined;
+}
+
+function selectTargets(
+  config: ResolvedHostInspectConfig,
+  targetName: string | undefined,
+):
+  | { readonly ok: true; readonly targets: readonly TargetConfig[] }
+  | { readonly ok: false; readonly message: string } {
+  if (targetName === undefined || targetName.trim() === "") {
+    return { ok: true, targets: config.targets };
+  }
+  const normalized = targetName.trim().toLowerCase();
+  const match = config.targets.find((t) => t.name.toLowerCase() === normalized);
+  if (match === undefined) {
+    const names = config.targets.map((t) => t.name).join(", ");
+    return { ok: false, message: `Unknown target "${targetName}". Available targets: ${names}` };
+  }
+  return { ok: true, targets: [match] };
+}
+
+async function checkTargetReachability(
+  target: TargetConfig,
+  exec: ExecPort,
+): Promise<{ readonly reachable: boolean; readonly latencyMs: number; readonly error?: string }> {
+  const startedAt = Date.now();
+  if (target.transport === "local") {
+    return { reachable: true, latencyMs: Date.now() - startedAt };
+  }
+  const probeCmd = target.os === "windows" ? "echo host-inspect-ok" : "echo host-inspect-ok";
+  const res = await runSshProbe(exec, target, probeCmd);
+  const latencyMs = Date.now() - startedAt;
+  if (res.timedOut || res.exitCode !== 0) {
+    return { reachable: false, latencyMs, error: formatExecError(res) };
+  }
+  return { reachable: true, latencyMs };
+}
+
+export function createHostInspectServer(options: CreateHostInspectServerOptions = {}): McpServer {
+  const server = new McpServer(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
+
+  const exec = options.exec ?? nodeExecPort;
+  const resolveConfig = async (): Promise<ResolvedHostInspectConfig> =>
+    options.config ??
+    (await loadHostInspectConfig({
+      configPath: options.configPath,
+      fs: options.fs,
+      env: options.env,
+    }));
+
+  server.registerTool(
+    "list_targets",
+    {
+      description:
+        "Lists configured inspection targets (or implicit local host) with optional live SSH reachability check.",
+      inputSchema: {
+        checkReachability: z
+          .boolean()
+          .optional()
+          .describe("When true, probes each target on demand for live reachability and latency."),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ checkReachability }) => {
+      try {
+        const config = await resolveConfig();
+        const targets = await Promise.all(
+          config.targets.map(async (target) => {
+            const base = {
+              name: target.name,
+              ...(target.label === undefined ? {} : { label: target.label }),
+              transport: target.transport,
+              os: target.os,
+              hasReposRoot: target.reposRoot !== undefined,
+              worktreeRootCount: target.worktreeRoots.length,
+            };
+            if (!checkReachability) {
+              return base;
+            }
+            const status = await checkTargetReachability(target, exec);
+            return { ...base, ...status };
+          }),
+        );
+        return jsonResponse({ configSource: config.source, targets });
+      } catch (error) {
+        return errorResponse(error instanceof Error ? error.message : String(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_host_health",
+    {
+      description:
+        "Returns on-demand OS, kernel, uptime, CPU/load, memory, disk, and battery/AC health. Omit target to query all configured hosts concurrently.",
+      inputSchema: {
+        target: z.string().optional().describe("Optional target name from list_targets."),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ target }) => {
+      try {
+        const config = await resolveConfig();
+        const selected = selectTargets(config, target);
+        if (!selected.ok) {
+          return errorResponse(selected.message);
+        }
+        const results = await Promise.all(
+          selected.targets.map((item) => probeHostHealth(item, { exec })),
+        );
+        return jsonResponse({ configSource: config.source, results });
+      } catch (error) {
+        return errorResponse(error instanceof Error ? error.message : String(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_active_processes",
+    {
+      description:
+        "Returns top active processes (pid, name, cpuPercent, memoryMb, elapsed) with command-line arguments and environment variables strictly redacted.",
+      inputSchema: {
+        target: z.string().optional().describe("Optional target name from list_targets."),
+        filter: z
+          .string()
+          .optional()
+          .describe("Optional case-insensitive process name substring filter."),
+        sortBy: z.enum(["cpu", "memory"]).optional().describe("Sort order (default: cpu)."),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Maximum processes per target (default: 20)."),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ target, filter, sortBy, limit }) => {
+      try {
+        const config = await resolveConfig();
+        const selected = selectTargets(config, target);
+        if (!selected.ok) {
+          return errorResponse(selected.message);
+        }
+        const results = await Promise.all(
+          selected.targets.map((item) =>
+            probeActiveProcesses(item, { exec, filter, sortBy, limit }),
+          ),
+        );
+        return jsonResponse({ configSource: config.source, results });
+      } catch (error) {
+        return errorResponse(error instanceof Error ? error.message : String(error));
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_git_workspaces",
+    {
+      description:
+        "Returns read-only Git repository and linked worktree status (branch, dirty count, ahead/behind) under configured roots with zero network fetches.",
+      inputSchema: {
+        target: z.string().optional().describe("Optional target name from list_targets."),
+        includeClean: z
+          .boolean()
+          .optional()
+          .describe(
+            "When false (default), omits clean repositories on main/master with no ahead/behind delta.",
+          ),
+        maxRepos: z
+          .number()
+          .int()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe("Maximum repositories to inspect per target (default: 100)."),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    async ({ target, includeClean, maxRepos }) => {
+      try {
+        const config = await resolveConfig();
+        const selected = selectTargets(config, target);
+        if (!selected.ok) {
+          return errorResponse(selected.message);
+        }
+        const results = await Promise.all(
+          selected.targets.map((item) =>
+            probeGitWorkspaces(item, {
+              exec,
+              includeClean: includeClean ?? false,
+              maxRepos,
+            }),
+          ),
+        );
+        return jsonResponse({ configSource: config.source, results });
+      } catch (error) {
+        return errorResponse(error instanceof Error ? error.message : String(error));
+      }
+    },
+  );
+
+  const catalog =
+    options.skillCatalog ??
+    loadSkillCatalog(options.skillsDir ?? DEFAULT_SKILLS_DIR, {
+      log: options.log ?? writeStderr,
+      logPrefix: SERVER_NAME,
+    });
+
+  registerSkillCatalog(
+    server,
+    catalog,
+    options.enableSkillsExtension === undefined
+      ? {}
+      : { enableSkillsExtension: options.enableSkillsExtension },
+  );
+
+  return server;
+}
+
+export interface CreateHostInspectDescriptorOptions {
+  readonly name?: string;
+  readonly command?: string;
+  readonly args?: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export function createHostInspectDescriptor(
+  options: CreateHostInspectDescriptorOptions = {},
+): ServerDescriptor {
+  return createStdioDescriptor({
+    name: options.name ?? "host-inspect",
+    command: options.command ?? "npx",
+    args: options.args ?? ["-y", "@melodic-software/host-inspect-mcp"],
+    ...(options.env === undefined ? {} : { env: options.env }),
+    description:
+      "Read-only, pull-on-demand host health, redacted process, and Git workspace inspection across local and SSH targets.",
+    capabilities: {
+      eagerContextWarning: true,
+    },
+  });
+}
+
+export {
+  CONFIG_ENV_VAR,
+  DEFAULT_SSH_COMMAND,
+  DEFAULT_TIMEOUT_MS,
+  loadHostInspectConfig,
+  parseHostInspectConfig,
+  type ResolvedHostInspectConfig,
+  type TargetConfig,
+} from "./config.ts";

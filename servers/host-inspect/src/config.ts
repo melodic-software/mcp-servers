@@ -1,0 +1,248 @@
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, posix as posixPath, win32 as win32Path } from "node:path";
+
+import { z } from "zod";
+
+export const DEFAULT_SSH_COMMAND = "ssh";
+export const DEFAULT_TIMEOUT_MS = 8000;
+export const CONFIG_ENV_VAR = "HOST_INSPECT_CONFIG";
+
+export type TargetOs = "linux" | "windows" | "darwin";
+type TargetTransport = "local" | "ssh";
+
+export interface TargetConfig {
+  readonly name: string;
+  readonly label?: string | undefined;
+  readonly transport: TargetTransport;
+  readonly sshHost?: string | undefined;
+  readonly sshCommand: string;
+  readonly os: TargetOs;
+  readonly reposRoot?: string | undefined;
+  readonly worktreeRoots: readonly string[];
+  readonly timeoutMs: number;
+}
+
+export interface ResolvedHostInspectConfig {
+  readonly source: "file" | "implicit-local";
+  readonly configPath?: string | undefined;
+  readonly sshCommand: string;
+  readonly defaultTimeoutMs: number;
+  readonly targets: readonly TargetConfig[];
+}
+
+export interface ConfigFsPort {
+  readFile(path: string): Promise<string | undefined>;
+}
+
+export interface ConfigEnvPort {
+  get(name: string): string | undefined;
+  homedir(): string;
+  platform(): NodeJS.Platform;
+}
+
+const VALID_TARGET_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const VALID_SSH_HOST = /^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,127}$/;
+const UNSAFE_PATH_CHARS = /[\0\r\n;|&$`<>]/;
+const UNSAFE_CMD_CHARS = /[\0\r\n]/;
+
+function detectLocalOs(platform: NodeJS.Platform): TargetOs {
+  if (platform === "win32") return "windows";
+  if (platform === "darwin") return "darwin";
+  return "linux";
+}
+
+function validateSafePath(value: string, fieldName: string, targetOs: TargetOs): void {
+  const trimmed = value.trim();
+  if (trimmed === "" || UNSAFE_PATH_CHARS.test(value)) {
+    throw new Error(`Invalid ${fieldName}: contains empty value or forbidden shell characters.`);
+  }
+  if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    throw new Error(
+      `Invalid ${fieldName}: tilde (~) paths are not expanded; specify an absolute path instead.`,
+    );
+  }
+  const isAbs =
+    targetOs === "windows" ? win32Path.isAbsolute(trimmed) : posixPath.isAbsolute(trimmed);
+  if (!isAbs) {
+    throw new Error(`Invalid ${fieldName}: must be an absolute path for ${targetOs}.`);
+  }
+}
+
+function validateCommandString(value: string, context: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "" || UNSAFE_CMD_CHARS.test(trimmed)) {
+    throw new Error(`Invalid sshCommand ${context}.`);
+  }
+  return trimmed;
+}
+
+const RawTargetSchema = z.object({
+  name: z
+    .string()
+    .regex(VALID_TARGET_NAME, "Target name must start with an alphanumeric character."),
+  label: z.string().min(1).max(120).optional(),
+  transport: z.enum(["local", "ssh"]),
+  sshHost: z.string().optional(),
+  sshCommand: z.string().min(1).optional(),
+  os: z.enum(["linux", "windows", "darwin"]).optional(),
+  reposRoot: z.string().min(1).optional(),
+  worktreeRoots: z.array(z.string().min(1)).optional(),
+  timeoutMs: z.number().int().min(1000).max(60000).optional(),
+});
+
+const RawConfigSchema = z.object({
+  sshCommand: z.string().min(1).optional(),
+  defaultTimeoutMs: z.number().int().min(1000).max(60000).optional(),
+  targets: z.array(RawTargetSchema).min(1),
+});
+
+type RawTarget = z.infer<typeof RawTargetSchema>;
+
+function normalizeTarget(
+  raw: RawTarget,
+  defaults: {
+    readonly topSshCommand: string;
+    readonly defaultTimeoutMs: number;
+    readonly platform: NodeJS.Platform;
+  },
+): TargetConfig {
+  if (raw.transport === "ssh" && (raw.sshHost === undefined || !VALID_SSH_HOST.test(raw.sshHost))) {
+    throw new Error(
+      `Invalid sshHost for target "${raw.name}": must be non-empty, start with an alphanumeric character, and contain no whitespace or shell characters.`,
+    );
+  }
+
+  const resolvedOs: TargetOs =
+    raw.os ?? (raw.transport === "local" ? detectLocalOs(defaults.platform) : "linux");
+
+  if (raw.reposRoot !== undefined) {
+    validateSafePath(raw.reposRoot, "reposRoot", resolvedOs);
+  }
+
+  const worktreeRoots = raw.worktreeRoots ?? [];
+  for (const root of worktreeRoots) {
+    validateSafePath(root, "worktreeRoots", resolvedOs);
+  }
+
+  const targetSshCommand = validateCommandString(
+    raw.sshCommand ?? defaults.topSshCommand,
+    `for target "${raw.name}"`,
+  );
+
+  return {
+    name: raw.name,
+    ...(raw.label === undefined ? {} : { label: raw.label }),
+    transport: raw.transport,
+    ...(raw.sshHost === undefined ? {} : { sshHost: raw.sshHost }),
+    sshCommand: targetSshCommand,
+    os: resolvedOs,
+    ...(raw.reposRoot === undefined ? {} : { reposRoot: raw.reposRoot }),
+    worktreeRoots,
+    timeoutMs: raw.timeoutMs ?? defaults.defaultTimeoutMs,
+  };
+}
+
+export function parseHostInspectConfig(
+  rawJson: string,
+  platform: NodeJS.Platform = process.platform,
+): Omit<ResolvedHostInspectConfig, "source" | "configPath"> {
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(rawJson);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid host-inspect config JSON: ${detail}`);
+  }
+
+  const parsed = RawConfigSchema.safeParse(decoded);
+  if (!parsed.success) {
+    throw new Error(`Invalid host-inspect config: ${parsed.error.issues[0]?.message ?? "schema"}`);
+  }
+
+  const topSshCommand = validateCommandString(
+    parsed.data.sshCommand ?? DEFAULT_SSH_COMMAND,
+    "in host-inspect config",
+  );
+  const defaultTimeoutMs = parsed.data.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const seenNames = new Set<string>();
+  const targets: TargetConfig[] = [];
+
+  for (const raw of parsed.data.targets) {
+    const lowered = raw.name.toLowerCase();
+    if (seenNames.has(lowered)) {
+      throw new Error(`Duplicate target name in host-inspect config: ${raw.name}`);
+    }
+    seenNames.add(lowered);
+    targets.push(normalizeTarget(raw, { topSshCommand, defaultTimeoutMs, platform }));
+  }
+
+  return { sshCommand: topSshCommand, defaultTimeoutMs, targets };
+}
+
+const defaultConfigFsPort: ConfigFsPort = {
+  async readFile(path: string): Promise<string | undefined> {
+    try {
+      return await readFile(path, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
+      }
+      throw error;
+    }
+  },
+};
+
+const defaultConfigEnvPort: ConfigEnvPort = {
+  get: (name) => process.env[name],
+  homedir: () => homedir(),
+  platform: () => process.platform,
+};
+
+export interface LoadConfigOptions {
+  readonly configPath?: string | undefined;
+  readonly fs?: ConfigFsPort | undefined;
+  readonly env?: ConfigEnvPort | undefined;
+}
+
+export async function loadHostInspectConfig(
+  options: LoadConfigOptions = {},
+): Promise<ResolvedHostInspectConfig> {
+  const fs = options.fs ?? defaultConfigFsPort;
+  const env = options.env ?? defaultConfigEnvPort;
+  const explicitPath = options.configPath ?? env.get(CONFIG_ENV_VAR)?.trim();
+  const hasExplicit = explicitPath !== undefined && explicitPath !== "";
+  const effectivePath = hasExplicit
+    ? explicitPath
+    : join(env.homedir(), ".config", "host-inspect", "targets.json");
+
+  const raw = await fs.readFile(effectivePath);
+  if (raw === undefined) {
+    if (hasExplicit) {
+      throw new Error(`Host-inspect config file not found at ${effectivePath}`);
+    }
+    return {
+      source: "implicit-local",
+      sshCommand: DEFAULT_SSH_COMMAND,
+      defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+      targets: [
+        {
+          name: "local",
+          label: "Local host",
+          transport: "local",
+          sshCommand: DEFAULT_SSH_COMMAND,
+          os: detectLocalOs(env.platform()),
+          worktreeRoots: [],
+          timeoutMs: DEFAULT_TIMEOUT_MS,
+        },
+      ],
+    };
+  }
+
+  const parsed = parseHostInspectConfig(raw, env.platform());
+  return {
+    source: "file",
+    configPath: effectivePath,
+    ...parsed,
+  };
+}
