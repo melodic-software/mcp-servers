@@ -114,3 +114,52 @@ describe("connect mode checks the DMV permission script signatures need, by engi
     });
   }
 });
+
+describe("connect mode names the ways a read reaches a linked server and how to close them", () => {
+  const remedy =
+    "; drop each linked server that is not needed, or remove its default login mapping and any mapping for this login (sp_droplinkedsrvlogin)" +
+    "; a login that can alter linked servers or logins still sees every linked server, so use one that cannot" +
+    "; read.validate is not a fix: it does not stop a view or synonym";
+  const linkedDetail = async (read) => {
+    const rows = await connectRows({
+      config: {
+        schemaVersion: 1,
+        environments: {
+          lab: {
+            server: "localhost",
+            databases: ["app"],
+            auth: auth("LAB"),
+            local: true,
+            expect: { serverName: "healthy-host" },
+            ...(read === undefined ? {} : { read }),
+          },
+        },
+      },
+      environments: ["lab"],
+      env: { LAB_USER: "r", LAB_PASSWORD: "lab-password-1" },
+      driver: createFakeDriver({
+        answer: (sql) => (sql.includes("sys.servers") ? [["remote-one"]] : answer(sql)),
+      }),
+    });
+    const linked = rows.filter((row) => row.item === "linked servers lab");
+    assert.equal(linked.length, 1, JSON.stringify(rows));
+    assert.equal(linked[0].status, "WARN");
+    return linked[0].detail;
+  };
+
+  for (const read of [undefined, { validate: true }]) {
+    it(`names views and synonyms only when read is ${JSON.stringify(read)}`, async () => {
+      assert.equal(
+        await linkedDetail(read),
+        `remote-one; a read can reach them through a view or synonym over a linked server${remedy}`,
+      );
+    });
+  }
+
+  it("adds four-part names and OPENQUERY when read.validate is false", async () => {
+    assert.equal(
+      await linkedDetail({ validate: false }),
+      `remote-one; a read can reach them through a view or synonym over a linked server, and through four-part names or OPENQUERY because read.validate is false${remedy}`,
+    );
+  });
+});

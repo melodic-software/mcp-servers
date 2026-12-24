@@ -62,6 +62,18 @@ function connectSecrets(env, helperDir) {
   };
 }
 
+const linkedServerDetail = (servers, { validate }) => {
+  const direct = validate
+    ? ""
+    : ", and through four-part names or OPENQUERY because read.validate is false";
+  return [
+    `${servers.join(", ")}; a read can reach them through a view or synonym over a linked server${direct}`,
+    "drop each linked server that is not needed, or remove its default login mapping and any mapping for this login (sp_droplinkedsrvlogin)",
+    "a login that can alter linked servers or logins still sees every linked server, so use one that cannot",
+    "read.validate is not a fix: it does not stop a view or synonym",
+  ].join("; ");
+};
+
 const rowsOf = (result) => result?.rows ?? [];
 
 export async function connectRows({
@@ -162,11 +174,7 @@ export async function connectRows({
           if (role === "read") {
             const linked = (await run(home, LINKED)).map(([server]) => server);
             if (linked.length)
-              row(
-                "WARN",
-                `linked servers ${name}`,
-                `${linked.join(", ")}; a read can reach them through four-part names`,
-              );
+              row("WARN", `linked servers ${name}`, linkedServerDetail(linked, binding.read));
           }
           if (role === "write" && binding.scripts?.mode === "approve") {
             const grant = dmvGrant(major ?? 0);
