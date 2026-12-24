@@ -44,3 +44,5 @@ leaves the earlier statements applied.
 
 - Many script runs end rolled back, because every dry run does. A rolled-back dry run is the
   dry run working; read its result before treating it as a failed script.
+- A script split into `write` calls loses its single transaction. When the script tools are
+  missing, the answer is to stop, not to split.

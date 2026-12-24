@@ -14,7 +14,7 @@ disable-model-invocation: false
   opening them is their change to the registration or the config.
 - Use the environment and database settled with the choose-environment skill. A write must
   name its database when the environment allows more than one, and a pattern counts as more than
-  one. That holds even where a read without it would run in the default database.
+  one.
 - A change of several statements that must land together goes to the run-scripts skill, never
   to a run of `write` calls: each `write` call commits on its own.
 
@@ -57,3 +57,10 @@ disable-model-invocation: false
 ## Related
 
 - No sql-server registration is available, or a call reports that the config is invalid: the setup skill.
+
+## Gotchas
+
+- A sequence of `write` calls is not one transaction. When a later call fails, the earlier ones
+  have already committed; a change that must land whole belongs in a script.
+- Leaving out `database` on an environment with several databases or a pattern is refused for a
+  write, even where a read without it would run in the default database.
