@@ -103,7 +103,16 @@ async function run(
     "alpha",
     ...(argDir === undefined ? [] : ["--state-dir", argDir]),
   ];
-  const running = main({ argv, input, output, stderr, projectDir, driver, clock: systemClock, env });
+  const running = main({
+    argv,
+    input,
+    output,
+    stderr,
+    projectDir,
+    driver,
+    clock: systemClock,
+    env,
+  });
   const params =
     method === "tools/call"
       ? { name: "query", arguments: { environment: "alpha", sql: "SELECT 1 AS one" } }
@@ -129,7 +138,10 @@ describe("resolveStateDir cross-platform defaults", () => {
 
   it("uses XDG_STATE_HOME then HOME on POSIX", () => {
     assert.equal(
-      resolveStateDir({ env: { XDG_STATE_HOME: "/var/xdg", HOME: "/var/home" }, platform: "linux" }),
+      resolveStateDir({
+        env: { XDG_STATE_HOME: "/var/xdg", HOME: "/var/home" },
+        platform: "linux",
+      }),
       join("/var/xdg", "sql-server-mcp"),
     );
     assert.equal(
@@ -196,7 +208,11 @@ describe("the last-known-good cache through the server", () => {
       const envDir = mkdtempSync(join(tmpdir(), "sql-server-cache-env-"));
       try {
         const soft = await run("soft", { xdg: envDir, argDir });
-        assert.deepEqual(soft.signedIn, [SENTINEL], "the soft exit was served from the --state-dir cache");
+        assert.deepEqual(
+          soft.signedIn,
+          [SENTINEL],
+          "the soft exit was served from the --state-dir cache",
+        );
         assert.deepEqual(readdirSync(envDir), [], "nothing was written under XDG_STATE_HOME");
       } finally {
         rmSync(envDir, { recursive: true, force: true });
@@ -226,7 +242,11 @@ describe("the last-known-good cache through the server", () => {
       assert.equal((await run("ok", { xdg: null, argDir })).result.isError, false);
       const changed = await run("soft", { xdg: null, argDir, secret: `${SENTINEL}-rotated` });
       assert.match(changed.result.content[0].text, /secret-command-soft-exit/);
-      assert.deepEqual(changed.signedIn, [], "the entry written under the old value was not served");
+      assert.deepEqual(
+        changed.signedIn,
+        [],
+        "the entry written under the old value was not served",
+      );
       const unchanged = await run("soft", { xdg: null, argDir });
       assert.deepEqual(unchanged.signedIn, [SENTINEL], "the same value finds the entry");
     } finally {

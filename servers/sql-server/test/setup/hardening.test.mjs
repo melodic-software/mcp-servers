@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import { DEFAULT_ENTRY_PATH } from "#src/descriptor.mjs";
-import { printedCommands, registrationDescriptor } from "../../skills/setup/scripts/launch-command.mjs";
+import {
+  printedCommands,
+  registrationDescriptor,
+} from "../../skills/setup/scripts/launch-command.mjs";
 
 const root = mkdtempSync(join(tmpdir(), "sql-server-setup-hardening-"));
 after(() => rmSync(root, { recursive: true, force: true }));

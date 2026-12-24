@@ -36,7 +36,9 @@ export function nextConfig(current, { action, environment, entry }) {
   const environments = { ...(current.environments ?? {}) };
   const present = Object.hasOwn(environments, environment);
   if (action === "add-environment" && present) {
-    throw new ConfigError(`environment ${environment} is already in the config; use edit-environment`);
+    throw new ConfigError(
+      `environment ${environment} is already in the config; use edit-environment`,
+    );
   }
   if (action !== "add-environment" && !present) {
     throw new ConfigError(`environment ${environment} is not in the config`);

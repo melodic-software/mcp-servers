@@ -56,7 +56,9 @@ export function registrationDescriptor({
   ];
   for (const value of environments) inputs.push(["environment name", value]);
   for (const value of envNames) inputs.push(["env name", value]);
-  const unsafe = inputs.find(([, value]) => typeof value === "string" && UNSAFE_CHARACTER.test(value));
+  const unsafe = inputs.find(
+    ([, value]) => typeof value === "string" && UNSAFE_CHARACTER.test(value),
+  );
   if (unsafe !== undefined) {
     return refuse(
       `the ${unsafe[0]} ${JSON.stringify(unsafe[1])} holds a control character or a quote look-alike (U+2018 to U+201B)`,
@@ -87,9 +89,13 @@ export function registrationDescriptor({
     }
   }
   if (environments.length === 0) return refuse("no environment is given; pass at least one");
-  const badEnvironment = environments.find((environment) => environment === "" || environment.startsWith("-"));
+  const badEnvironment = environments.find(
+    (environment) => environment === "" || environment.startsWith("-"),
+  );
   if (badEnvironment !== undefined) {
-    return refuse(`the environment name ${JSON.stringify(badEnvironment)} is empty or starts with -`);
+    return refuse(
+      `the environment name ${JSON.stringify(badEnvironment)} is empty or starts with -`,
+    );
   }
   const repeated = environments.find((environment, i) => environments.indexOf(environment) !== i);
   if (repeated !== undefined) {
@@ -117,7 +123,9 @@ export function registrationDescriptor({
 const quote = (bare, escape) => (text) =>
   bare.test(text) && !text.includes("${") ? text : `'${escape(text)}'`;
 const bashQuote = quote(BASH_BARE, (text) => text.replaceAll("'", "'\\''"));
-const powershellQuote = quote(POWERSHELL_BARE, (text) => text.replace(POWERSHELL_APOSTROPHES, "$&$&"));
+const powershellQuote = quote(POWERSHELL_BARE, (text) =>
+  text.replace(POWERSHELL_APOSTROPHES, "$&$&"),
+);
 
 /**
  * Formats a command + argv for bash and PowerShell pasting. On win32 a drive path prints with
@@ -156,7 +164,9 @@ export function formatRegistrationPlan(plan, { platform = process.platform } = {
   }
   for (const action of plan.actions) {
     if (action.kind === "command") {
-      for (const { shell, text, note } of printedCommands(action.command, action.args, { platform })) {
+      for (const { shell, text, note } of printedCommands(action.command, action.args, {
+        platform,
+      })) {
         lines.push(`${shell}: ${text}${note ? `\n  (${note})` : ""}`);
       }
     } else if (action.kind === "write-file") {

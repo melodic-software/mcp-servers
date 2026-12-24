@@ -46,9 +46,11 @@ function edgeViolation(from, to) {
     return "a setup script imports only the kernel, the adapters, mcp/launch-args.mjs, descriptor.mjs and launch.mjs";
   }
   if (target === "setup") return "only a setup script imports a setup script";
-  if (source === "launch") return target === "main" ? undefined : "launch.mjs imports only main.mjs";
+  if (source === "launch")
+    return target === "main" ? undefined : "launch.mjs imports only main.mjs";
   if (target === "adapters") return "only main.mjs imports an adapter";
-  if (source === "kernel" && target !== "kernel") return "the kernel imports a slice or an outer layer";
+  if (source === "kernel" && target !== "kernel")
+    return "the kernel imports a slice or an outer layer";
   if (source.startsWith("feature:") && target.startsWith("feature:") && target !== source) {
     return "a slice imports another slice";
   }
@@ -100,7 +102,9 @@ for (const file of files) {
   const text = readFileSync(join(packageRoot, packagePath(file)), "utf8");
   const { moduleRequests } = new vm.SourceTextModule(text, { identifier: file });
   if (!Array.isArray(moduleRequests)) {
-    process.stderr.write("check-boundaries: SourceTextModule has no moduleRequests on this Node.js\n");
+    process.stderr.write(
+      "check-boundaries: SourceTextModule has no moduleRequests on this Node.js\n",
+    );
     process.exit(2);
   }
   const imports = moduleRequests.map(({ specifier }) => {
@@ -117,7 +121,11 @@ for (const file of files) {
     );
   }
   for (const { specifier, file: target, kind } of imports) {
-    const reason = target ? edgeViolation(file, target) : kind === "package" ? packageViolation(file, specifier) : undefined;
+    const reason = target
+      ? edgeViolation(file, target)
+      : kind === "package"
+        ? packageViolation(file, specifier)
+        : undefined;
     if (reason) violations.push(`${file} imports ${specifier}: ${reason}`);
   }
   if (/\brequire\s*\(/.test(text)) violations.push(`${file}: calls require`);
@@ -125,7 +133,11 @@ for (const file of files) {
     violations.push(`${file}: imports a module named by a value`);
   }
   for (const [, , specifier] of text.matchAll(/\bimport\s*\(\s*(['"])([^'"]+)\1/g)) {
-    if (!specifier.startsWith(".") && !specifier.startsWith("#src/") && packageViolation(file, specifier)) {
+    if (
+      !specifier.startsWith(".") &&
+      !specifier.startsWith("#src/") &&
+      packageViolation(file, specifier)
+    ) {
       violations.push(`${file}: imports ${specifier} at run time outside an adapter`);
     }
   }
@@ -147,7 +159,9 @@ for (const file of files.filter(isPure)) {
       if (!target) {
         violations.push(`${file} is pure but reaches ${current}, which imports ${specifier}`);
       } else if (layerOf(target) === "adapters") {
-        violations.push(`${file} is pure but reaches ${current}, which imports the adapter ${target}`);
+        violations.push(
+          `${file} is pure but reaches ${current}, which imports the adapter ${target}`,
+        );
       } else {
         pending.push(target);
       }

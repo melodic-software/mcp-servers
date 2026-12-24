@@ -7,7 +7,11 @@
       "server": "localhost",
       "port": 1433,
       "databases": ["app", "app_reporting"],
-      "auth": { "type": "sql-login", "user": { "env": "SQL_READER_USER" }, "password": { "env": "SQL_READER_PASSWORD" } }
+      "auth": {
+        "type": "sql-login",
+        "user": { "env": "SQL_READER_USER" },
+        "password": { "env": "SQL_READER_PASSWORD" }
+      }
     }
   }
 }
