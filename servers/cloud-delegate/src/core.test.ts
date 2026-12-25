@@ -245,12 +245,21 @@ describe("createCloudDelegateService", () => {
     const deleted = await service.deleteRun({ repository: "acme/demo-app", runId: 9001 });
     assert.equal(deleted.via, "console");
 
+    const awaitedPr = await service.awaitEvent({
+      repository: "acme/demo-app",
+      kind: "pr",
+      id: 19,
+      fetchStatusAfter: false,
+    });
+    assert.equal(awaitedPr.timedOut, false);
+
     assert.deepEqual(consoleCalls, [
       "console.dispatch:on-ad-hoc-agent.yml",
       "console.listArtifacts:9001",
       "console.fetchArtifact:55:report.md",
       "console.cancel:9001",
       "console.delete:9001",
+      "console.await:pr:19",
     ]);
   });
 

@@ -784,15 +784,18 @@ export function createHttpConsolePort(options: {
   };
 }
 
-const STRUCTURED_ID_KEYS: readonly string[] = [
-  "runId",
-  "workflowRunId",
-  "issueNumber",
-  "prNumber",
-  "pullNumber",
-  "entityId",
-  "id",
-];
+const KIND_SPECIFIC_ID_KEYS: Readonly<Record<"issue" | "pr" | "run", readonly string[]>> =
+  Object.freeze({
+    issue: ["issueNumber"],
+    pr: ["prNumber", "pullNumber"],
+    run: ["runId", "workflowRunId"],
+  });
+
+const KIND_ALIASES: Readonly<Record<"issue" | "pr" | "run", ReadonlySet<string>>> = Object.freeze({
+  issue: new Set(["issue"]),
+  pr: new Set(["pr", "pull_request", "pull-request"]),
+  run: new Set(["run", "workflow_run", "workflow-run"]),
+});
 
 function extractNumericId(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isSafeInteger(value)) return value;
@@ -802,41 +805,73 @@ function extractNumericId(value: unknown): number | undefined {
   return undefined;
 }
 
-function recordMatchesId(record: Record<string, unknown>, expectedId: number): boolean {
-  for (const key of STRUCTURED_ID_KEYS) {
-    if (extractNumericId(record[key]) === expectedId) return true;
+function resolveRecordKind(record: Record<string, unknown>): string {
+  return (asString(record.targetKind) || asString(record.entityKind) || asString(record.kind) || "")
+    .trim()
+    .toLowerCase();
+}
+
+function recordMatchesTarget(
+  record: Record<string, unknown>,
+  request: {
+    readonly repository: string;
+    readonly kind: "issue" | "pr" | "run";
+    readonly id: number;
+  },
+  inheritedRepo: string,
+): boolean {
+  const localRepo = asString(record.repository).toLowerCase();
+  const effectiveRepo = localRepo || inheritedRepo;
+  if (effectiveRepo !== request.repository.toLowerCase()) return false;
+
+  for (const key of KIND_SPECIFIC_ID_KEYS[request.kind]) {
+    if (extractNumericId(record[key]) === request.id) return true;
+  }
+
+  const recordKind = resolveRecordKind(record);
+  if (KIND_ALIASES[request.kind].has(recordKind)) {
+    return (
+      extractNumericId(record.id) === request.id ||
+      extractNumericId(record.entityId) === request.id ||
+      extractNumericId(record.targetNumber) === request.id
+    );
   }
   return false;
 }
 
 function matchesConsoleEvent(
   payload: unknown,
-  request: { readonly repository: string; readonly id: number },
+  request: {
+    readonly repository: string;
+    readonly kind: "issue" | "pr" | "run";
+    readonly id: number;
+  },
 ): boolean {
   if (typeof payload !== "object" || payload === null) return false;
   const record = payload as Record<string, unknown>;
-  const repo = asString(record.repository).toLowerCase();
-  if (repo !== "" && repo !== request.repository.toLowerCase()) return false;
-  if (recordMatchesId(record, request.id)) return true;
-  const nestedData = record.data;
-  if (
-    typeof nestedData === "object" &&
-    nestedData !== null &&
-    recordMatchesId(nestedData as Record<string, unknown>, request.id)
-  ) {
-    return true;
+  const outerRepo = asString(record.repository).toLowerCase();
+  if (outerRepo !== "" && outerRepo !== request.repository.toLowerCase()) return false;
+  if (recordMatchesTarget(record, request, outerRepo)) return true;
+
+  for (const nested of [record.data, record.target]) {
+    if (
+      typeof nested === "object" &&
+      nested !== null &&
+      recordMatchesTarget(nested as Record<string, unknown>, request, outerRepo)
+    ) {
+      return true;
+    }
   }
-  const nestedTarget = record.target;
-  return (
-    typeof nestedTarget === "object" &&
-    nestedTarget !== null &&
-    recordMatchesId(nestedTarget as Record<string, unknown>, request.id)
-  );
+  return false;
 }
 
 async function readFirstMatchingSseEvent(
   body: ReadableStream<Uint8Array>,
-  request: { readonly repository: string; readonly id: number },
+  request: {
+    readonly repository: string;
+    readonly kind: "issue" | "pr" | "run";
+    readonly id: number;
+  },
 ): Promise<unknown | undefined> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -865,7 +900,11 @@ function parseJsonSafe(raw: string): unknown | undefined {
 
 function extractMatchingSseData(
   buffer: string,
-  request: { readonly repository: string; readonly id: number },
+  request: {
+    readonly repository: string;
+    readonly kind: "issue" | "pr" | "run";
+    readonly id: number;
+  },
 ): { readonly matched: unknown | undefined; readonly remaining: string } {
   const lines = buffer.split(/\r?\n/);
   const remaining = lines.pop() ?? "";

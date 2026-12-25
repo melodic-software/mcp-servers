@@ -234,13 +234,19 @@ describe("createHttpConsolePort", () => {
     assert.ok(requests[3]?.url.includes("?entry=summary.md"));
   });
 
-  it("subscribes to console SSE /api/events and matches strictly on structured ID fields", async () => {
+  it("subscribes to console SSE /api/events and matches strictly on repository, kind, and ID", async () => {
     const encoder = new TextEncoder();
     const fetchImpl: FetchPort = async () =>
       new Response(
         new ReadableStream({
           start(controller) {
-            controller.enqueue(encoder.encode('data: {"repository":"acme/other","runId":1}\n\n'));
+            controller.enqueue(encoder.encode('data: {"repository":"acme/other","runId":888}\n\n'));
+            controller.enqueue(
+              encoder.encode('data: {"data":{"repository":"acme/other","issueNumber":77}}\n\n'),
+            );
+            controller.enqueue(
+              encoder.encode('data: {"repository":"acme/demo-app","prNumber":77}\n\n'),
+            );
             controller.enqueue(
               encoder.encode(
                 'data: {"repository":"acme/demo-app","runId":999,"timestamp":"2026-12-25T10:00:01Z"}\n\n',
@@ -267,12 +273,12 @@ describe("createHttpConsolePort", () => {
     assert.equal(res.timedOut, false);
     assert.deepEqual(res.event, { repository: "acme/demo-app", runId: 888 });
 
-    const noCollision = await consolePort.awaitConsoleEvent({
+    const wrongKindAndNestedRepo = await consolePort.awaitConsoleEvent({
       repository: "acme/demo-app",
-      kind: "run",
-      id: 1,
+      kind: "issue",
+      id: 77,
       timeoutSeconds: 5,
     });
-    assert.equal(noCollision.timedOut, true);
+    assert.equal(wrongKindAndNestedRepo.timedOut, true);
   });
 });

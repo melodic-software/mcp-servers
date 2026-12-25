@@ -252,18 +252,19 @@ async function waitForTargetEvent(options: {
   readonly github: GitHubPort;
   readonly consolePort: ConsolePort | undefined;
 }): Promise<AwaitEventResult> {
-  if (options.kind === "pr") {
-    return options.github.awaitEvent({
-      resourceUrl: options.resourceUrl,
-      events: resolvePrEvents(options.events),
-      timeoutSeconds: options.timeoutSeconds,
-    });
-  }
-  if (options.consolePort !== undefined) {
+  const hasExplicitGitHubEvents = options.events !== undefined && options.events.length > 0;
+  if (options.consolePort !== undefined && !(options.kind === "pr" && hasExplicitGitHubEvents)) {
     return options.consolePort.awaitConsoleEvent({
       repository: options.repository,
       kind: options.kind,
       id: options.id,
+      timeoutSeconds: options.timeoutSeconds,
+    });
+  }
+  if (options.kind === "pr") {
+    return options.github.awaitEvent({
+      resourceUrl: options.resourceUrl,
+      events: resolvePrEvents(options.events),
       timeoutSeconds: options.timeoutSeconds,
     });
   }
