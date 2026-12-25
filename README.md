@@ -28,6 +28,14 @@ Pull-on-demand, read-only local and SSH host inspection MCP server ([README](ser
 - Bundles the `host-inspect` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://host-inspect/SKILL.md` + `io.modelcontextprotocol/skills`).
 - Enforces fixed read-only probes (no arbitrary shell execution), strict SSH option-injection rejection, redacted process output (no `argv` or environment variables), and read-only Git workspace scans with zero network fetches.
 
+### `@melodic-software/cloud-delegate-mcp` (`servers/cloud-delegate`)
+
+Harness- and vendor-agnostic cloud workflow delegation CLI (`cloud-delegate`) and MCP server (`cloud-delegate-mcp`) ([README](servers/cloud-delegate/README.md)):
+
+- Single-source core enforcing explicit repository/workflow allowlists, loopback-only optional console integration, native GitHub Sub-Issue linking, unified Issue/PR/Run artifact reads, and event-driven waiting (`gh event listen`, zero polling).
+- Read-only by default (5 inspection/event/artifact tools); mutating dispatch, issue delegation, and run cancellation/deletion tools require explicit `--allow-dispatch` / `CLOUD_DELEGATE_ALLOW_DISPATCH=true` opt-in and declare ADR 0002 `requiresInteractiveApproval: true`.
+- Bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://cloud-delegation/SKILL.md` + `io.modelcontextprotocol/skills`).
+
 ## Packages
 
 ### `@melodic-software/mcp-skills` (`packages/mcp-skills`)

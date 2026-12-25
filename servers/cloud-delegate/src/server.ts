@@ -1,0 +1,387 @@
+import { fileURLToPath } from "node:url";
+
+import { createStdioDescriptor, type ServerDescriptor } from "@melodic-software/harness-registrar";
+import { loadSkillCatalog, type SkillCatalog } from "@melodic-software/mcp-skills";
+import { registerSkillCatalog } from "@melodic-software/mcp-skills/sdk";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+
+import {
+  ALLOW_DISPATCH_ENV_VAR,
+  type ConfigEnvPort,
+  type ConfigFsPort,
+  loadCloudDelegateConfig,
+  type ResolvedCloudDelegateConfig,
+} from "./config.ts";
+import { type CloudDelegateService, createCloudDelegateService } from "./core.ts";
+import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./ports.ts";
+import { errorResponse, jsonResponse } from "./response.ts";
+import { writeStderr } from "./stderr.ts";
+
+export const SERVER_NAME = "cloud-delegate-mcp";
+export const SERVER_VERSION = "0.1.0";
+
+export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
+
+const SERVER_INSTRUCTIONS =
+  "Harness- and vendor-agnostic cloud workflow delegation over allowlisted repositories. " +
+  "Exposes read-only status, event-driven await (zero polling), and artifact tools by default; " +
+  "workflow dispatch, issue delegation, and run cancellation/deletion require explicit opt-in.";
+
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const DISPATCH_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
+
+const CANCEL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const DELETE_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+const TargetKindSchema = z.enum(["issue", "pr", "run"]);
+
+export interface CreateCloudDelegateServerOptions {
+  readonly allowDispatch?: boolean | undefined;
+  readonly config?: ResolvedCloudDelegateConfig | undefined;
+  readonly configPath?: string | undefined;
+  readonly fs?: ConfigFsPort | undefined;
+  readonly env?: ConfigEnvPort | undefined;
+  readonly github?: GitHubPort | undefined;
+  readonly console?: ConsolePort | undefined;
+  readonly exec?: ExecPort | undefined;
+  readonly fetchImpl?: FetchPort | undefined;
+  readonly skillsDir?: string | undefined;
+  readonly skillCatalog?: SkillCatalog | undefined;
+  readonly enableSkillsExtension?: boolean | undefined;
+  readonly log?: ((line: string) => void) | undefined;
+}
+
+export function createCloudDelegateServer(
+  options: CreateCloudDelegateServerOptions = {},
+): McpServer {
+  const server = new McpServer(
+    { name: SERVER_NAME, version: SERVER_VERSION },
+    { instructions: SERVER_INSTRUCTIONS },
+  );
+
+  const allowDispatch = Boolean(options.allowDispatch);
+
+  const resolveService = async (): Promise<CloudDelegateService> => {
+    const config =
+      options.config ??
+      (await loadCloudDelegateConfig({
+        configPath: options.configPath,
+        fs: options.fs,
+        env: options.env,
+      }));
+    return createCloudDelegateService({
+      config,
+      github: options.github,
+      console: options.console,
+      exec: options.exec,
+      fetchImpl: options.fetchImpl,
+    });
+  };
+
+  const runTool = async (fn: (service: CloudDelegateService) => Promise<unknown> | unknown) => {
+    try {
+      const service = await resolveService();
+      return jsonResponse(await fn(service));
+    } catch (error) {
+      return errorResponse(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  server.registerTool(
+    "list_cloud_targets",
+    {
+      description:
+        "Lists allowlisted repositories, allowed workflow filenames, and whether a local loopback console is configured.",
+      inputSchema: {},
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    () => runTool((service) => ({ ...service.listTargets(), allowDispatch })),
+  );
+
+  server.registerTool(
+    "get_cloud_status",
+    {
+      description:
+        "Returns live status for a delegated GitHub issue (including native Sub-Issues), pull request, or Actions workflow run.",
+      inputSchema: {
+        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
+        id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    ({ repository, kind, id }) => runTool((service) => service.getStatus({ repository, kind, id })),
+  );
+
+  server.registerTool(
+    "await_cloud_event",
+    {
+      description:
+        "Waits event-driven (zero polling) for a GitHub event on an issue, pull request, or workflow run, then fetches fresh status.",
+      inputSchema: {
+        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
+        id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
+        events: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional GitHub event names to listen for."),
+        timeoutSeconds: z
+          .number()
+          .int()
+          .min(1)
+          .max(3600)
+          .optional()
+          .describe("Maximum seconds to wait for an event (default: 300)."),
+        fetchStatusAfter: z
+          .boolean()
+          .optional()
+          .describe(
+            "When true (default), fetches fresh resource status after the event or timeout.",
+          ),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    ({ repository, kind, id, events, timeoutSeconds, fetchStatusAfter }) =>
+      runTool((service) =>
+        service.awaitEvent({
+          repository,
+          kind,
+          id,
+          events,
+          timeoutSeconds,
+          fetchStatusAfter,
+        }),
+      ),
+  );
+
+  server.registerTool(
+    "list_cloud_artifacts",
+    {
+      description:
+        "Lists structured artifacts attached to an issue, pull request, or Actions workflow run.",
+      inputSchema: {
+        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
+        id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    ({ repository, kind, id }) =>
+      runTool((service) => service.listArtifacts({ repository, kind, id })),
+  );
+
+  server.registerTool(
+    "fetch_cloud_artifact",
+    {
+      description:
+        "Reads the text content of an issue artifact, pull request artifact, or console-backed Actions run artifact.",
+      inputSchema: {
+        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
+        id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
+        artifactId: z
+          .number()
+          .int()
+          .positive()
+          .describe("Artifact number (for issue/pr) or artifact ID (for run)."),
+        entry: z
+          .string()
+          .optional()
+          .describe("Optional zip entry path when reading a console-backed run artifact."),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    ({ repository, kind, id, artifactId, entry }) =>
+      runTool((service) => service.fetchArtifact({ repository, kind, id, artifactId, entry })),
+  );
+
+  if (allowDispatch) {
+    server.registerTool(
+      "dispatch_cloud_workflow",
+      {
+        description:
+          "Dispatches an allowlisted GitHub Actions workflow on an allowlisted repository and returns workflow run details.",
+        inputSchema: {
+          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          workflow: z.string().min(5).describe("Allowlisted workflow filename (.yml or .yaml)."),
+          ref: z.string().optional().describe("Git ref to dispatch against (default: main)."),
+          inputs: z
+            .record(z.string(), z.string())
+            .optional()
+            .describe("Optional workflow_dispatch input key/value strings."),
+        },
+        annotations: DISPATCH_ANNOTATIONS,
+      },
+      ({ repository, workflow, ref, inputs }) =>
+        runTool((service) => service.dispatchWorkflow({ repository, workflow, ref, inputs })),
+    );
+
+    server.registerTool(
+      "delegate_cloud_issue",
+      {
+        description:
+          "Creates a scoped GitHub issue, optionally links it as a native Sub-Issue, applies trigger labels, and optionally dispatches an allowlisted cloud workflow.",
+        inputSchema: {
+          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          title: z.string().min(1).describe("Issue title."),
+          body: z.string().describe("Scoped task brief and acceptance criteria."),
+          labels: z.array(z.string()).optional().describe("Initial issue labels."),
+          parentIssueNumber: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe("Optional parent issue number to link via native GitHub Sub-Issues."),
+          triggerLabels: z
+            .array(z.string())
+            .optional()
+            .describe("Optional command labels applied after issue creation."),
+          workflow: z
+            .string()
+            .optional()
+            .describe("Optional allowlisted workflow filename to dispatch after issue creation."),
+          ref: z.string().optional().describe("Git ref for workflow dispatch (default: main)."),
+          inputs: z
+            .record(z.string(), z.string())
+            .optional()
+            .describe("Optional workflow_dispatch inputs."),
+          includeIssueNumberInput: z
+            .boolean()
+            .optional()
+            .describe("When true (default), injects issue_number into dispatched workflow inputs."),
+        },
+        annotations: DISPATCH_ANNOTATIONS,
+      },
+      (args) => runTool((service) => service.delegateIssue(args)),
+    );
+
+    server.registerTool(
+      "cancel_cloud_run",
+      {
+        description: "Cancels an in-progress Actions workflow run on an allowlisted repository.",
+        inputSchema: {
+          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          runId: z.number().int().positive().describe("Workflow run ID to cancel."),
+        },
+        annotations: CANCEL_ANNOTATIONS,
+      },
+      ({ repository, runId }) => runTool((service) => service.cancelRun({ repository, runId })),
+    );
+
+    server.registerTool(
+      "delete_cloud_run",
+      {
+        description: "Deletes a completed Actions workflow run on an allowlisted repository.",
+        inputSchema: {
+          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          runId: z.number().int().positive().describe("Workflow run ID to delete."),
+        },
+        annotations: DELETE_ANNOTATIONS,
+      },
+      ({ repository, runId }) => runTool((service) => service.deleteRun({ repository, runId })),
+    );
+  }
+
+  const catalog =
+    options.skillCatalog ??
+    loadSkillCatalog(options.skillsDir ?? DEFAULT_SKILLS_DIR, {
+      log: options.log ?? writeStderr,
+      logPrefix: SERVER_NAME,
+    });
+
+  registerSkillCatalog(
+    server,
+    catalog,
+    options.enableSkillsExtension === undefined
+      ? {}
+      : { enableSkillsExtension: options.enableSkillsExtension },
+  );
+
+  return server;
+}
+
+export interface CreateCloudDelegateDescriptorOptions {
+  readonly name?: string | undefined;
+  readonly command?: string | undefined;
+  readonly args?: readonly string[] | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly allowDispatch?: boolean | undefined;
+}
+
+export function createCloudDelegateDescriptor(
+  options: CreateCloudDelegateDescriptorOptions = {},
+): ServerDescriptor {
+  const envAllowsDispatch = options.env?.[ALLOW_DISPATCH_ENV_VAR]?.trim().toLowerCase() === "true";
+  const argsAllowDispatch = options.args?.includes("--allow-dispatch") ?? false;
+  const allowDispatch = Boolean(options.allowDispatch) || envAllowsDispatch || argsAllowDispatch;
+  const defaultArgs = allowDispatch
+    ? ["-y", "@melodic-software/cloud-delegate-mcp", "--allow-dispatch"]
+    : ["-y", "@melodic-software/cloud-delegate-mcp"];
+
+  return createStdioDescriptor({
+    name: options.name ?? "cloud-delegate",
+    command: options.command ?? "npx",
+    args: options.args ?? defaultArgs,
+    ...(options.env === undefined ? {} : { env: options.env }),
+    description: allowDispatch
+      ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
+      : "Read-only cloud delegation inspection, event-driven await, and artifact reader MCP server.",
+    capabilities: {
+      ...(allowDispatch ? { requiresInteractiveApproval: true } : {}),
+      eagerContextWarning: true,
+    },
+  });
+}
+
+export {
+  ALLOW_DISPATCH_ENV_VAR,
+  CONFIG_ENV_VAR,
+  DEFAULT_ALLOWED_WORKFLOWS,
+  DEFAULT_GH_COMMAND,
+  DEFAULT_TIMEOUT_MS,
+  loadCloudDelegateConfig,
+  parseCloudDelegateConfig,
+  type ResolvedCloudDelegateConfig,
+} from "./config.ts";
+export {
+  type AwaitCloudEventInput,
+  type AwaitCloudEventResult,
+  buildGitHubResourceUrl,
+  type CloudDelegateService,
+  type CloudRunActionInput,
+  type CloudStatusResult,
+  type CloudTargetKind,
+  type CloudTargetsSummary,
+  createCloudDelegateService,
+  DEFAULT_PR_EVENTS,
+  type DelegateCloudIssueInput,
+  type DelegateCloudIssueResult,
+  type DispatchCloudWorkflowInput,
+  type FetchCloudArtifactInput,
+  type GetCloudStatusInput,
+  type ListCloudArtifactsInput,
+} from "./core.ts";
