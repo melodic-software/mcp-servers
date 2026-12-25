@@ -374,6 +374,7 @@ export {
   type CloudTargetKind,
   type CloudTargetsSummary,
   createCloudDelegateService,
+  DEFAULT_PR_EVENTS,
   type DelegateCloudIssueInput,
   type DelegateCloudIssueResult,
   type DispatchCloudWorkflowInput,

@@ -84,7 +84,10 @@ function createStubGitHub(): GitHubPort {
       return [];
     },
     async awaitEvent() {
-      return { timedOut: false, event: { event: "workflow_run" } };
+      return { timedOut: false, event: { type: "com.github.pull_request.review.submitted.v1" } };
+    },
+    async watchRun(req) {
+      return { timedOut: false, event: { source: "gh-run-watch", runId: req.runId } };
     },
     async cancelRun() {},
     async deleteRun() {},

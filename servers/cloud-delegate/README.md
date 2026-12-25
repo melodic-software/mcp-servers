@@ -4,7 +4,7 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 
 ## Design
 
-- **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, unified Issue/PR/Run artifact discovery, and **event-driven waiting** (`gh event listen`, zero polling).
+- **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, unified Issue/PR/Run artifact discovery, and **event-driven waiting** (`gh event listen` CloudEvents for PRs, console SSE `/api/events` when configured, and `gh run watch` for workflow runs — zero JS polling loops).
 - **Thin JSON CLI (`cloud-delegate`):** every command emits structured JSON to stdout and returns a non-zero exit code with JSON error output on failure.
 - **Thin MCP server (`cloud-delegate-mcp`):** wraps the same core with zero duplicated business logic and bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`.
 - **Read-only by default (ADR 0002):**

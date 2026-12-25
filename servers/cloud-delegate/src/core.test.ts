@@ -84,7 +84,11 @@ function createStubGitHubPort(): {
     },
     async awaitEvent(req) {
       calls.push(`gh.await:${req.resourceUrl}:${req.events.join(",")}`);
-      return { timedOut: false, event: { event: "workflow_run", action: "completed" } };
+      return { timedOut: false, event: { type: "com.github.pull_request.review.submitted.v1" } };
+    },
+    async watchRun(req) {
+      calls.push(`gh.watchRun:${req.runId}`);
+      return { timedOut: false, event: { source: "gh-run-watch", runId: req.runId } };
     },
     async cancelRun(req) {
       calls.push(`gh.cancel:${req.runId}`);
@@ -144,24 +148,39 @@ describe("createCloudDelegateService", () => {
     ]);
   });
 
-  it("waits event-driven via gh event listen and refreshes status afterwards", async () => {
+  it("waits event-driven via gh event listen for PRs and gh run watch for runs", async () => {
     const { port, calls } = createStubGitHubPort();
     const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
 
-    const waited = await service.awaitEvent({
+    const waitedPr = await service.awaitEvent({
+      repository: "acme/demo-app",
+      kind: "pr",
+      id: 19,
+      timeoutSeconds: 120,
+    });
+    assert.equal(waitedPr.timedOut, false);
+    assert.equal(waitedPr.resourceUrl, buildGitHubResourceUrl("acme/demo-app", "pr", 19));
+
+    const waitedRun = await service.awaitEvent({
       repository: "acme/demo-app",
       kind: "run",
       id: 4001,
       timeoutSeconds: 120,
     });
+    assert.equal(waitedRun.timedOut, false);
+    assert.equal((waitedRun.status as { conclusion: string | null }).conclusion, "success");
 
-    assert.equal(waited.timedOut, false);
-    assert.equal(waited.resourceUrl, buildGitHubResourceUrl("acme/demo-app", "run", 4001));
-    assert.equal((waited.status as { conclusion: string | null }).conclusion, "success");
     assert.deepEqual(calls, [
-      "gh.await:https://github.com/acme/demo-app/actions/runs/4001:workflow_run,check_run",
+      "gh.await:https://github.com/acme/demo-app/pull/19:com.github.pull_request.review.submitted.v1,com.github.pull_request.comment.created.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.check_suite.status.changed.v1",
+      "gh.prStatus:19",
+      "gh.watchRun:4001",
       "gh.runStatus:4001",
     ]);
+
+    await assert.rejects(
+      () => service.awaitEvent({ repository: "acme/demo-app", kind: "issue", id: 77 }),
+      /only supports pull requests/i,
+    );
   });
 
   it("routes dispatch, cancel, delete, and run artifact reads through ConsolePort when configured", async () => {
@@ -185,6 +204,10 @@ describe("createCloudDelegateService", () => {
       async fetchRunArtifactText(req) {
         consoleCalls.push(`console.fetchArtifact:${req.artifactId}:${req.entry ?? ""}`);
         return "console artifact content";
+      },
+      async awaitConsoleEvent(req) {
+        consoleCalls.push(`console.await:${req.kind}:${req.id}`);
+        return { timedOut: false, event: { repository: req.repository, id: req.id } };
       },
     };
 

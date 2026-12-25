@@ -25,11 +25,12 @@ const VALID_REF = /^[A-Za-z0-9._/-]{1,256}$/;
 const VALID_INPUT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
 const UNSAFE_CHARS = /[\0\r\n]/;
 
-const DEFAULT_EVENTS_BY_KIND: Readonly<Record<CloudTargetKind, readonly string[]>> = Object.freeze({
-  issue: ["issue_comment", "issues", "sub_issues"],
-  pr: ["pull_request", "pull_request_review", "issue_comment", "check_suite"],
-  run: ["workflow_run", "check_run"],
-});
+export const DEFAULT_PR_EVENTS: readonly string[] = Object.freeze([
+  "com.github.pull_request.review.submitted.v1",
+  "com.github.pull_request.comment.created.v1",
+  "com.github.pull_request.state.changed.v1",
+  "com.github.pull_request.check_suite.status.changed.v1",
+]);
 
 export interface DispatchCloudWorkflowInput {
   readonly repository: string;
@@ -195,11 +196,8 @@ function sanitizeLabels(labels: readonly string[] | undefined): string[] {
   return out;
 }
 
-function resolveAwaitEvents(
-  kind: CloudTargetKind,
-  events: readonly string[] | undefined,
-): readonly string[] {
-  const chosen = events !== undefined && events.length > 0 ? events : DEFAULT_EVENTS_BY_KIND[kind];
+function resolvePrEvents(events: readonly string[] | undefined): readonly string[] {
+  const chosen = events !== undefined && events.length > 0 ? events : DEFAULT_PR_EVENTS;
   for (const evt of chosen) {
     if (!/^[a-z0-9_.:-]+$/i.test(evt)) {
       throw new Error(`Invalid event name "${evt}".`);
@@ -241,6 +239,43 @@ function validateDelegateInput(
     workflow,
     parentIssueNumber,
   };
+}
+
+async function waitForTargetEvent(options: {
+  readonly repository: string;
+  readonly kind: CloudTargetKind;
+  readonly id: number;
+  readonly resourceUrl: string;
+  readonly events: readonly string[] | undefined;
+  readonly timeoutSeconds: number;
+  readonly github: GitHubPort;
+  readonly consolePort: ConsolePort | undefined;
+}): Promise<AwaitEventResult> {
+  if (options.kind === "pr") {
+    return options.github.awaitEvent({
+      resourceUrl: options.resourceUrl,
+      events: resolvePrEvents(options.events),
+      timeoutSeconds: options.timeoutSeconds,
+    });
+  }
+  if (options.consolePort !== undefined) {
+    return options.consolePort.awaitConsoleEvent({
+      repository: options.repository,
+      kind: options.kind,
+      id: options.id,
+      timeoutSeconds: options.timeoutSeconds,
+    });
+  }
+  if (options.kind === "run") {
+    return options.github.watchRun({
+      repository: options.repository,
+      runId: options.id,
+      timeoutSeconds: options.timeoutSeconds,
+    });
+  }
+  throw new Error(
+    'Direct GitHub event streaming ("gh event listen") only supports pull requests (kind: "pr"); use kind "pr" or "run", or configure loopback consoleUrl for issue SSE events.',
+  );
 }
 
 export function buildGitHubResourceUrl(
@@ -380,12 +415,16 @@ export function createCloudDelegateService(
       const repository = assertRepositoryAllowed(config, input.repository);
       const id = assertPositiveInt(input.id, `${input.kind} id`);
       const timeoutSeconds = resolveTimeoutSeconds(input.timeoutSeconds);
-      const events = resolveAwaitEvents(input.kind, input.events);
       const resourceUrl = buildGitHubResourceUrl(repository, input.kind, id);
-      const waitResult = await github.awaitEvent({
+      const waitResult = await waitForTargetEvent({
+        repository,
+        kind: input.kind,
+        id,
         resourceUrl,
-        events,
+        events: input.events,
         timeoutSeconds,
+        github,
+        consolePort,
       });
 
       const shouldFetchStatus = input.fetchStatusAfter ?? true;

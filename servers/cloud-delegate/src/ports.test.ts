@@ -95,8 +95,8 @@ describe("createGhGitHubPort", () => {
     const port = createGhGitHubPort({ exec });
 
     const delivered = await port.awaitEvent({
-      resourceUrl: "https://github.com/acme/demo-app/actions/runs/551234",
-      events: ["workflow_run"],
+      resourceUrl: "https://github.com/acme/demo-app/pull/12",
+      events: ["com.github.pull_request.check_suite.status.changed.v1"],
       timeoutSeconds: 60,
     });
     assert.equal(delivered.timedOut, false);
@@ -104,12 +104,29 @@ describe("createGhGitHubPort", () => {
 
     mode = "timeout";
     const timedOut = await port.awaitEvent({
-      resourceUrl: "https://github.com/acme/demo-app/actions/runs/551234",
-      events: ["workflow_run"],
+      resourceUrl: "https://github.com/acme/demo-app/pull/12",
+      events: ["com.github.pull_request.check_suite.status.changed.v1"],
       timeoutSeconds: 10,
     });
     assert.equal(timedOut.timedOut, true);
     assert.equal(timedOut.event, null);
+  });
+
+  it("watches workflow runs via gh run watch", async () => {
+    const exec: ExecPort = {
+      async execFile(_cmd, args) {
+        assert.deepEqual(args, ["run", "watch", "551234", "-R", "acme/demo-app", "--compact"]);
+        return { stdout: "completed", stderr: "", exitCode: 0 };
+      },
+    };
+    const port = createGhGitHubPort({ exec });
+    const watched = await port.watchRun({
+      repository: "acme/demo-app",
+      runId: 551234,
+      timeoutSeconds: 60,
+    });
+    assert.equal(watched.timedOut, false);
+    assert.deepEqual(watched.event, { source: "gh-run-watch", runId: 551234 });
   });
 
   it("reads Issue Artifacts and PR Artifacts via gh extensions", async () => {
@@ -202,5 +219,36 @@ describe("createHttpConsolePort", () => {
     assert.equal(text, "artifact body text");
     assert.equal(requests[1]?.token, "csrf-test-token");
     assert.ok(requests[3]?.url.includes("?entry=summary.md"));
+  });
+
+  it("subscribes to console SSE /api/events and returns first matching event", async () => {
+    const encoder = new TextEncoder();
+    const fetchImpl: FetchPort = async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode('data: {"repository":"acme/other","type":"run"}\n\n'),
+            );
+            controller.enqueue(
+              encoder.encode('data: {"repository":"acme/demo-app","runId":888}\n\n'),
+            );
+            controller.close();
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    const consolePort = createHttpConsolePort({
+      baseUrl: "http://127.0.0.1:43110",
+      fetchImpl,
+    });
+    const res = await consolePort.awaitConsoleEvent({
+      repository: "acme/demo-app",
+      kind: "run",
+      id: 888,
+      timeoutSeconds: 5,
+    });
+    assert.equal(res.timedOut, false);
+    assert.deepEqual(res.event, { repository: "acme/demo-app", runId: 888 });
   });
 });

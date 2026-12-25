@@ -146,6 +146,11 @@ export interface GitHubPort {
     readonly runId: number;
   }): Promise<readonly ArtifactSummary[]>;
   awaitEvent(request: AwaitEventRequest): Promise<AwaitEventResult>;
+  watchRun(request: {
+    readonly repository: string;
+    readonly runId: number;
+    readonly timeoutSeconds: number;
+  }): Promise<AwaitEventResult>;
   cancelRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
   deleteRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
 }
@@ -164,6 +169,12 @@ export interface ConsolePort {
     readonly artifactId: number;
     readonly entry?: string | undefined;
   }): Promise<string>;
+  awaitConsoleEvent(request: {
+    readonly repository: string;
+    readonly kind: "issue" | "pr" | "run";
+    readonly id: number;
+    readonly timeoutSeconds: number;
+  }): Promise<AwaitEventResult>;
 }
 
 export const nodeExecPort: ExecPort = {
@@ -565,6 +576,25 @@ export function createGhGitHubPort(options: {
       };
     },
 
+    async watchRun(request) {
+      const res = await exec.execFile(
+        gh,
+        ["run", "watch", String(request.runId), "-R", request.repository, "--compact"],
+        { timeoutMs: request.timeoutSeconds * 1000 },
+      );
+      if (res.exitCode !== 0 && res.stderr.toLowerCase().includes("timed out")) {
+        return { timedOut: true, event: null };
+      }
+      if (res.exitCode !== 0) {
+        const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
+        throw new Error(`gh run watch failed: ${detail}`);
+      }
+      return {
+        timedOut: false,
+        event: { source: "gh-run-watch", runId: request.runId },
+      };
+    },
+
     async cancelRun(request) {
       await runGh([
         "api",
@@ -614,6 +644,7 @@ export function createHttpConsolePort(options: {
         method: "POST",
         headers: {
           "content-type": "application/json",
+          origin: baseUrl,
           "x-console-token": token,
         },
         body: JSON.stringify({
@@ -641,6 +672,7 @@ export function createHttpConsolePort(options: {
         method: "POST",
         headers: {
           "content-type": "application/json",
+          origin: baseUrl,
           "x-console-token": token,
         },
         body: JSON.stringify({ repository: request.repository, runId: request.runId }),
@@ -654,7 +686,7 @@ export function createHttpConsolePort(options: {
       const token = await fetchCsrfToken();
       const res = await fetchFn(`${baseUrl}/api/hil/runs/${request.repository}/${request.runId}`, {
         method: "DELETE",
-        headers: { "x-console-token": token },
+        headers: { origin: baseUrl, "x-console-token": token },
       });
       if (!res.ok) {
         throw new Error(`Console delete run failed with HTTP ${res.status}: ${await res.text()}`);
@@ -702,5 +734,91 @@ export function createHttpConsolePort(options: {
       }
       return res.text();
     },
+
+    async awaitConsoleEvent(request) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), request.timeoutSeconds * 1000);
+      try {
+        const res = await fetchFn(`${baseUrl}/api/events`, {
+          headers: { accept: "text/event-stream" },
+          signal: controller.signal,
+        });
+        if (!res.ok || res.body === null) {
+          throw new Error(`Console /api/events failed with HTTP ${res.status}.`);
+        }
+        const matched = await readFirstMatchingSseEvent(res.body, request);
+        return matched === undefined
+          ? { timedOut: true, event: null }
+          : { timedOut: false, event: matched };
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return { timedOut: true, event: null };
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
   };
+}
+
+function matchesConsoleEvent(
+  payload: unknown,
+  request: { readonly repository: string; readonly id: number },
+): boolean {
+  if (typeof payload !== "object" || payload === null) return false;
+  const record = payload as Record<string, unknown>;
+  const repo = asString(record.repository).toLowerCase();
+  if (repo !== "" && repo !== request.repository.toLowerCase()) return false;
+  return (
+    repo === request.repository.toLowerCase() ||
+    JSON.stringify(payload).includes(String(request.id))
+  );
+}
+
+async function readFirstMatchingSseEvent(
+  body: ReadableStream<Uint8Array>,
+  request: { readonly repository: string; readonly id: number },
+): Promise<unknown | undefined> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return undefined;
+      buffer += decoder.decode(chunk.value, { stream: true });
+      const parsed = extractMatchingSseData(buffer, request);
+      buffer = parsed.remaining;
+      if (parsed.matched !== undefined) return parsed.matched;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+function parseJsonSafe(raw: string): unknown | undefined {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+function extractMatchingSseData(
+  buffer: string,
+  request: { readonly repository: string; readonly id: number },
+): { readonly matched: unknown | undefined; readonly remaining: string } {
+  const lines = buffer.split(/\r?\n/);
+  const remaining = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.startsWith("data:")) continue;
+    const raw = line.slice(5).trim();
+    if (raw === "") continue;
+    const decoded = parseJsonSafe(raw);
+    if (decoded !== undefined && matchesConsoleEvent(decoded, request)) {
+      return { matched: decoded, remaining };
+    }
+  }
+  return { matched: undefined, remaining };
 }
