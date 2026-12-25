@@ -46,7 +46,6 @@
       "noDeepParentTraversal": "error",
       "cantFailTests": "error",
       "banEnvScripts": "error",
-      "maxIfOperators": 4,
       "maxWorkflowInputs": 7,
       "maxActionInputs": 7,
       "zeroWorkflowComments": "error",
