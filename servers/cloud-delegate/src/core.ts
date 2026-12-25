@@ -50,6 +50,7 @@ export interface DelegateCloudIssueInput {
   readonly ref?: string | undefined;
   readonly inputs?: Readonly<Record<string, string>> | undefined;
   readonly includeIssueNumberInput?: boolean | undefined;
+  readonly issueNumberInputKey?: string | undefined;
 }
 
 export interface DelegateCloudIssueResult {
@@ -278,6 +279,27 @@ async function waitForTargetEvent(options: {
   );
 }
 
+function buildDelegateDispatchInputs(
+  input: DelegateCloudIssueInput,
+  issueNumber: number,
+): Record<string, string> {
+  const inputs = sanitizeInputs(input.inputs);
+  const includeIssueNumber = input.includeIssueNumberInput ?? true;
+  if (!includeIssueNumber) return inputs;
+  const issueKey = input.issueNumberInputKey ?? "issue-number";
+  if (!VALID_INPUT_KEY.test(issueKey)) {
+    throw new Error(`Invalid issueNumberInputKey "${issueKey}".`);
+  }
+  const alreadyPresent =
+    inputs[issueKey] !== undefined ||
+    inputs["issue-number"] !== undefined ||
+    inputs.issue_number !== undefined;
+  if (!alreadyPresent) {
+    inputs[issueKey] = String(issueNumber);
+  }
+  return inputs;
+}
+
 export function buildGitHubResourceUrl(
   repository: string,
   kind: CloudTargetKind,
@@ -361,11 +383,7 @@ export function createCloudDelegateService(
 
       let dispatch: DispatchWorkflowResult | undefined;
       if (validated.workflow !== undefined) {
-        const inputs = sanitizeInputs(input.inputs);
-        const includeIssueNumber = input.includeIssueNumberInput ?? true;
-        if (includeIssueNumber && inputs.issue_number === undefined) {
-          inputs.issue_number = String(issue.number);
-        }
+        const inputs = buildDelegateDispatchInputs(input, issue.number);
         dispatch = await service.dispatchWorkflow({
           repository: validated.repository,
           workflow: validated.workflow,

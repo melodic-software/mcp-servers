@@ -184,7 +184,7 @@ export interface LoadCloudDelegateConfigOptions {
   readonly env?: ConfigEnvPort | undefined;
 }
 
-export function defaultConfigPath(env: ConfigEnvPort = defaultEnvPort): string {
+function defaultConfigPath(env: ConfigEnvPort = defaultEnvPort): string {
   return join(env.homedir(), ".config", "cloud-delegate", "config.json");
 }
 

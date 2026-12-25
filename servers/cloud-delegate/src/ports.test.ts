@@ -112,11 +112,15 @@ describe("createGhGitHubPort", () => {
     assert.equal(timedOut.event, null);
   });
 
-  it("watches workflow runs via gh run watch", async () => {
+  it("watches workflow runs via gh run watch and returns timedOut on exec timeout", async () => {
+    let timedOut = false;
     const exec: ExecPort = {
       async execFile(_cmd, args) {
         assert.deepEqual(args, ["run", "watch", "551234", "-R", "acme/demo-app", "--compact"]);
-        return { stdout: "completed", stderr: "", exitCode: 0 };
+        if (timedOut) {
+          return { stdout: "", stderr: "", exitCode: 1, timedOut: true };
+        }
+        return { stdout: "completed", stderr: "", exitCode: 0, timedOut: false };
       },
     };
     const port = createGhGitHubPort({ exec });
@@ -127,6 +131,15 @@ describe("createGhGitHubPort", () => {
     });
     assert.equal(watched.timedOut, false);
     assert.deepEqual(watched.event, { source: "gh-run-watch", runId: 551234 });
+
+    timedOut = true;
+    const expired = await port.watchRun({
+      repository: "acme/demo-app",
+      runId: 551234,
+      timeoutSeconds: 1,
+    });
+    assert.equal(expired.timedOut, true);
+    assert.equal(expired.event, null);
   });
 
   it("reads Issue Artifacts and PR Artifacts via gh extensions", async () => {
@@ -221,14 +234,17 @@ describe("createHttpConsolePort", () => {
     assert.ok(requests[3]?.url.includes("?entry=summary.md"));
   });
 
-  it("subscribes to console SSE /api/events and returns first matching event", async () => {
+  it("subscribes to console SSE /api/events and matches strictly on structured ID fields", async () => {
     const encoder = new TextEncoder();
     const fetchImpl: FetchPort = async () =>
       new Response(
         new ReadableStream({
           start(controller) {
+            controller.enqueue(encoder.encode('data: {"repository":"acme/other","runId":1}\n\n'));
             controller.enqueue(
-              encoder.encode('data: {"repository":"acme/other","type":"run"}\n\n'),
+              encoder.encode(
+                'data: {"repository":"acme/demo-app","runId":999,"timestamp":"2026-12-25T10:00:01Z"}\n\n',
+              ),
             );
             controller.enqueue(
               encoder.encode('data: {"repository":"acme/demo-app","runId":888}\n\n'),
@@ -250,5 +266,13 @@ describe("createHttpConsolePort", () => {
     });
     assert.equal(res.timedOut, false);
     assert.deepEqual(res.event, { repository: "acme/demo-app", runId: 888 });
+
+    const noCollision = await consolePort.awaitConsoleEvent({
+      repository: "acme/demo-app",
+      kind: "run",
+      id: 1,
+      timeoutSeconds: 5,
+    });
+    assert.equal(noCollision.timedOut, true);
   });
 });

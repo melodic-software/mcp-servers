@@ -1,6 +1,3 @@
-#!/usr/bin/env node
-import { pathToFileURL } from "node:url";
-
 import {
   type ConfigEnvPort,
   type ConfigFsPort,
@@ -298,11 +295,4 @@ export async function runCli(
     io.stderr(`${JSON.stringify({ error: message })}\n`);
     return 1;
   }
-}
-
-const isDirectEntry =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-
-if (isDirectEntry) {
-  process.exitCode = await runCli(process.argv.slice(2));
 }

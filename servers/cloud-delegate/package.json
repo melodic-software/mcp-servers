@@ -13,7 +13,7 @@
     "README.md"
   ],
   "bin": {
-    "cloud-delegate": "./dist/cli.js",
+    "cloud-delegate": "./dist/cli-bin.js",
     "cloud-delegate-mcp": "./dist/index.js"
   },
   "exports": {

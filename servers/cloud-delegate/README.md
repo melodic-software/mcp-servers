@@ -12,6 +12,14 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
   - Mutating tools (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`, `delete_cloud_run`) are registered only when `--allow-dispatch` or `CLOUD_DELEGATE_ALLOW_DISPATCH=true` is explicitly provided.
   - `createCloudDelegateDescriptor({ allowDispatch: true })` declares `requiresInteractiveApproval: true`, so `@melodic-software/harness-registrar` enforces cross-harness write safety on harnesses without verified interactive approval.
 
+## Prerequisites
+
+- **Standard `gh` CLI** (authenticated): required for workflow dispatch, issue/PR/run status, `gh run watch`, native Sub-Issues GraphQL mutations, and run cancel/delete.
+- **Optional GitHub CLI preview/extension capabilities** (actionable errors are returned when absent):
+  - `await --kind pr`: requires GitHub CLI `gh event listen` (GitHub event subscriptions preview), or configure loopback `consoleUrl` to subscribe via console SSE `/api/events`.
+  - `artifacts` / `fetch-artifact` with `--kind issue`: requires GitHub CLI with `gh issue artifact` support.
+  - `artifacts` / `fetch-artifact` with `--kind pr`: requires the `github/gh-pr-artifact` extension (`gh extension install github/gh-pr-artifact`).
+
 ## Configuration
 
 Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at `~/.config/cloud-delegate/config.json`):

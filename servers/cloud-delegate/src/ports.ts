@@ -3,10 +3,11 @@ import { execFile as nodeExecFile } from "node:child_process";
 const MAX_EXEC_BUFFER_BYTES = 16 * 1024 * 1024;
 const EVENT_LISTEN_TIMEOUT_EXIT_CODE = 8;
 
-export interface ExecResult {
+interface ExecResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number;
+  readonly timedOut?: boolean | undefined;
 }
 
 export interface ExecPort {
@@ -17,7 +18,7 @@ export interface ExecPort {
   ): Promise<ExecResult>;
 }
 
-export interface DispatchWorkflowRequest {
+interface DispatchWorkflowRequest {
   readonly repository: string;
   readonly workflow: string;
   readonly ref: string;
@@ -31,7 +32,7 @@ export interface DispatchWorkflowResult {
   readonly via: "github" | "console";
 }
 
-export interface CreateIssueRequest {
+interface CreateIssueRequest {
   readonly repository: string;
   readonly title: string;
   readonly body: string;
@@ -87,7 +88,7 @@ export interface ArtifactSummary {
   readonly updatedAt?: string | undefined;
 }
 
-export interface AwaitEventRequest {
+interface AwaitEventRequest {
   readonly resourceUrl: string;
   readonly events: readonly string[];
   readonly timeoutSeconds: number;
@@ -177,7 +178,7 @@ export interface ConsolePort {
   }): Promise<AwaitEventResult>;
 }
 
-export const nodeExecPort: ExecPort = {
+const nodeExecPort: ExecPort = {
   execFile(command, args, options) {
     return new Promise((resolve) => {
       nodeExecFile(
@@ -190,7 +191,7 @@ export const nodeExecPort: ExecPort = {
         },
         (error, stdout, stderr) => {
           if (error === null) {
-            resolve({ stdout, stderr, exitCode: 0 });
+            resolve({ stdout, stderr, exitCode: 0, timedOut: false });
             return;
           }
           const code = typeof error.code === "number" ? error.code : 1;
@@ -198,6 +199,7 @@ export const nodeExecPort: ExecPort = {
             stdout: stdout ?? "",
             stderr: stderr || error.message,
             exitCode: code,
+            timedOut: Boolean(error.killed),
           });
         },
       );
@@ -238,11 +240,31 @@ export function createGhGitHubPort(options: {
   const gh = options.ghCommand ?? "gh";
   const timeoutMs = options.defaultTimeoutMs ?? 30_000;
 
+  function formatGhFailure(args: readonly string[], detail: string): Error {
+    const lower = detail.toLowerCase();
+    if (args[0] === "pr-artifact" && lower.includes("unknown command")) {
+      return new Error(
+        `gh pr-artifact is unavailable (${detail}). Install the github/gh-pr-artifact extension (gh extension install github/gh-pr-artifact).`,
+      );
+    }
+    if (args[0] === "event" && lower.includes("unknown command")) {
+      return new Error(
+        `gh event listen is unavailable (${detail}). Enable GitHub CLI event subscriptions preview or configure loopback consoleUrl for SSE /api/events.`,
+      );
+    }
+    if (args[0] === "issue" && args[1] === "artifact" && lower.includes("unknown command")) {
+      return new Error(
+        `gh issue artifact is unavailable (${detail}). Upgrade to a GitHub CLI build with Issue Artifacts support.`,
+      );
+    }
+    return new Error(`gh ${args[0] ?? ""} failed: ${detail}`);
+  }
+
   async function runGh(args: readonly string[], overrideTimeoutMs?: number): Promise<string> {
     const res = await exec.execFile(gh, args, { timeoutMs: overrideTimeoutMs ?? timeoutMs });
     if (res.exitCode !== 0) {
       const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
-      throw new Error(`gh ${args[0] ?? ""} failed: ${detail}`);
+      throw formatGhFailure(args, detail);
     }
     return res.stdout;
   }
@@ -564,7 +586,7 @@ export function createGhGitHubPort(options: {
       }
       if (res.exitCode !== 0) {
         const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
-        throw new Error(`gh event listen failed: ${detail}`);
+        throw formatGhFailure(args, detail);
       }
       const jsonLine = res.stdout
         .split(/\r?\n/)
@@ -582,7 +604,7 @@ export function createGhGitHubPort(options: {
         ["run", "watch", String(request.runId), "-R", request.repository, "--compact"],
         { timeoutMs: request.timeoutSeconds * 1000 },
       );
-      if (res.exitCode !== 0 && res.stderr.toLowerCase().includes("timed out")) {
+      if (res.timedOut || (res.exitCode !== 0 && res.stderr.toLowerCase().includes("timed out"))) {
         return { timedOut: true, event: null };
       }
       if (res.exitCode !== 0) {
@@ -762,6 +784,31 @@ export function createHttpConsolePort(options: {
   };
 }
 
+const STRUCTURED_ID_KEYS: readonly string[] = [
+  "runId",
+  "workflowRunId",
+  "issueNumber",
+  "prNumber",
+  "pullNumber",
+  "entityId",
+  "id",
+];
+
+function extractNumericId(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    return Number.parseInt(value.trim(), 10);
+  }
+  return undefined;
+}
+
+function recordMatchesId(record: Record<string, unknown>, expectedId: number): boolean {
+  for (const key of STRUCTURED_ID_KEYS) {
+    if (extractNumericId(record[key]) === expectedId) return true;
+  }
+  return false;
+}
+
 function matchesConsoleEvent(
   payload: unknown,
   request: { readonly repository: string; readonly id: number },
@@ -770,9 +817,20 @@ function matchesConsoleEvent(
   const record = payload as Record<string, unknown>;
   const repo = asString(record.repository).toLowerCase();
   if (repo !== "" && repo !== request.repository.toLowerCase()) return false;
+  if (recordMatchesId(record, request.id)) return true;
+  const nestedData = record.data;
+  if (
+    typeof nestedData === "object" &&
+    nestedData !== null &&
+    recordMatchesId(nestedData as Record<string, unknown>, request.id)
+  ) {
+    return true;
+  }
+  const nestedTarget = record.target;
   return (
-    repo === request.repository.toLowerCase() ||
-    JSON.stringify(payload).includes(String(request.id))
+    typeof nestedTarget === "object" &&
+    nestedTarget !== null &&
+    recordMatchesId(nestedTarget as Record<string, unknown>, request.id)
   );
 }
 

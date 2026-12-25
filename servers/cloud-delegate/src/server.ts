@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import {
+  ALLOW_DISPATCH_ENV_VAR,
   type ConfigEnvPort,
   type ConfigFsPort,
   loadCloudDelegateConfig,
@@ -334,7 +335,9 @@ export interface CreateCloudDelegateDescriptorOptions {
 export function createCloudDelegateDescriptor(
   options: CreateCloudDelegateDescriptorOptions = {},
 ): ServerDescriptor {
-  const allowDispatch = Boolean(options.allowDispatch);
+  const envAllowsDispatch = options.env?.[ALLOW_DISPATCH_ENV_VAR]?.trim().toLowerCase() === "true";
+  const argsAllowDispatch = options.args?.includes("--allow-dispatch") ?? false;
+  const allowDispatch = Boolean(options.allowDispatch) || envAllowsDispatch || argsAllowDispatch;
   const defaultArgs = allowDispatch
     ? ["-y", "@melodic-software/cloud-delegate-mcp", "--allow-dispatch"]
     : ["-y", "@melodic-software/cloud-delegate-mcp"];

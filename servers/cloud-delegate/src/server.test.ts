@@ -216,5 +216,15 @@ describe("createCloudDelegateDescriptor", () => {
     if (rw.transport.kind === "stdio") {
       assert.ok(rw.transport.args.includes("--allow-dispatch"));
     }
+
+    const envRw = createCloudDelegateDescriptor({
+      env: { CLOUD_DELEGATE_ALLOW_DISPATCH: "true" },
+    });
+    assert.equal(envRw.capabilities?.requiresInteractiveApproval, true);
+
+    const argsRw = createCloudDelegateDescriptor({
+      args: ["-y", "@melodic-software/cloud-delegate-mcp", "--allow-dispatch"],
+    });
+    assert.equal(argsRw.capabilities?.requiresInteractiveApproval, true);
   });
 });

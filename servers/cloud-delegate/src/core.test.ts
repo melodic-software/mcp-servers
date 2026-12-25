@@ -144,7 +144,7 @@ describe("createCloudDelegateService", () => {
       "gh.createIssue:acme/demo-app:Explore workspace graph",
       "gh.linkSubIssue:12->77",
       "gh.addLabels:77:run-agent",
-      'gh.dispatch:acme/demo-app:on-ad-hoc-agent.yml:{"issue_number":"77"}',
+      'gh.dispatch:acme/demo-app:on-ad-hoc-agent.yml:{"issue-number":"77"}',
     ]);
   });
 
