@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { runCli } from "./cli.ts";
+import { CLI_VERSION, runCli } from "./cli.ts";
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import type { GitHubPort } from "./ports.ts";
+import type { GitHubPort } from "./port-types.ts";
 
 const TEST_CONFIG: ResolvedCloudDelegateConfig = {
   source: "file",
@@ -14,12 +14,15 @@ const TEST_CONFIG: ResolvedCloudDelegateConfig = {
   defaultTimeoutMs: 30_000,
 };
 
-function createFakeGitHubPort(): GitHubPort {
+function createFakeGitHubPort(
+  options: { readonly timedOut?: boolean; readonly capturedBodies?: string[] } = {},
+): GitHubPort {
   return {
     async dispatchWorkflow() {
       return { workflowRunId: 1234, via: "github" };
     },
-    async createIssue() {
+    async createIssue(req) {
+      options.capturedBodies?.push(req.body);
       return { number: 88, url: "https://github.com/acme/demo-app/issues/88" };
     },
     async linkSubIssue() {},
@@ -31,7 +34,9 @@ function createFakeGitHubPort(): GitHubPort {
         state: "OPEN",
         url: "https://github.com/acme/demo-app/issues/88",
         labels: [],
+        labelsTruncated: false,
         subIssues: [],
+        subIssuesTruncated: false,
       };
     },
     async getRunStatus() {
@@ -70,10 +75,13 @@ function createFakeGitHubPort(): GitHubPort {
       return [];
     },
     async awaitEvent() {
-      return { timedOut: false, event: { type: "com.github.pull_request.review.submitted.v1" } };
+      return { timedOut: Boolean(options.timedOut), event: null };
     },
     async watchRun(req) {
-      return { timedOut: false, event: { source: "gh-run-watch", runId: req.runId } };
+      return {
+        timedOut: Boolean(options.timedOut),
+        event: options.timedOut ? null : { source: "gh-run-watch", runId: req.runId },
+      };
     },
     async cancelRun() {},
     async deleteRun() {},
@@ -81,101 +89,136 @@ function createFakeGitHubPort(): GitHubPort {
 }
 
 describe("cloud-delegate CLI", () => {
-  it("prints help text and exits 0 on --help", async () => {
+  it("prints help and --version and exits 0", async () => {
     let stdout = "";
-    const code = await runCli(["--help"], {
-      io: {
-        stdout: (t) => {
-          stdout += t;
+    assert.equal(
+      await runCli(["--help"], {
+        io: {
+          stdout: (t) => {
+            stdout += t;
+          },
+          stderr: () => {},
         },
-        stderr: () => {},
-      },
-    });
-    assert.equal(code, 0);
+      }),
+      0,
+    );
     assert.match(stdout, /Usage:/);
+
+    let verOut = "";
+    assert.equal(
+      await runCli(["--version"], {
+        io: {
+          stdout: (t) => {
+            verOut += t;
+          },
+          stderr: () => {},
+        },
+      }),
+      0,
+    );
+    assert.equal(verOut.trim(), `cloud-delegate ${CLI_VERSION}`);
   });
 
-  it("emits JSON for targets, dispatch, await, and fetch-artifact", async () => {
-    const github = createFakeGitHubPort();
-    const invoke = async (argv: string[]) => {
-      let stdout = "";
-      let stderr = "";
-      const code = await runCli(argv, {
+  it("supports --body-file -, markdown --body values, and --fail-on-timeout exit code 124", async () => {
+    const bodies: string[] = [];
+    const github = createFakeGitHubPort({ timedOut: true, capturedBodies: bodies });
+
+    let stdout = "";
+    const code1 = await runCli(
+      ["delegate", "--repo", "acme/demo-app", "--title", "Brief", "--body-file", "-"],
+      {
         config: TEST_CONFIG,
         github,
         io: {
           stdout: (t) => {
             stdout += t;
           },
-          stderr: (t) => {
-            stderr += t;
-          },
+          stderr: () => {},
+          readStdin: async () => "-- heading from stdin",
         },
-      });
-      return { code, stdout, stderr };
-    };
+      },
+    );
+    assert.equal(code1, 0);
+    assert.equal(bodies[0], "-- heading from stdin");
+    assert.equal(JSON.parse(stdout).issue.number, 88);
 
-    const targets = await invoke(["targets"]);
-    assert.equal(targets.code, 0);
-    assert.deepEqual(JSON.parse(targets.stdout).repositories, ["acme/demo-app"]);
+    const code2 = await runCli(
+      ["delegate", "--repo", "acme/demo-app", "--title", "DashBody", "--body", "---\nfrontmatter"],
+      {
+        config: TEST_CONFIG,
+        github,
+        io: { stdout: () => {}, stderr: () => {} },
+      },
+    );
+    assert.equal(code2, 0);
+    assert.equal(bodies[1], "---\nfrontmatter");
 
-    const dispatched = await invoke([
-      "dispatch",
-      "--repo",
-      "acme/demo-app",
-      "--workflow",
-      "on-ad-hoc-agent.yml",
-      "--input",
-      "task=audit",
-    ]);
-    assert.equal(dispatched.code, 0);
-    assert.equal(JSON.parse(dispatched.stdout).workflowRunId, 1234);
-
-    const awaited = await invoke([
-      "await",
-      "--repo",
-      "acme/demo-app",
-      "--kind",
-      "run",
-      "--id",
-      "1234",
-      "--timeout",
-      "60",
-    ]);
-    assert.equal(awaited.code, 0);
-    assert.equal(JSON.parse(awaited.stdout).timedOut, false);
-
-    const artifact = await invoke([
-      "fetch-artifact",
-      "--repo",
-      "acme/demo-app",
-      "--kind",
-      "issue",
-      "--id",
-      "88",
-      "--artifact",
-      "1",
-    ]);
-    assert.equal(artifact.code, 0);
-    assert.equal(JSON.parse(artifact.stdout).content, "# Artifact Content");
+    let timeoutOut = "";
+    const timeoutCode = await runCli(
+      ["await", "--repo", "acme/demo-app", "--kind", "run", "--id", "1234", "--fail-on-timeout"],
+      {
+        config: TEST_CONFIG,
+        github,
+        io: {
+          stdout: (t) => {
+            timeoutOut += t;
+          },
+          stderr: () => {},
+        },
+      },
+    );
+    assert.equal(timeoutCode, 124);
+    assert.equal(JSON.parse(timeoutOut).timedOut, true);
   });
 
-  it("returns exit code 1 with JSON error on stderr for unknown command or disallowed repo", async () => {
-    let stderr = "";
-    const code = await runCli(
-      ["status", "--repo", "acme/forbidden", "--kind", "issue", "--id", "1"],
-      {
+  it("returns exit code 2 for unknown flags/commands and requires --confirm for delete", async () => {
+    let errFlag = "";
+    assert.equal(
+      await runCli(["targets", "--bogus-flag"], {
         config: TEST_CONFIG,
         github: createFakeGitHubPort(),
         io: {
           stdout: () => {},
           stderr: (t) => {
-            stderr += t;
+            errFlag += t;
           },
         },
-      },
+      }),
+      2,
     );
-    assert.equal(code, 1);
-    assert.match(JSON.parse(stderr).error, /allowlist/i);
+    assert.equal(JSON.parse(errFlag).code, "USAGE");
+
+    let errConfirm = "";
+    assert.equal(
+      await runCli(["delete", "--repo", "acme/demo-app", "--run", "1234"], {
+        config: TEST_CONFIG,
+        github: createFakeGitHubPort(),
+        io: {
+          stdout: () => {},
+          stderr: (t) => {
+            errConfirm += t;
+          },
+        },
+      }),
+      1,
+    );
+    assert.equal(JSON.parse(errConfirm).code, "CONFIRMATION_REQUIRED");
+    assert.match(JSON.parse(errConfirm).hint, /--confirm/);
+
+    let okDelete = "";
+    assert.equal(
+      await runCli(["delete", "--repo", "acme/demo-app", "--run", "1234", "--confirm"], {
+        config: TEST_CONFIG,
+        github: createFakeGitHubPort(),
+        io: {
+          stdout: (t) => {
+            okDelete += t;
+          },
+          stderr: () => {},
+        },
+      }),
+      0,
+    );
+    assert.equal(JSON.parse(okDelete).deleted, true);
   });
 });

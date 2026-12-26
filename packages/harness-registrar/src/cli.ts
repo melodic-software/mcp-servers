@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 
 import {
+  builtinDescriptors,
   createHttpDescriptor,
   createStdioDescriptor,
   RegistrarError,
@@ -24,8 +25,8 @@ export interface CliIo {
 }
 
 const HELP_TEXT = `Usage:
-  mcp-register register --harness <claude-code|codex|antigravity|json> --name <name>
-    (--command <cmd> [--arg <arg>...] | --url <url> | -- <cmd> [args...])
+  mcp-register register --harness <claude-code|codex|antigravity|json> [--name <name>]
+    (--preset cloud-delegate | --command <cmd> [--arg <arg>...] | --url <url> | -- <cmd> [args...])
     [--env KEY=VALUE...] [--header KEY=VALUE...] [--description <text>]
     [--scope <user|project|local>] [--mode <global|plugin>]
     [--wrapper <cmd...>] [--config-path <path>] [--plugin-dir <dir>]
@@ -118,6 +119,7 @@ function splitAtDoubleDash(argv: readonly string[]): {
 }
 
 interface RegisterFlagValues {
+  readonly preset?: string;
   readonly name?: string;
   readonly description?: string;
   readonly url?: string;
@@ -144,10 +146,50 @@ function resolveStdioCommand(
   return { command, args };
 }
 
+function impliesCloudDelegateMutation(
+  args: readonly string[],
+  env: Readonly<Record<string, string>> | undefined,
+): boolean {
+  const isCloudDelegate = args.some((token) => token.includes("cloud-delegate-mcp"));
+  if (!isCloudDelegate) return false;
+  const flagEnabled = args.includes("--allow-dispatch") || args.includes("--allow-delete");
+  const envDispatch = env?.CLOUD_DELEGATE_ALLOW_DISPATCH?.trim().toLowerCase() === "true";
+  const envDelete = env?.CLOUD_DELEGATE_ALLOW_DELETE?.trim().toLowerCase() === "true";
+  return flagEnabled || envDispatch || envDelete;
+}
+
+function buildPresetDescriptor(
+  values: RegisterFlagValues,
+  passthrough: readonly string[],
+): ServerDescriptor {
+  if (values.preset !== "cloud-delegate") {
+    throw new RegistrarError(
+      "INVALID_OPTIONS",
+      `Unknown --preset ${JSON.stringify(values.preset)}. Supported presets: cloud-delegate.`,
+    );
+  }
+  const env = parseKeyValuePairs(values.env, "--env");
+  const hasCustomCommand = values.command !== undefined || passthrough.length > 0;
+  const custom = hasCustomCommand ? resolveStdioCommand(values, passthrough) : undefined;
+  const base = builtinDescriptors.cloudDelegate({
+    ...(values.name === undefined ? {} : { name: values.name }),
+    ...(custom === undefined ? {} : { command: custom.command, args: custom.args }),
+    ...(env === undefined ? {} : { env }),
+  });
+  if (!values["requires-interactive-approval"]) return base;
+  return {
+    ...base,
+    capabilities: { ...base.capabilities, requiresInteractiveApproval: true },
+  };
+}
+
 function buildDescriptorFromFlags(
   values: RegisterFlagValues,
   passthrough: readonly string[],
 ): ServerDescriptor {
+  if (values.preset !== undefined) {
+    return buildPresetDescriptor(values, passthrough);
+  }
   const name = values.name ?? "";
   const optionalCommon = {
     ...(values.description === undefined ? {} : { description: values.description }),
@@ -174,12 +216,15 @@ function buildDescriptorFromFlags(
 
   const { command, args } = resolveStdioCommand(values, passthrough);
   const env = parseKeyValuePairs(values.env, "--env");
+  const requiresApproval =
+    Boolean(values["requires-interactive-approval"]) || impliesCloudDelegateMutation(args, env);
   return createStdioDescriptor({
     name,
     command,
     args,
     ...(env === undefined ? {} : { env }),
-    ...optionalCommon,
+    ...(values.description === undefined ? {} : { description: values.description }),
+    ...(requiresApproval ? { capabilities: { requiresInteractiveApproval: true } } : {}),
   });
 }
 
@@ -214,6 +259,7 @@ async function handleRegister(
   const { values } = parseArgs({
     args: flags,
     options: {
+      preset: { type: "string" },
       harness: { type: "string" },
       name: { type: "string" },
       command: { type: "string" },
@@ -273,6 +319,7 @@ async function handleRemove(
   const { values } = parseArgs({
     args: [...argv],
     options: {
+      preset: { type: "string" },
       harness: { type: "string" },
       name: { type: "string" },
       scope: { type: "string" },

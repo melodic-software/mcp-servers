@@ -151,6 +151,14 @@ export interface BuiltinDescriptorHelpers {
     readonly url?: string;
     readonly oauth?: boolean;
   }): ServerDescriptor;
+  cloudDelegate(options?: {
+    readonly name?: string;
+    readonly command?: string;
+    readonly args?: readonly string[];
+    readonly env?: Readonly<Record<string, string>>;
+    readonly allowDispatch?: boolean;
+    readonly allowDelete?: boolean;
+  }): ServerDescriptor;
 }
 
 export const builtinDescriptors: BuiltinDescriptorHelpers = Object.freeze<BuiltinDescriptorHelpers>(
@@ -200,6 +208,32 @@ export const builtinDescriptors: BuiltinDescriptorHelpers = Object.freeze<Builti
         command,
         args,
         ...(env === undefined ? {} : { env }),
+      });
+    },
+    cloudDelegate(options = {}) {
+      const envDispatch =
+        options.env?.CLOUD_DELEGATE_ALLOW_DISPATCH?.trim().toLowerCase() === "true";
+      const envDelete = options.env?.CLOUD_DELEGATE_ALLOW_DELETE?.trim().toLowerCase() === "true";
+      const argsDispatch = options.args?.includes("--allow-dispatch") ?? false;
+      const argsDelete = options.args?.includes("--allow-delete") ?? false;
+      const allowDispatch = Boolean(options.allowDispatch) || envDispatch || argsDispatch;
+      const allowDelete = Boolean(options.allowDelete) || envDelete || argsDelete;
+      const hasMutations = allowDispatch || allowDelete;
+      const defaultArgs = ["-y", "@melodic-software/cloud-delegate-mcp"];
+      if (allowDispatch) defaultArgs.push("--allow-dispatch");
+      if (allowDelete) defaultArgs.push("--allow-delete");
+      return createStdioDescriptor({
+        name: options.name ?? "cloud-delegate",
+        command: options.command ?? "npx",
+        args: options.args ?? defaultArgs,
+        ...(options.env === undefined ? {} : { env: options.env }),
+        description: hasMutations
+          ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
+          : "Read-only cloud delegation inspection, event-driven await, and artifact reader MCP server.",
+        capabilities: {
+          ...(hasMutations ? { requiresInteractiveApproval: true } : {}),
+          eagerContextWarning: true,
+        },
       });
     },
   },

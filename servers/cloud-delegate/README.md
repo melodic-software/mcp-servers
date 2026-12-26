@@ -4,13 +4,14 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 
 ## Design
 
-- **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, unified Issue/PR/Run artifact discovery, and **event-driven waiting** (`gh event listen` CloudEvents for PRs, console SSE `/api/events` when configured, and `gh run watch` for workflow runs — zero JS polling loops).
-- **Thin JSON CLI (`cloud-delegate`):** every command emits structured JSON to stdout and returns a non-zero exit code with JSON error output on failure.
-- **Thin MCP server (`cloud-delegate-mcp`):** wraps the same core with zero duplicated business logic and bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`.
+- **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, paginated workflow run job/artifact reads, unified Issue/PR/Run artifact discovery, and **event-driven waiting** (terminal pre-check, console SSE `/api/events?replay=20` when configured, `gh event listen` CloudEvents for PRs, and `gh run watch` for workflow runs — zero JS polling loops).
+- **Thin JSON CLI (`cloud-delegate`):** emits structured JSON to stdout, structured `{ code, error, hint }` diagnostics to stderr, distinct exit codes (`0` OK, `1` runtime/policy error, `2` usage error, `124` `--fail-on-timeout`, `130` aborted via `SIGINT`/`SIGTERM`), and `--version`.
+- **Thin MCP server (`cloud-delegate-mcp`):** wraps the same core with zero duplicated logic, fail-fast startup config validation, request cancellation forwarding, and bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`.
 - **Read-only by default (ADR 0002):**
   - Default mode exposes 5 read-only tools: `list_cloud_targets`, `get_cloud_status`, `await_cloud_event`, `list_cloud_artifacts`, `fetch_cloud_artifact`.
-  - Mutating tools (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`, `delete_cloud_run`) are registered only when `--allow-dispatch` or `CLOUD_DELEGATE_ALLOW_DISPATCH=true` is explicitly provided.
-  - `createCloudDelegateDescriptor({ allowDispatch: true })` declares `requiresInteractiveApproval: true`, so `@melodic-software/harness-registrar` enforces cross-harness write safety on harnesses without verified interactive approval.
+  - Workflow/issue mutation tools (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`) require explicit `--allow-dispatch` or `CLOUD_DELEGATE_ALLOW_DISPATCH=true`.
+  - Irreversible run deletion (`delete_cloud_run`, which permanently destroys run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_ALLOW_DELETE=true` in MCP (and `--confirm` in the CLI).
+  - `createCloudDelegateDescriptor` and `mcp-register --preset cloud-delegate` automatically set `requiresInteractiveApproval: true` whenever `--allow-dispatch`, `--allow-delete`, or their env vars are present.
 
 ## Prerequisites
 
@@ -22,7 +23,7 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 
 ## Configuration
 
-Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at `~/.config/cloud-delegate/config.json`):
+Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at `$XDG_CONFIG_HOME/cloud-delegate/config.json` / `~/.config/cloud-delegate/config.json`):
 
 ```json
 {
@@ -38,46 +39,46 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
 }
 ```
 
-- `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, and run artifact media stream through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
-- When no config file exists at the default path, the server starts cleanly with an empty allowlist (all repo-scoped calls fail closed). If an explicit `CLOUD_DELEGATE_CONFIG` or `--config` path is missing, startup fails loudly.
+- `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, SSE event waits, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
+- When no config file exists at the default path, the server starts cleanly with an empty allowlist (all repo-scoped calls fail closed). If an explicit `CLOUD_DELEGATE_CONFIG` or `--config` path is missing or invalid, startup fails immediately.
 
 ## CLI Examples
 
 ```bash
+cloud-delegate --version
 cloud-delegate targets
 cloud-delegate dispatch --repo acme/demo-app --workflow on-ad-hoc-agent.yml --input task="Audit dependencies"
-cloud-delegate delegate --repo acme/demo-app --parent 42 --title "Audit build graph" --body "Produce summary artifact" --workflow on-ad-hoc-agent.yml
-cloud-delegate await --repo acme/demo-app --kind run --id 987654321 --timeout 600
+cloud-delegate delegate --repo acme/demo-app --parent 42 --title "Audit build graph" --body-file - --trigger-label run-agent --workflow on-ad-hoc-agent.yml --issue-number-key issue-number
+cloud-delegate delegate --repo acme/demo-app --title "Draft tracker" --body "Track follow-ups" --no-issue-number-input
+cloud-delegate await --repo acme/demo-app --kind run --id 987654321 --timeout 600 --no-status --fail-on-timeout
 cloud-delegate artifacts --repo acme/demo-app --kind issue --id 42
 cloud-delegate fetch-artifact --repo acme/demo-app --kind issue --id 42 --artifact 1
+cloud-delegate delete --repo acme/demo-app --run 987654321 --confirm
 ```
 
 ## Multi-Harness Registration
 
-Use `@melodic-software/harness-registrar` (`mcp-register`) to register `cloud-delegate-mcp` cleanly across harnesses:
+Use `@melodic-software/harness-registrar` (`mcp-register --preset cloud-delegate`) to register `cloud-delegate-mcp` cleanly across harnesses with automatic ADR 0002 write-safety detection:
 
 ```bash
 # Antigravity (toggleable local plugin, read-only default)
 mcp-register register \
+  --preset cloud-delegate \
   --harness antigravity \
   --mode plugin \
-  --name cloud-delegate \
-  --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json \
-  -- npx -y @melodic-software/cloud-delegate-mcp
+  --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json
 
 # Claude Code (opt-in dispatch enabled; Claude Code supports interactive approval)
 mcp-register register \
+  --preset cloud-delegate \
   --harness claude-code \
   --scope user \
-  --name cloud-delegate \
-  --requires-interactive-approval \
   --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json \
   -- npx -y @melodic-software/cloud-delegate-mcp --allow-dispatch
 
-# Codex (read-only default; add --requires-interactive-approval --unsafe-allow-unverified-write to opt into dispatch)
+# Codex (read-only default; add --unsafe-allow-unverified-write if enabling --allow-dispatch)
 mcp-register register \
+  --preset cloud-delegate \
   --harness codex \
-  --name cloud-delegate \
-  --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json \
-  -- npx -y @melodic-software/cloud-delegate-mcp
+  --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json
 ```

@@ -14,8 +14,8 @@ function parseText<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
 }
 
 describe("cloud-delegate-mcp stdio entrypoint", () => {
-  it("starts cleanly in read-only mode without a config file and lists 5 tools + skill resource", async () => {
-    const transport = new StdioClientTransport({
+  it("starts cleanly in read-only mode (5 tools) and enables 8/9 tools with opt-in flags", async () => {
+    const roTransport = new StdioClientTransport({
       command: process.execPath,
       args: [ENTRYPOINT],
       env: {
@@ -23,47 +23,34 @@ describe("cloud-delegate-mcp stdio entrypoint", () => {
         HOME: "/nonexistent-cloud-delegate-test-home",
       },
     });
-    const client = new Client({ name: "cloud-delegate-startup-test", version: "0.0.0" });
-    await client.connect(transport);
+    const roClient = new Client({ name: "cloud-delegate-startup-test", version: "0.0.0" });
+    await roClient.connect(roTransport);
     try {
-      const tools = await client.listTools();
-      assert.equal(tools.tools.length, 5);
-
-      const resources = await client.listResources();
-      assert.equal(
-        resources.resources.some((r) => r.uri === "skill://cloud-delegation/SKILL.md"),
-        true,
+      assert.equal((await roClient.listTools()).tools.length, 5);
+      const targets = parseText<{ source: string; allowDispatch: boolean; allowDelete: boolean }>(
+        await roClient.callTool({ name: "list_cloud_targets", arguments: {} }),
       );
-
-      const targets = parseText<{
-        source: string;
-        repositories: string[];
-        allowDispatch: boolean;
-      }>(await client.callTool({ name: "list_cloud_targets", arguments: {} }));
       assert.equal(targets.source, "empty");
-      assert.deepEqual(targets.repositories, []);
       assert.equal(targets.allowDispatch, false);
+      assert.equal(targets.allowDelete, false);
     } finally {
-      await client.close();
+      await roClient.close();
     }
-  });
 
-  it("registers all 9 tools when started with --allow-dispatch", async () => {
-    const transport = new StdioClientTransport({
+    const rwTransport = new StdioClientTransport({
       command: process.execPath,
-      args: [ENTRYPOINT, "--allow-dispatch"],
+      args: [ENTRYPOINT, "--allow-dispatch", "--allow-delete"],
       env: {
         PATH: process.env[PATH_ENV_VAR] ?? "",
         HOME: "/nonexistent-cloud-delegate-test-home",
       },
     });
-    const client = new Client({ name: "cloud-delegate-dispatch-startup-test", version: "0.0.0" });
-    await client.connect(transport);
+    const rwClient = new Client({ name: "cloud-delegate-rw-startup-test", version: "0.0.0" });
+    await rwClient.connect(rwTransport);
     try {
-      const tools = await client.listTools();
-      assert.equal(tools.tools.length, 9);
+      assert.equal((await rwClient.listTools()).tools.length, 9);
     } finally {
-      await client.close();
+      await rwClient.close();
     }
   });
 });

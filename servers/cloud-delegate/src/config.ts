@@ -4,8 +4,11 @@ import { join } from "node:path";
 
 import { z } from "zod";
 
+import { CloudDelegateError } from "./errors.ts";
+
 export const CONFIG_ENV_VAR = "CLOUD_DELEGATE_CONFIG";
 export const ALLOW_DISPATCH_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DISPATCH";
+export const ALLOW_DELETE_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DELETE";
 export const DEFAULT_GH_COMMAND = "gh";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([
@@ -43,18 +46,29 @@ function validateLoopbackConsoleUrl(rawUrl: string): string {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(`Invalid consoleUrl "${rawUrl}": must be a valid loopback HTTP URL.`);
+    throw new CloudDelegateError(
+      "CONFIG_INVALID",
+      `Invalid consoleUrl "${rawUrl}": must be a valid loopback HTTP URL.`,
+      "Use a loopback origin such as http://127.0.0.1:8775.",
+    );
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Invalid consoleUrl "${rawUrl}": protocol must be http or https.`);
+    throw new CloudDelegateError(
+      "CONFIG_INVALID",
+      `Invalid consoleUrl "${rawUrl}": protocol must be http or https.`,
+    );
   }
   if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error(
+    throw new CloudDelegateError(
+      "CONFIG_INVALID",
       `Invalid consoleUrl "${rawUrl}": only loopback hosts (127.0.0.1, localhost, [::1]) are permitted.`,
     );
   }
   if (parsed.username !== "" || parsed.password !== "") {
-    throw new Error(`Invalid consoleUrl "${rawUrl}": embedded credentials are forbidden.`);
+    throw new CloudDelegateError(
+      "CONFIG_INVALID",
+      `Invalid consoleUrl "${rawUrl}": embedded credentials are forbidden.`,
+    );
   }
   return parsed.origin;
 }
@@ -80,19 +94,31 @@ export function parseCloudDelegateConfig(
     decoded = JSON.parse(rawJson);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid cloud-delegate config JSON: ${detail}`);
+    throw new CloudDelegateError(
+      "CONFIG_INVALID",
+      `Invalid cloud-delegate config JSON: ${detail}`,
+      "Fix JSON syntax in your cloud-delegate config file.",
+    );
   }
 
   const parsed = RawConfigSchema.safeParse(decoded);
   if (!parsed.success) {
-    throw new Error(
-      `Invalid cloud-delegate config: ${parsed.error.issues[0]?.message ?? "schema"}`,
+    const summary = parsed.error.issues
+      .map((issue) => {
+        const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+        return `${path}${issue.message}`;
+      })
+      .join("; ");
+    throw new CloudDelegateError(
+      "CONFIG_INVALID",
+      `Invalid cloud-delegate config (${parsed.error.issues.length} issue(s)): ${summary}`,
+      'Ensure config JSON contains non-empty "repositories" in owner/name format.',
     );
   }
 
   const ghCommand = (parsed.data.ghCommand ?? DEFAULT_GH_COMMAND).trim();
   if (ghCommand === "" || UNSAFE_CMD_CHARS.test(ghCommand)) {
-    throw new Error("Invalid ghCommand in cloud-delegate config.");
+    throw new CloudDelegateError("CONFIG_INVALID", "Invalid ghCommand in cloud-delegate config.");
   }
 
   const repositories = dedupeCaseInsensitive(parsed.data.repositories, "repository");
@@ -120,7 +146,10 @@ function dedupeCaseInsensitive(values: readonly string[], label: string): string
   for (const value of values) {
     const key = value.toLowerCase();
     if (seen.has(key)) {
-      throw new Error(`Duplicate ${label} in cloud-delegate config: ${value}`);
+      throw new CloudDelegateError(
+        "CONFIG_INVALID",
+        `Duplicate ${label} in cloud-delegate config: ${value}`,
+      );
     }
     seen.add(key);
     out.push(value);
@@ -134,12 +163,24 @@ export function assertRepositoryAllowed(
 ): string {
   const trimmed = repository.trim();
   if (!VALID_REPO.test(trimmed) || trimmed.includes("..")) {
-    throw new Error(`Invalid repository "${repository}": expected owner/name.`);
+    throw new CloudDelegateError(
+      "USAGE",
+      `Invalid repository "${repository}": expected owner/name.`,
+      "Pass a repository in owner/name format, e.g. acme/demo-app.",
+    );
   }
   const match = config.repositories.find((r) => r.toLowerCase() === trimmed.toLowerCase());
   if (match === undefined) {
-    throw new Error(
+    const location =
+      config.configPath ?? "~/.config/cloud-delegate/config.json (or $CLOUD_DELEGATE_CONFIG)";
+    const hint =
+      config.repositories.length === 0
+        ? `No allowlisted repositories loaded. Create ${location}, set ${CONFIG_ENV_VAR}, and run "cloud-delegate targets" to verify.`
+        : `Add "${trimmed}" to "repositories" in ${location} or choose one of: ${config.repositories.join(", ")}.`;
+    throw new CloudDelegateError(
+      "ALLOWLIST_DENIED",
       `Repository "${trimmed}" is not in the configured allowlist (${config.repositories.length} configured).`,
+      hint,
     );
   }
   return match;
@@ -151,11 +192,19 @@ export function assertWorkflowAllowed(
 ): string {
   const trimmed = workflow.trim();
   if (!VALID_WORKFLOW.test(trimmed) || trimmed.includes("..")) {
-    throw new Error(`Invalid workflow "${workflow}": expected a .yml or .yaml filename.`);
+    throw new CloudDelegateError(
+      "USAGE",
+      `Invalid workflow "${workflow}": expected a .yml or .yaml filename.`,
+      `Allowed workflows: ${config.allowedWorkflows.join(", ")}.`,
+    );
   }
   const match = config.allowedWorkflows.find((w) => w.toLowerCase() === trimmed.toLowerCase());
   if (match === undefined) {
-    throw new Error(`Workflow "${trimmed}" is not in the configured workflow allowlist.`);
+    throw new CloudDelegateError(
+      "ALLOWLIST_DENIED",
+      `Workflow "${trimmed}" is not in the configured workflow allowlist.`,
+      `Allowed workflows: ${config.allowedWorkflows.join(", ")}. Run "cloud-delegate targets" to inspect config.`,
+    );
   }
   return match;
 }
@@ -185,6 +234,10 @@ export interface LoadCloudDelegateConfigOptions {
 }
 
 function defaultConfigPath(env: ConfigEnvPort = defaultEnvPort): string {
+  const xdg = env.get("XDG_CONFIG_HOME")?.trim();
+  if (xdg !== undefined && xdg !== "") {
+    return join(xdg, "cloud-delegate", "config.json");
+  }
   return join(env.homedir(), ".config", "cloud-delegate", "config.json");
 }
 
@@ -200,10 +253,15 @@ export async function loadCloudDelegateConfig(
 
   if (raw === undefined) {
     if (explicitPath !== undefined && explicitPath !== "") {
-      throw new Error(`Configured cloud-delegate config file not found: ${explicitPath}`);
+      throw new CloudDelegateError(
+        "CONFIG_NOT_FOUND",
+        `Configured cloud-delegate config file not found: ${explicitPath}`,
+        `Verify the path passed to --config or ${CONFIG_ENV_VAR}.`,
+      );
     }
     return {
       source: "empty",
+      configPath: targetPath,
       repositories: [],
       allowedWorkflows: [...DEFAULT_ALLOWED_WORKFLOWS],
       ghCommand: DEFAULT_GH_COMMAND,

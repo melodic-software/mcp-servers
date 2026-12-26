@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import {
+  ALLOW_DELETE_ENV_VAR,
   ALLOW_DISPATCH_ENV_VAR,
   type ConfigEnvPort,
   type ConfigFsPort,
@@ -14,7 +15,8 @@ import {
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
 import { type CloudDelegateService, createCloudDelegateService } from "./core.ts";
-import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./ports.ts";
+import { formatDiagnosticError } from "./errors.ts";
+import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./port-types.ts";
 import { errorResponse, jsonResponse } from "./response.ts";
 import { writeStderr } from "./stderr.ts";
 
@@ -26,7 +28,8 @@ export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta
 const SERVER_INSTRUCTIONS =
   "Harness- and vendor-agnostic cloud workflow delegation over allowlisted repositories. " +
   "Exposes read-only status, event-driven await (zero polling), and artifact tools by default; " +
-  "workflow dispatch, issue delegation, and run cancellation/deletion require explicit opt-in.";
+  "workflow dispatch, issue delegation, and run cancellation require --allow-dispatch, and " +
+  "irreversible run deletion requires explicit --allow-delete.";
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -60,6 +63,7 @@ const TargetKindSchema = z.enum(["issue", "pr", "run"]);
 
 export interface CreateCloudDelegateServerOptions {
   readonly allowDispatch?: boolean | undefined;
+  readonly allowDelete?: boolean | undefined;
   readonly config?: ResolvedCloudDelegateConfig | undefined;
   readonly configPath?: string | undefined;
   readonly fs?: ConfigFsPort | undefined;
@@ -83,6 +87,7 @@ export function createCloudDelegateServer(
   );
 
   const allowDispatch = Boolean(options.allowDispatch);
+  const allowDelete = Boolean(options.allowDelete);
 
   const resolveService = async (): Promise<CloudDelegateService> => {
     const config =
@@ -106,7 +111,7 @@ export function createCloudDelegateServer(
       const service = await resolveService();
       return jsonResponse(await fn(service));
     } catch (error) {
-      return errorResponse(error instanceof Error ? error.message : String(error));
+      return errorResponse(formatDiagnosticError(error));
     }
   };
 
@@ -118,7 +123,7 @@ export function createCloudDelegateServer(
       inputSchema: {},
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    () => runTool((service) => ({ ...service.listTargets(), allowDispatch })),
+    () => runTool((service) => ({ ...service.listTargets(), allowDispatch, allowDelete })),
   );
 
   server.registerTool(
@@ -165,7 +170,7 @@ export function createCloudDelegateServer(
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    ({ repository, kind, id, events, timeoutSeconds, fetchStatusAfter }) =>
+    ({ repository, kind, id, events, timeoutSeconds, fetchStatusAfter }, extra) =>
       runTool((service) =>
         service.awaitEvent({
           repository,
@@ -174,6 +179,7 @@ export function createCloudDelegateServer(
           events,
           timeoutSeconds,
           fetchStatusAfter,
+          signal: extra.signal,
         }),
       ),
   );
@@ -272,7 +278,13 @@ export function createCloudDelegateServer(
           includeIssueNumberInput: z
             .boolean()
             .optional()
-            .describe("When true (default), injects issue_number into dispatched workflow inputs."),
+            .describe(
+              'When true (default), injects "issue-number" (or issueNumberInputKey) into dispatched workflow inputs.',
+            ),
+          issueNumberInputKey: z
+            .string()
+            .optional()
+            .describe('Workflow input key for the created issue number (default: "issue-number").'),
         },
         annotations: DISPATCH_ANNOTATIONS,
       },
@@ -291,14 +303,17 @@ export function createCloudDelegateServer(
       },
       ({ repository, runId }) => runTool((service) => service.cancelRun({ repository, runId })),
     );
+  }
 
+  if (allowDelete) {
     server.registerTool(
       "delete_cloud_run",
       {
-        description: "Deletes a completed Actions workflow run on an allowlisted repository.",
+        description:
+          "IRREVERSIBLE: Permanently deletes a completed Actions workflow run and destroys all its logs and artifacts on an allowlisted repository.",
         inputSchema: {
           repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
-          runId: z.number().int().positive().describe("Workflow run ID to delete."),
+          runId: z.number().int().positive().describe("Workflow run ID to permanently delete."),
         },
         annotations: DELETE_ANNOTATIONS,
       },
@@ -330,34 +345,41 @@ export interface CreateCloudDelegateDescriptorOptions {
   readonly args?: readonly string[] | undefined;
   readonly env?: Readonly<Record<string, string>> | undefined;
   readonly allowDispatch?: boolean | undefined;
+  readonly allowDelete?: boolean | undefined;
 }
 
 export function createCloudDelegateDescriptor(
   options: CreateCloudDelegateDescriptorOptions = {},
 ): ServerDescriptor {
   const envAllowsDispatch = options.env?.[ALLOW_DISPATCH_ENV_VAR]?.trim().toLowerCase() === "true";
+  const envAllowsDelete = options.env?.[ALLOW_DELETE_ENV_VAR]?.trim().toLowerCase() === "true";
   const argsAllowDispatch = options.args?.includes("--allow-dispatch") ?? false;
+  const argsAllowDelete = options.args?.includes("--allow-delete") ?? false;
   const allowDispatch = Boolean(options.allowDispatch) || envAllowsDispatch || argsAllowDispatch;
-  const defaultArgs = allowDispatch
-    ? ["-y", "@melodic-software/cloud-delegate-mcp", "--allow-dispatch"]
-    : ["-y", "@melodic-software/cloud-delegate-mcp"];
+  const allowDelete = Boolean(options.allowDelete) || envAllowsDelete || argsAllowDelete;
+  const hasMutations = allowDispatch || allowDelete;
+
+  const defaultArgs = ["-y", "@melodic-software/cloud-delegate-mcp"];
+  if (allowDispatch) defaultArgs.push("--allow-dispatch");
+  if (allowDelete) defaultArgs.push("--allow-delete");
 
   return createStdioDescriptor({
     name: options.name ?? "cloud-delegate",
     command: options.command ?? "npx",
     args: options.args ?? defaultArgs,
     ...(options.env === undefined ? {} : { env: options.env }),
-    description: allowDispatch
+    description: hasMutations
       ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
       : "Read-only cloud delegation inspection, event-driven await, and artifact reader MCP server.",
     capabilities: {
-      ...(allowDispatch ? { requiresInteractiveApproval: true } : {}),
+      ...(hasMutations ? { requiresInteractiveApproval: true } : {}),
       eagerContextWarning: true,
     },
   });
 }
 
 export {
+  ALLOW_DELETE_ENV_VAR,
   ALLOW_DISPATCH_ENV_VAR,
   CONFIG_ENV_VAR,
   DEFAULT_ALLOWED_WORKFLOWS,
@@ -371,6 +393,8 @@ export {
   type AwaitCloudEventInput,
   type AwaitCloudEventResult,
   buildGitHubResourceUrl,
+  CloudDelegateError,
+  type CloudDelegateErrorCode,
   type CloudDelegateService,
   type CloudRunActionInput,
   type CloudStatusResult,

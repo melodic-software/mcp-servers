@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import {
   type ConfigEnvPort,
   type ConfigFsPort,
@@ -9,11 +11,15 @@ import {
   type CloudTargetKind,
   createCloudDelegateService,
 } from "./core.ts";
-import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./ports.ts";
+import { CloudDelegateError, exitCodeForError, formatDiagnosticError } from "./errors.ts";
+import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./port-types.ts";
+
+export const CLI_VERSION = "0.1.0";
 
 export interface CliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
+  readonly readStdin?: (() => Promise<string>) | undefined;
 }
 
 export interface RunCliOptions {
@@ -24,6 +30,7 @@ export interface RunCliOptions {
   readonly console?: ConsolePort | undefined;
   readonly exec?: ExecPort | undefined;
   readonly fetchImpl?: FetchPort | undefined;
+  readonly signal?: AbortSignal | undefined;
   readonly io?: CliIo | undefined;
 }
 
@@ -33,32 +40,77 @@ interface ParsedFlags {
   readonly booleans: ReadonlySet<string>;
 }
 
-const HELP_TEXT = `cloud-delegate — Harness-agnostic JSON CLI for cloud workflow delegation
+export const HELP_TEXT = `cloud-delegate ${CLI_VERSION} — Harness-agnostic JSON CLI for cloud workflow delegation
 
 Usage:
   cloud-delegate <command> [options]
 
 Global options:
   --config <path>          Explicit config file (overrides CLOUD_DELEGATE_CONFIG)
+  -V, --version            Show version
   -h, --help               Show this help text
 
 Commands:
   targets
   dispatch       --repo <o/r> --workflow <file.yml> [--ref main] [--input k=v ...]
-  delegate       --repo <o/r> --title <text> [--body <text>] [--label <l> ...]
-                 [--parent <num>] [--trigger-label <l> ...] [--workflow <file.yml>]
-                 [--ref main] [--input k=v ...]
+  delegate       --repo <o/r> --title <text> [--body <text> | --body-file <path|->]
+                 [--label <l> ...] [--parent <num>] [--trigger-label <l> ...]
+                 [--workflow <file.yml>] [--ref main] [--input k=v ...]
+                 [--no-issue-number-input] [--issue-number-key <key>]
   status         --repo <o/r> --kind <issue|pr|run> --id <num>
   await          --repo <o/r> --kind <issue|pr|run> --id <num>
-                 [--event <name> ...] [--timeout <sec>] [--no-status]
+                 [--event <name> ...] [--timeout <sec>] [--no-status] [--fail-on-timeout]
   artifacts      --repo <o/r> --kind <issue|pr|run> --id <num>
   fetch-artifact --repo <o/r> --kind <issue|pr|run> --id <num> --artifact <num> [--entry <path>]
   cancel         --repo <o/r> --run <num>
-  delete         --repo <o/r> --run <num>
+  delete         --repo <o/r> --run <num> --confirm   (IRREVERSIBLE: permanently deletes run logs & artifacts)
 `;
 
 const MULTI_FLAGS = new Set(["input", "label", "trigger-label", "event"]);
-const BOOLEAN_FLAGS = new Set(["help", "no-status", "no-issue-number-input"]);
+const BOOLEAN_FLAGS = new Set([
+  "help",
+  "version",
+  "no-status",
+  "no-issue-number-input",
+  "fail-on-timeout",
+  "confirm",
+]);
+const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
+  targets: new Set(["config", "help", "version"]),
+  dispatch: new Set(["config", "help", "repo", "workflow", "ref", "input"]),
+  delegate: new Set([
+    "config",
+    "help",
+    "repo",
+    "title",
+    "body",
+    "body-file",
+    "label",
+    "parent",
+    "trigger-label",
+    "workflow",
+    "ref",
+    "input",
+    "no-issue-number-input",
+    "issue-number-key",
+  ]),
+  status: new Set(["config", "help", "repo", "kind", "id"]),
+  await: new Set([
+    "config",
+    "help",
+    "repo",
+    "kind",
+    "id",
+    "event",
+    "timeout",
+    "no-status",
+    "fail-on-timeout",
+  ]),
+  artifacts: new Set(["config", "help", "repo", "kind", "id"]),
+  "fetch-artifact": new Set(["config", "help", "repo", "kind", "id", "artifact", "entry"]),
+  cancel: new Set(["config", "help", "repo", "run"]),
+  delete: new Set(["config", "help", "repo", "run", "confirm"]),
+});
 
 function consumeFlagValue(
   args: readonly string[],
@@ -71,8 +123,8 @@ function consumeFlagValue(
   }
   const key = token.slice(2);
   const next = args[index + 1];
-  if (next === undefined || next.startsWith("--")) {
-    throw new Error(`Missing value for flag --${key}`);
+  if (next === undefined) {
+    throw new CloudDelegateError("USAGE", `Missing value for flag --${key}`);
   }
   return { value: next, consumedNext: true };
 }
@@ -92,22 +144,58 @@ function recordFlagValue(
   singles.set(key, value);
 }
 
-function parseFlags(args: readonly string[]): ParsedFlags {
+function assertFlagAllowed(command: string, key: string): void {
+  const allowed = ALLOWED_FLAGS_BY_COMMAND[command];
+  if (allowed !== undefined && !allowed.has(key)) {
+    throw new CloudDelegateError(
+      "USAGE",
+      `Unknown flag "--${key}" for command "${command}".`,
+      `Valid flags for ${command}: ${[...allowed].map((f) => `--${f}`).join(", ")}.`,
+    );
+  }
+}
+
+function resolveFlagKey(token: string): { readonly key: string; readonly eqIndex: number } {
+  if (!token.startsWith("--")) {
+    throw new CloudDelegateError("USAGE", `Unexpected positional argument: "${token}"`);
+  }
+  const eqIndex = token.indexOf("=");
+  const key = eqIndex >= 0 ? token.slice(2, eqIndex) : token.slice(2);
+  return { key, eqIndex };
+}
+
+function assertNoTrailingPositionals(args: readonly string[], index: number): void {
+  if (index < args.length - 1) {
+    throw new CloudDelegateError(
+      "USAGE",
+      `Unexpected positional arguments after "--": ${args.slice(index + 1).join(" ")}`,
+    );
+  }
+}
+
+const SHORT_BOOLEAN_FLAGS: Readonly<Record<string, string>> = Object.freeze({
+  "-h": "help",
+  "-V": "version",
+});
+
+function parseFlags(command: string, args: readonly string[]): ParsedFlags {
   const singles = new Map<string, string>();
   const multis = new Map<string, string[]>();
   const booleans = new Set<string>();
 
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i] ?? "";
-    if (token === "-h" || token === "--help") {
-      booleans.add("help");
+    if (token === "--") {
+      assertNoTrailingPositionals(args, i);
+      break;
+    }
+    const shortFlag = SHORT_BOOLEAN_FLAGS[token];
+    if (shortFlag !== undefined) {
+      booleans.add(shortFlag);
       continue;
     }
-    if (!token.startsWith("--")) {
-      throw new Error(`Unexpected positional argument: "${token}"`);
-    }
-    const eqIndex = token.indexOf("=");
-    const key = eqIndex >= 0 ? token.slice(2, eqIndex) : token.slice(2);
+    const { key, eqIndex } = resolveFlagKey(token);
+    assertFlagAllowed(command, key);
     if (BOOLEAN_FLAGS.has(key)) {
       booleans.add(key);
       continue;
@@ -123,18 +211,24 @@ function parseFlags(args: readonly string[]): ParsedFlags {
 function requireString(flags: ParsedFlags, name: string): string {
   const value = flags.singles.get(name);
   if (value === undefined || value.trim() === "") {
-    throw new Error(`Missing required option --${name}`);
+    throw new CloudDelegateError("USAGE", `Missing required option --${name}`);
   }
   return value;
 }
 
 function parseIntFlag(raw: string, name: string): number {
   if (!/^\d+$/.test(raw.trim())) {
-    throw new Error(`Option --${name} must be a positive integer; got "${raw}"`);
+    throw new CloudDelegateError(
+      "USAGE",
+      `Option --${name} must be a positive integer; got "${raw}"`,
+    );
   }
   const value = Number.parseInt(raw.trim(), 10);
   if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`Option --${name} must be a positive integer; got "${raw}"`);
+    throw new CloudDelegateError(
+      "USAGE",
+      `Option --${name} must be a positive integer; got "${raw}"`,
+    );
   }
   return value;
 }
@@ -142,7 +236,7 @@ function parseIntFlag(raw: string, name: string): number {
 function requireKind(flags: ParsedFlags): CloudTargetKind {
   const kind = requireString(flags, "kind");
   if (kind !== "issue" && kind !== "pr" && kind !== "run") {
-    throw new Error(`Invalid --kind "${kind}": expected issue, pr, or run.`);
+    throw new CloudDelegateError("USAGE", `Invalid --kind "${kind}": expected issue, pr, or run.`);
   }
   return kind;
 }
@@ -153,95 +247,157 @@ function parseKeyValuePairs(pairs: readonly string[] | undefined): Record<string
   for (const pair of pairs) {
     const idx = pair.indexOf("=");
     if (idx <= 0) {
-      throw new Error(`Invalid --input "${pair}": expected key=value.`);
+      throw new CloudDelegateError("USAGE", `Invalid --input "${pair}": expected key=value.`);
     }
     out[pair.slice(0, idx)] = pair.slice(idx + 1);
   }
   return out;
 }
 
+async function readProcessStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function resolveDelegateBody(flags: ParsedFlags, io: CliIo): Promise<string> {
+  const bodyFile = flags.singles.get("body-file");
+  const inlineBody = flags.singles.get("body");
+  if (bodyFile !== undefined && inlineBody !== undefined) {
+    throw new CloudDelegateError("USAGE", "Specify either --body or --body-file, not both.");
+  }
+  if (bodyFile === undefined) return inlineBody ?? "";
+  if (bodyFile === "-") {
+    return (io.readStdin ?? readProcessStdin)();
+  }
+  return readFile(bodyFile, "utf8");
+}
+
 async function executeCommand(
   service: CloudDelegateService,
   command: string,
   flags: ParsedFlags,
-): Promise<unknown> {
+  context: { readonly io: CliIo; readonly signal?: AbortSignal | undefined },
+): Promise<{ readonly data: unknown; readonly exitCode: number }> {
   switch (command) {
     case "targets":
-      return service.listTargets();
+      return { data: service.listTargets(), exitCode: 0 };
 
     case "dispatch":
-      return service.dispatchWorkflow({
-        repository: requireString(flags, "repo"),
-        workflow: requireString(flags, "workflow"),
-        ref: flags.singles.get("ref"),
-        inputs: parseKeyValuePairs(flags.multis.get("input")),
-      });
+      return {
+        data: await service.dispatchWorkflow({
+          repository: requireString(flags, "repo"),
+          workflow: requireString(flags, "workflow"),
+          ref: flags.singles.get("ref"),
+          inputs: parseKeyValuePairs(flags.multis.get("input")),
+        }),
+        exitCode: 0,
+      };
 
     case "delegate": {
       const parentRaw = flags.singles.get("parent");
-      return service.delegateIssue({
-        repository: requireString(flags, "repo"),
-        title: requireString(flags, "title"),
-        body: flags.singles.get("body") ?? "",
-        labels: flags.multis.get("label"),
-        parentIssueNumber: parentRaw === undefined ? undefined : parseIntFlag(parentRaw, "parent"),
-        triggerLabels: flags.multis.get("trigger-label"),
-        workflow: flags.singles.get("workflow"),
-        ref: flags.singles.get("ref"),
-        inputs: parseKeyValuePairs(flags.multis.get("input")),
-        includeIssueNumberInput: !flags.booleans.has("no-issue-number-input"),
-      });
+      const body = await resolveDelegateBody(flags, context.io);
+      return {
+        data: await service.delegateIssue({
+          repository: requireString(flags, "repo"),
+          title: requireString(flags, "title"),
+          body,
+          labels: flags.multis.get("label"),
+          parentIssueNumber:
+            parentRaw === undefined ? undefined : parseIntFlag(parentRaw, "parent"),
+          triggerLabels: flags.multis.get("trigger-label"),
+          workflow: flags.singles.get("workflow"),
+          ref: flags.singles.get("ref"),
+          inputs: parseKeyValuePairs(flags.multis.get("input")),
+          includeIssueNumberInput: !flags.booleans.has("no-issue-number-input"),
+          issueNumberInputKey: flags.singles.get("issue-number-key"),
+        }),
+        exitCode: 0,
+      };
     }
 
     case "status":
-      return service.getStatus({
-        repository: requireString(flags, "repo"),
-        kind: requireKind(flags),
-        id: parseIntFlag(requireString(flags, "id"), "id"),
-      });
+      return {
+        data: await service.getStatus({
+          repository: requireString(flags, "repo"),
+          kind: requireKind(flags),
+          id: parseIntFlag(requireString(flags, "id"), "id"),
+        }),
+        exitCode: 0,
+      };
 
     case "await": {
       const timeoutRaw = flags.singles.get("timeout");
-      return service.awaitEvent({
+      const waited = await service.awaitEvent({
         repository: requireString(flags, "repo"),
         kind: requireKind(flags),
         id: parseIntFlag(requireString(flags, "id"), "id"),
         events: flags.multis.get("event"),
         timeoutSeconds: timeoutRaw === undefined ? undefined : parseIntFlag(timeoutRaw, "timeout"),
         fetchStatusAfter: !flags.booleans.has("no-status"),
+        signal: context.signal,
       });
+      const exitCode = waited.timedOut && flags.booleans.has("fail-on-timeout") ? 124 : 0;
+      return { data: waited, exitCode };
     }
 
     case "artifacts":
-      return service.listArtifacts({
-        repository: requireString(flags, "repo"),
-        kind: requireKind(flags),
-        id: parseIntFlag(requireString(flags, "id"), "id"),
-      });
+      return {
+        data: await service.listArtifacts({
+          repository: requireString(flags, "repo"),
+          kind: requireKind(flags),
+          id: parseIntFlag(requireString(flags, "id"), "id"),
+        }),
+        exitCode: 0,
+      };
 
     case "fetch-artifact":
-      return service.fetchArtifact({
-        repository: requireString(flags, "repo"),
-        kind: requireKind(flags),
-        id: parseIntFlag(requireString(flags, "id"), "id"),
-        artifactId: parseIntFlag(requireString(flags, "artifact"), "artifact"),
-        entry: flags.singles.get("entry"),
-      });
+      return {
+        data: await service.fetchArtifact({
+          repository: requireString(flags, "repo"),
+          kind: requireKind(flags),
+          id: parseIntFlag(requireString(flags, "id"), "id"),
+          artifactId: parseIntFlag(requireString(flags, "artifact"), "artifact"),
+          entry: flags.singles.get("entry"),
+        }),
+        exitCode: 0,
+      };
 
     case "cancel":
-      return service.cancelRun({
-        repository: requireString(flags, "repo"),
-        runId: parseIntFlag(requireString(flags, "run"), "run"),
-      });
+      return {
+        data: await service.cancelRun({
+          repository: requireString(flags, "repo"),
+          runId: parseIntFlag(requireString(flags, "run"), "run"),
+        }),
+        exitCode: 0,
+      };
 
-    case "delete":
-      return service.deleteRun({
-        repository: requireString(flags, "repo"),
-        runId: parseIntFlag(requireString(flags, "run"), "run"),
-      });
+    case "delete": {
+      const runId = parseIntFlag(requireString(flags, "run"), "run");
+      if (!flags.booleans.has("confirm")) {
+        throw new CloudDelegateError(
+          "CONFIRMATION_REQUIRED",
+          `Refusing irreversible deletion of workflow run ${runId} without --confirm.`,
+          "Deleting a workflow run permanently destroys its logs and artifacts. Re-run with --confirm to proceed.",
+        );
+      }
+      return {
+        data: await service.deleteRun({
+          repository: requireString(flags, "repo"),
+          runId,
+        }),
+        exitCode: 0,
+      };
+    }
 
     default:
-      throw new Error(`Unknown command "${command}". Run "cloud-delegate --help" for usage.`);
+      throw new CloudDelegateError(
+        "USAGE",
+        `Unknown command "${command}".`,
+        'Run "cloud-delegate --help" for usage.',
+      );
   }
 }
 
@@ -262,12 +418,27 @@ export async function runCli(
     io.stdout(HELP_TEXT);
     return 0;
   }
+  if (argv[0] === "-V" || argv[0] === "--version") {
+    io.stdout(`cloud-delegate ${CLI_VERSION}\n`);
+    return 0;
+  }
 
   try {
     const command = argv[0] ?? "";
-    const flags = parseFlags(argv.slice(1));
+    if (!Object.hasOwn(ALLOWED_FLAGS_BY_COMMAND, command)) {
+      throw new CloudDelegateError(
+        "USAGE",
+        `Unknown command "${command}".`,
+        'Run "cloud-delegate --help" for usage.',
+      );
+    }
+    const flags = parseFlags(command, argv.slice(1));
     if (flags.booleans.has("help")) {
       io.stdout(HELP_TEXT);
+      return 0;
+    }
+    if (flags.booleans.has("version")) {
+      io.stdout(`cloud-delegate ${CLI_VERSION}\n`);
       return 0;
     }
 
@@ -287,12 +458,14 @@ export async function runCli(
       fetchImpl: options.fetchImpl,
     });
 
-    const result = await executeCommand(service, command, flags);
-    io.stdout(`${JSON.stringify(result, null, 2)}\n`);
-    return 0;
+    const { data, exitCode } = await executeCommand(service, command, flags, {
+      io,
+      signal: options.signal,
+    });
+    io.stdout(`${JSON.stringify(data, null, 2)}\n`);
+    return exitCode;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`${JSON.stringify({ error: message })}\n`);
-    return 1;
+    io.stderr(`${JSON.stringify(formatDiagnosticError(error))}\n`);
+    return exitCodeForError(error);
   }
 }
