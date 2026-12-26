@@ -365,4 +365,55 @@ describe("createCloudDelegateService", () => {
       (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
     );
   });
+
+  it("validates contextRepos and prefetchUrls in delegateIssue before creating any issue", async () => {
+    const { port, calls } = createStubGitHubPort("in_progress", {
+      "acme/demo-app": { id: 10, visibility: "public", isPrivate: false },
+      "acme/secret-lib": { id: 302, visibility: "private", isPrivate: true },
+      "acme/public-lib": { id: 301, visibility: "public", isPrivate: false },
+    });
+    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+
+    await assert.rejects(
+      () =>
+        service.delegateIssue({
+          repository: "acme/demo-app",
+          title: "Should not be created on bad prefetch URL",
+          workflow: "on-ad-hoc-agent.yml",
+          prefetchUrls: ["http://insecure.example.com/doc"],
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
+    );
+
+    await assert.rejects(
+      () =>
+        service.delegateIssue({
+          repository: "acme/demo-app",
+          title: "Should not be created on disallowed context repo",
+          workflow: "on-ad-hoc-agent.yml",
+          contextRepos: ["acme/secret-lib"],
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ALLOWLIST_DENIED",
+    );
+    assert.deepEqual(
+      calls.filter((c) => c.startsWith("gh.createIssue:")),
+      [],
+    );
+
+    const ok = await service.delegateIssue({
+      repository: "acme/demo-app",
+      title: "Valid delegated issue with context",
+      workflow: "on-ad-hoc-agent.yml",
+      contextRepos: ["acme/public-lib"],
+      prefetchUrls: ["https://docs.github.com/en/actions"],
+    });
+    assert.equal(ok.issue.number, 77);
+    assert.ok(
+      calls.some((c) =>
+        c.includes(
+          '"context_repos":"acme/public-lib","prefetch_urls":"https://docs.github.com/en/actions","issue-number":"77"',
+        ),
+      ),
+    );
+  });
 });

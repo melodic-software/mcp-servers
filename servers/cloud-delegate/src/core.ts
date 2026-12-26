@@ -259,17 +259,13 @@ function validateDelegateInput(
   };
 }
 
-function buildDelegateDispatchInputs(
-  input: DelegateCloudIssueInput,
+function injectIssueNumberInput(
+  baseInputs: Readonly<Record<string, string>>,
   issueNumber: number,
+  issueKey: string | undefined,
 ): Record<string, string> {
-  const inputs = sanitizeInputs(input.inputs);
-  const includeIssueNumber = input.includeIssueNumberInput ?? true;
-  if (!includeIssueNumber) return inputs;
-  const issueKey = input.issueNumberInputKey ?? "issue-number";
-  if (!VALID_INPUT_KEY.test(issueKey)) {
-    throw new CloudDelegateError("USAGE", `Invalid issueNumberInputKey "${issueKey}".`);
-  }
+  const inputs: Record<string, string> = { ...baseInputs };
+  if (issueKey === undefined) return inputs;
   const alreadyPresent =
     inputs[issueKey] !== undefined ||
     inputs["issue-number"] !== undefined ||
@@ -278,6 +274,34 @@ function buildDelegateDispatchInputs(
     inputs[issueKey] = String(issueNumber);
   }
   return inputs;
+}
+
+async function prepareDelegateDispatch(options: {
+  readonly repository: string;
+  readonly input: DelegateCloudIssueInput;
+  readonly github: GitHubPort;
+}): Promise<{
+  readonly ref: string;
+  readonly inputs: Record<string, string>;
+  readonly issueKey: string | undefined;
+}> {
+  const ref = assertValidRef(options.input.ref ?? "main");
+  const baseInputs = sanitizeInputs(options.input.inputs);
+  const includeIssueNumber = options.input.includeIssueNumberInput ?? true;
+  const issueKey = includeIssueNumber
+    ? (options.input.issueNumberInputKey ?? "issue-number")
+    : undefined;
+  if (issueKey !== undefined && !VALID_INPUT_KEY.test(issueKey)) {
+    throw new CloudDelegateError("USAGE", `Invalid issueNumberInputKey "${issueKey}".`);
+  }
+  const inputs = await resolveContextDispatchInputs({
+    targetRepository: options.repository,
+    contextRepos: options.input.contextRepos,
+    prefetchUrls: options.input.prefetchUrls,
+    baseInputs,
+    github: options.github,
+  });
+  return { ref, inputs, issueKey };
 }
 
 function isTerminalStatus(result: CloudStatusResult): boolean {
@@ -369,6 +393,42 @@ export function createCloudDelegateService(
       ? undefined
       : createHttpConsolePort({ baseUrl: config.consoleUrl, fetchImpl: options.fetchImpl }));
 
+  async function dispatchResolvedWorkflow(request: {
+    readonly repository: string;
+    readonly workflow: string;
+    readonly ref: string;
+    readonly inputs: Record<string, string>;
+  }): Promise<DispatchWorkflowResult> {
+    return consolePort === undefined
+      ? github.dispatchWorkflow(request)
+      : consolePort.dispatchWorkflow(request);
+  }
+
+  async function applyIssueMetadata(options: {
+    readonly repository: string;
+    readonly issueNumber: number;
+    readonly parentIssueNumber: number | undefined;
+    readonly triggerLabels: readonly string[];
+  }): Promise<boolean> {
+    let linkedSubIssue = false;
+    if (options.parentIssueNumber !== undefined) {
+      await github.linkSubIssue({
+        repository: options.repository,
+        parentIssueNumber: options.parentIssueNumber,
+        childIssueNumber: options.issueNumber,
+      });
+      linkedSubIssue = true;
+    }
+    if (options.triggerLabels.length > 0) {
+      await github.addIssueLabels({
+        repository: options.repository,
+        issueNumber: options.issueNumber,
+        labels: options.triggerLabels,
+      });
+    }
+    return linkedSubIssue;
+  }
+
   const service: CloudDelegateService = {
     listTargets() {
       return {
@@ -392,15 +452,20 @@ export function createCloudDelegateService(
         baseInputs,
         github,
       });
-      const request = { repository, workflow, ref, inputs };
-      if (consolePort !== undefined) {
-        return consolePort.dispatchWorkflow(request);
-      }
-      return github.dispatchWorkflow(request);
+      return dispatchResolvedWorkflow({ repository, workflow, ref, inputs });
     },
 
     async delegateIssue(input) {
       const validated = validateDelegateInput(config, input);
+      const preparedDispatch =
+        validated.workflow === undefined
+          ? undefined
+          : await prepareDelegateDispatch({
+              repository: validated.repository,
+              input,
+              github,
+            });
+
       const issue = await github.createIssue({
         repository: validated.repository,
         title: validated.title,
@@ -408,36 +473,26 @@ export function createCloudDelegateService(
         labels: validated.labels,
       });
 
-      let linkedSubIssue = false;
-      if (validated.parentIssueNumber !== undefined) {
-        await github.linkSubIssue({
-          repository: validated.repository,
-          parentIssueNumber: validated.parentIssueNumber,
-          childIssueNumber: issue.number,
-        });
-        linkedSubIssue = true;
-      }
+      const linkedSubIssue = await applyIssueMetadata({
+        repository: validated.repository,
+        issueNumber: issue.number,
+        parentIssueNumber: validated.parentIssueNumber,
+        triggerLabels: validated.triggerLabels,
+      });
 
-      if (validated.triggerLabels.length > 0) {
-        await github.addIssueLabels({
-          repository: validated.repository,
-          issueNumber: issue.number,
-          labels: validated.triggerLabels,
-        });
-      }
-
-      let dispatch: DispatchWorkflowResult | undefined;
-      if (validated.workflow !== undefined) {
-        const inputs = buildDelegateDispatchInputs(input, issue.number);
-        dispatch = await service.dispatchWorkflow({
-          repository: validated.repository,
-          workflow: validated.workflow,
-          ref: input.ref,
-          inputs,
-          contextRepos: input.contextRepos,
-          prefetchUrls: input.prefetchUrls,
-        });
-      }
+      const dispatch =
+        validated.workflow !== undefined && preparedDispatch !== undefined
+          ? await dispatchResolvedWorkflow({
+              repository: validated.repository,
+              workflow: validated.workflow,
+              ref: preparedDispatch.ref,
+              inputs: injectIssueNumberInput(
+                preparedDispatch.inputs,
+                issue.number,
+                preparedDispatch.issueKey,
+              ),
+            })
+          : undefined;
 
       return {
         repository: validated.repository,
