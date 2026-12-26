@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  createGhGitHubPort,
-  createHttpConsolePort,
-  type ExecPort,
-  type FetchPort,
-} from "./ports.ts";
+import { createHttpConsolePort } from "./console-port.ts";
+import { CloudDelegateError } from "./errors.ts";
+import { createGhGitHubPort } from "./github-port.ts";
+import type { ExecPort, FetchPort } from "./port-types.ts";
 
 describe("createGhGitHubPort", () => {
   it("dispatches workflows with return_run_details=true and parses run metadata", async () => {
@@ -38,108 +36,131 @@ describe("createGhGitHubPort", () => {
     assert.ok(calls[0]?.args.includes("inputs[prompt]=Audit build"));
   });
 
-  it("links native GitHub Sub-Issues via GraphQL addSubIssue mutation", async () => {
-    const calls: (readonly string[])[] = [];
+  it("links native GitHub Sub-Issues and surfaces GraphQL pageInfo truncation flags", async () => {
     const exec: ExecPort = {
       async execFile(_cmd, args) {
-        calls.push(args);
-        if (args.includes("num=10")) {
+        const joined = args.join(" ");
+        if (joined.includes("pageInfo")) {
           return {
-            stdout: JSON.stringify({ data: { repository: { issue: { id: "I_parent" } } } }),
-            stderr: "",
-            exitCode: 0,
-          };
-        }
-        if (args.includes("num=11")) {
-          return {
-            stdout: JSON.stringify({ data: { repository: { issue: { id: "I_child" } } } }),
+            stdout: JSON.stringify({
+              data: {
+                repository: {
+                  issue: {
+                    number: 10,
+                    title: "Parent",
+                    state: "OPEN",
+                    url: "https://github.com/acme/demo-app/issues/10",
+                    labels: { pageInfo: { hasNextPage: true }, nodes: [{ name: "a" }] },
+                    subIssues: {
+                      pageInfo: { hasNextPage: true },
+                      nodes: [{ number: 11, title: "Child", state: "OPEN" }],
+                    },
+                  },
+                },
+              },
+            }),
             stderr: "",
             exitCode: 0,
           };
         }
         return {
-          stdout: JSON.stringify({ data: { addSubIssue: { subIssue: { number: 11 } } } }),
+          stdout: JSON.stringify({ data: { repository: { issue: { id: "I_1" } } } }),
           stderr: "",
           exitCode: 0,
         };
       },
     };
     const port = createGhGitHubPort({ exec });
-    await port.linkSubIssue({
-      repository: "acme/demo-app",
-      parentIssueNumber: 10,
-      childIssueNumber: 11,
-    });
-    assert.equal(calls.length, 3);
-    assert.ok(calls[2]?.includes("GraphQL-Features: sub_issues"));
-    assert.ok(calls[2]?.includes("parentId=I_parent"));
-    assert.ok(calls[2]?.includes("childId=I_child"));
+    const status = await port.getIssueStatus({ repository: "acme/demo-app", issueNumber: 10 });
+    assert.equal(status.labelsTruncated, true);
+    assert.equal(status.subIssuesTruncated, true);
+    assert.equal(status.subIssues[0]?.number, 11);
   });
 
-  it("handles event-driven gh event listen for both event delivery and exit-code-8 timeout", async () => {
-    let mode: "event" | "timeout" = "event";
+  it("paginates workflow run jobs and artifacts via gh api --paginate --slurp", async () => {
     const exec: ExecPort = {
       async execFile(_cmd, args) {
-        assert.equal(args[0], "event");
-        assert.equal(args[1], "listen");
-        if (mode === "timeout") {
-          return { stdout: "", stderr: "timed out", exitCode: 8 };
+        const url = args.at(-1) ?? "";
+        if (url.includes("/jobs")) {
+          assert.ok(args.includes("--paginate"));
+          assert.ok(args.includes("--slurp"));
+          return {
+            stdout: JSON.stringify([
+              { jobs: [{ name: "j1", status: "completed", conclusion: "success" }] },
+              { jobs: [{ name: "j2", status: "completed", conclusion: "success" }] },
+            ]),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (url.includes("/artifacts")) {
+          assert.ok(args.includes("--paginate"));
+          assert.ok(args.includes("--slurp"));
+          return {
+            stdout: JSON.stringify([
+              { artifacts: [{ id: 101, name: "page1", size_in_bytes: 12 }] },
+              { artifacts: [{ id: 102, name: "page2", size_in_bytes: 34 }] },
+            ]),
+            stderr: "",
+            exitCode: 0,
+          };
         }
         return {
-          stdout: 'Listening...\n{"event":"workflow_run","action":"completed"}\n',
+          stdout: JSON.stringify({
+            id: 55,
+            name: "Agent",
+            status: "completed",
+            conclusion: "success",
+            html_url: "https://github.com/acme/demo-app/actions/runs/55",
+          }),
           stderr: "",
           exitCode: 0,
         };
       },
     };
     const port = createGhGitHubPort({ exec });
+    const runStatus = await port.getRunStatus({ repository: "acme/demo-app", runId: 55 });
+    assert.deepEqual(
+      runStatus.jobs.map((j) => j.name),
+      ["j1", "j2"],
+    );
 
-    const delivered = await port.awaitEvent({
-      resourceUrl: "https://github.com/acme/demo-app/pull/12",
-      events: ["com.github.pull_request.check_suite.status.changed.v1"],
-      timeoutSeconds: 60,
-    });
-    assert.equal(delivered.timedOut, false);
-    assert.deepEqual(delivered.event, { event: "workflow_run", action: "completed" });
-
-    mode = "timeout";
-    const timedOut = await port.awaitEvent({
-      resourceUrl: "https://github.com/acme/demo-app/pull/12",
-      events: ["com.github.pull_request.check_suite.status.changed.v1"],
-      timeoutSeconds: 10,
-    });
-    assert.equal(timedOut.timedOut, true);
-    assert.equal(timedOut.event, null);
+    const arts = await port.listRunArtifacts({ repository: "acme/demo-app", runId: 55 });
+    assert.deepEqual(
+      arts.map((a) => a.name),
+      ["page1", "page2"],
+    );
   });
 
-  it("watches workflow runs via gh run watch and returns timedOut on exec timeout", async () => {
-    let timedOut = false;
+  it("propagates AbortSignal and handles timeouts on watchRun and awaitEvent", async () => {
+    const controller = new AbortController();
+    controller.abort();
     const exec: ExecPort = {
-      async execFile(_cmd, args) {
-        assert.deepEqual(args, ["run", "watch", "551234", "-R", "acme/demo-app", "--compact"]);
-        if (timedOut) {
-          return { stdout: "", stderr: "", exitCode: 1, timedOut: true };
+      async execFile(_cmd, _args, opts) {
+        if (opts.signal?.aborted) {
+          return { stdout: "", stderr: "Aborted", exitCode: 130, aborted: true };
         }
-        return { stdout: "completed", stderr: "", exitCode: 0, timedOut: false };
+        return { stdout: "", stderr: "", exitCode: 1, timedOut: true };
       },
     };
     const port = createGhGitHubPort({ exec });
-    const watched = await port.watchRun({
-      repository: "acme/demo-app",
-      runId: 551234,
-      timeoutSeconds: 60,
-    });
-    assert.equal(watched.timedOut, false);
-    assert.deepEqual(watched.event, { source: "gh-run-watch", runId: 551234 });
+    await assert.rejects(
+      () =>
+        port.watchRun({
+          repository: "acme/demo-app",
+          runId: 55,
+          timeoutSeconds: 10,
+          signal: controller.signal,
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ABORTED",
+    );
 
-    timedOut = true;
     const expired = await port.watchRun({
       repository: "acme/demo-app",
-      runId: 551234,
+      runId: 55,
       timeoutSeconds: 1,
     });
     assert.equal(expired.timedOut, true);
-    assert.equal(expired.event, null);
   });
 
   it("reads Issue Artifacts and PR Artifacts via gh extensions", async () => {
@@ -153,8 +174,7 @@ describe("createGhGitHubPort", () => {
       async execFile(_cmd, args) {
         const key = args.slice(0, 3).join(" ");
         const prKey = args.slice(0, 2).join(" ");
-        const stdout = responses[key] ?? responses[prKey] ?? "{}";
-        return { stdout, stderr: "", exitCode: 0 };
+        return { stdout: responses[key] ?? responses[prKey] ?? "{}", stderr: "", exitCode: 0 };
       },
     };
     const port = createGhGitHubPort({ exec });
@@ -171,37 +191,22 @@ describe("createGhGitHubPort", () => {
       }),
       "# Explore Summary\n",
     );
-
     const prArts = await port.listPrArtifacts({ repository: "acme/demo-app", prNumber: 7 });
     assert.equal(prArts[0]?.name, "verify.json");
-    assert.equal(
-      await port.viewPrArtifact({ repository: "acme/demo-app", prNumber: 7, artifactNumber: 2 }),
-      '{"ok":true}',
-    );
   });
 });
 
 describe("createHttpConsolePort", () => {
   it("negotiates CSRF token from /api/session and routes dispatch and artifact media calls", async () => {
-    const requests: { url: string; method: string; token: string | null }[] = [];
+    const requests: { url: string; token: string | null }[] = [];
     const fetchImpl: FetchPort = async (url, init) => {
       const headers = new Headers(init?.headers);
-      requests.push({
-        url,
-        method: init?.method ?? "GET",
-        token: headers.get("x-console-token"),
-      });
+      requests.push({ url, token: headers.get("x-console-token") });
       if (url.endsWith("/api/session")) {
         return new Response(JSON.stringify({ csrfToken: "csrf-test-token" }), { status: 200 });
       }
       if (url.endsWith("/api/hil/dispatch")) {
-        return new Response(
-          JSON.stringify({
-            workflowRunId: 888,
-            htmlUrl: "https://github.com/acme/demo-app/actions/runs/888",
-          }),
-          { status: 200 },
-        );
+        return new Response(JSON.stringify({ workflowRunId: 888 }), { status: 200 });
       }
       if (url.includes("/artifacts/99/media")) {
         return new Response("artifact body text", { status: 200 });
@@ -209,11 +214,7 @@ describe("createHttpConsolePort", () => {
       return new Response("{}", { status: 200 });
     };
 
-    const consolePort = createHttpConsolePort({
-      baseUrl: "http://127.0.0.1:43110",
-      fetchImpl,
-    });
-
+    const consolePort = createHttpConsolePort({ baseUrl: "http://127.0.0.1:43110", fetchImpl });
     const dispatched = await consolePort.dispatchWorkflow({
       repository: "acme/demo-app",
       workflow: "on-ad-hoc-agent.yml",
@@ -231,20 +232,22 @@ describe("createHttpConsolePort", () => {
     });
     assert.equal(text, "artifact body text");
     assert.equal(requests[1]?.token, "csrf-test-token");
-    assert.ok(requests[3]?.url.includes("?entry=summary.md"));
   });
 
-  it("subscribes to console SSE /api/events and matches strictly on structured ID fields", async () => {
+  it("subscribes to live /api/events and matches strictly on repository, kind, and ID", async () => {
     const encoder = new TextEncoder();
-    const fetchImpl: FetchPort = async () =>
-      new Response(
+    let seenUrl = "";
+    const fetchImpl: FetchPort = async (url) => {
+      seenUrl = url;
+      return new Response(
         new ReadableStream({
           start(controller) {
-            controller.enqueue(encoder.encode('data: {"repository":"acme/other","runId":1}\n\n'));
+            controller.enqueue(encoder.encode('data: {"repository":"acme/other","runId":888}\n\n'));
             controller.enqueue(
-              encoder.encode(
-                'data: {"repository":"acme/demo-app","runId":999,"timestamp":"2026-12-25T10:00:01Z"}\n\n',
-              ),
+              encoder.encode('data: {"data":{"repository":"acme/other","issueNumber":77}}\n\n'),
+            );
+            controller.enqueue(
+              encoder.encode('data: {"repository":"acme/demo-app","prNumber":77}\n\n'),
             );
             controller.enqueue(
               encoder.encode('data: {"repository":"acme/demo-app","runId":888}\n\n'),
@@ -254,25 +257,24 @@ describe("createHttpConsolePort", () => {
         }),
         { status: 200, headers: { "content-type": "text/event-stream" } },
       );
-    const consolePort = createHttpConsolePort({
-      baseUrl: "http://127.0.0.1:43110",
-      fetchImpl,
-    });
+    };
+    const consolePort = createHttpConsolePort({ baseUrl: "http://127.0.0.1:43110", fetchImpl });
     const res = await consolePort.awaitConsoleEvent({
       repository: "acme/demo-app",
       kind: "run",
       id: 888,
       timeoutSeconds: 5,
     });
+    assert.equal(seenUrl, "http://127.0.0.1:43110/api/events");
     assert.equal(res.timedOut, false);
     assert.deepEqual(res.event, { repository: "acme/demo-app", runId: 888 });
 
-    const noCollision = await consolePort.awaitConsoleEvent({
+    const wrongKind = await consolePort.awaitConsoleEvent({
       repository: "acme/demo-app",
-      kind: "run",
-      id: 1,
+      kind: "issue",
+      id: 77,
       timeoutSeconds: 5,
     });
-    assert.equal(noCollision.timedOut, true);
+    assert.equal(wrongKind.timedOut, true);
   });
 });

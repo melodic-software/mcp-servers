@@ -9,6 +9,7 @@ import {
   loadCloudDelegateConfig,
   parseCloudDelegateConfig,
 } from "./config.ts";
+import { CloudDelegateError } from "./errors.ts";
 
 describe("parseCloudDelegateConfig", () => {
   it("parses allowlisted repositories, default workflows, and loopback consoleUrl", () => {
@@ -22,6 +23,28 @@ describe("parseCloudDelegateConfig", () => {
     assert.deepEqual(parsed.allowedWorkflows, [...DEFAULT_ALLOWED_WORKFLOWS]);
     assert.equal(parsed.consoleUrl, "http://127.0.0.1:43110");
     assert.equal(parsed.ghCommand, "gh");
+  });
+
+  it("aggregates all Zod validation issues with field paths", () => {
+    assert.throws(
+      () =>
+        parseCloudDelegateConfig(
+          JSON.stringify({
+            repositories: ["bad-repo"],
+            allowedWorkflows: ["../evil.sh"],
+            defaultTimeoutMs: 5,
+          }),
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof CloudDelegateError);
+        assert.equal(err.code, "CONFIG_INVALID");
+        assert.match(err.message, /3 issue\(s\)/);
+        assert.match(err.message, /repositories\.0/);
+        assert.match(err.message, /allowedWorkflows\.0/);
+        assert.match(err.message, /defaultTimeoutMs/);
+        return true;
+      },
+    );
   });
 
   it("rejects non-loopback consoleUrl and embedded credentials", () => {
@@ -55,21 +78,29 @@ describe("parseCloudDelegateConfig", () => {
         ),
       /duplicate repository/i,
     );
-    assert.throws(
-      () =>
-        parseCloudDelegateConfig(
-          JSON.stringify({
-            repositories: ["acme/demo-app"],
-            allowedWorkflows: ["../evil.yml"],
-          }),
-        ),
-      /workflow/i,
-    );
   });
 });
 
 describe("loadCloudDelegateConfig and allowlists", () => {
-  it("returns empty fail-closed config when default config path does not exist", async () => {
+  it("honors XDG_CONFIG_HOME before ~/.config", async () => {
+    let seenPath = "";
+    const config = await loadCloudDelegateConfig({
+      fs: {
+        async readFile(path) {
+          seenPath = path;
+          return JSON.stringify({ repositories: ["acme/xdg-repo"] });
+        },
+      },
+      env: {
+        get: (name) => (name === "XDG_CONFIG_HOME" ? "/srv/xdg-config" : undefined),
+        homedir: () => "/srv/home",
+      },
+    });
+    assert.equal(seenPath, "/srv/xdg-config/cloud-delegate/config.json");
+    assert.deepEqual(config.repositories, ["acme/xdg-repo"]);
+  });
+
+  it("returns empty fail-closed config with actionable 4-part allowlist diagnostics", async () => {
     const config = await loadCloudDelegateConfig({
       fs: {
         async readFile() {
@@ -80,7 +111,16 @@ describe("loadCloudDelegateConfig and allowlists", () => {
     });
     assert.equal(config.source, "empty");
     assert.deepEqual(config.repositories, []);
-    assert.throws(() => assertRepositoryAllowed(config, "acme/demo-app"), /not in the configured/i);
+    assert.throws(
+      () => assertRepositoryAllowed(config, "acme/demo-app"),
+      (err: unknown) => {
+        assert.ok(err instanceof CloudDelegateError);
+        assert.equal(err.code, "ALLOWLIST_DENIED");
+        assert.match(err.hint ?? "", /cloud-delegate targets/i);
+        assert.match(err.hint ?? "", /CLOUD_DELEGATE_CONFIG/);
+        return true;
+      },
+    );
   });
 
   it("fails loudly when explicit config path is missing", async () => {
@@ -97,11 +137,11 @@ describe("loadCloudDelegateConfig and allowlists", () => {
             homedir: () => "/srv/home",
           },
         }),
-      /not found/i,
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "CONFIG_NOT_FOUND",
     );
   });
 
-  it("matches repositories and workflows case-insensitively and returns canonical values", async () => {
+  it("matches repositories and workflows case-insensitively and lists allowed workflows on denial", async () => {
     const config = await loadCloudDelegateConfig({
       configPath: "/var/configs/cloud-delegate.json",
       fs: {
@@ -115,6 +155,12 @@ describe("loadCloudDelegateConfig and allowlists", () => {
     });
     assert.equal(assertRepositoryAllowed(config, "acme/demo-app"), "Acme/Demo-App");
     assert.equal(assertWorkflowAllowed(config, "ON-AD-HOC-AGENT.YML"), "on-ad-hoc-agent.yml");
-    assert.throws(() => assertWorkflowAllowed(config, "deploy-prod.yml"), /allowlist/i);
+    assert.throws(
+      () => assertWorkflowAllowed(config, "deploy-prod.yml"),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "ALLOWLIST_DENIED" &&
+        (err.hint ?? "").includes("on-ad-hoc-agent.yml"),
+    );
   });
 });

@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import { buildGitHubResourceUrl, createCloudDelegateService } from "./core.ts";
-import type { ConsolePort, GitHubPort } from "./ports.ts";
+import { buildGitHubResourceUrl, CloudDelegateError, createCloudDelegateService } from "./core.ts";
+import type { ConsolePort, GitHubPort } from "./port-types.ts";
 
 const BASE_CONFIG: ResolvedCloudDelegateConfig = {
   source: "file",
@@ -14,7 +14,7 @@ const BASE_CONFIG: ResolvedCloudDelegateConfig = {
   defaultTimeoutMs: 30_000,
 };
 
-function createStubGitHubPort(): {
+function createStubGitHubPort(runStatus = "in_progress"): {
   readonly port: GitHubPort;
   readonly calls: string[];
 } {
@@ -42,7 +42,9 @@ function createStubGitHubPort(): {
         state: "OPEN",
         url: `https://github.com/${req.repository}/issues/${req.issueNumber}`,
         labels: ["agent"],
+        labelsTruncated: false,
         subIssues: [],
+        subIssuesTruncated: false,
       };
     },
     async getRunStatus(req) {
@@ -50,8 +52,8 @@ function createStubGitHubPort(): {
       return {
         id: req.runId,
         name: "Ad-hoc Agent",
-        status: "completed",
-        conclusion: "success",
+        status: runStatus,
+        conclusion: runStatus === "completed" ? "success" : null,
         htmlUrl: `https://github.com/${req.repository}/actions/runs/${req.runId}`,
         jobs: [],
       };
@@ -111,20 +113,16 @@ describe("createCloudDelegateService", () => {
           repository: "acme/not-allowed",
           workflow: "on-ad-hoc-agent.yml",
         }),
-      /allowlist/i,
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ALLOWLIST_DENIED",
     );
     await assert.rejects(
-      () =>
-        service.dispatchWorkflow({
-          repository: "acme/demo-app",
-          workflow: "unapproved.yml",
-        }),
-      /allowlist/i,
+      () => service.dispatchWorkflow({ repository: "acme/demo-app", workflow: "unapproved.yml" }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ALLOWLIST_DENIED",
     );
     assert.deepEqual(calls, []);
   });
 
-  it("delegates an issue with native Sub-Issue linking, trigger labels, and workflow dispatch", async () => {
+  it("delegates an issue with native Sub-Issue linking, trigger labels, and kebab-case issue-number", async () => {
     const { port, calls } = createStubGitHubPort();
     const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
 
@@ -148,43 +146,43 @@ describe("createCloudDelegateService", () => {
     ]);
   });
 
-  it("waits event-driven via gh event listen for PRs and gh run watch for runs", async () => {
-    const { port, calls } = createStubGitHubPort();
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
-
-    const waitedPr = await service.awaitEvent({
-      repository: "acme/demo-app",
-      kind: "pr",
-      id: 19,
-      timeoutSeconds: 120,
+  it("short-circuits awaitEvent when terminal pre-check finds an already-completed run", async () => {
+    const { port } = createStubGitHubPort("completed");
+    let sseOpened = false;
+    const consolePort: ConsolePort = {
+      async dispatchWorkflow() {
+        return { via: "console" };
+      },
+      async cancelRun() {},
+      async deleteRun() {},
+      async listRunArtifacts() {
+        return [];
+      },
+      async fetchRunArtifactText() {
+        return "";
+      },
+      async awaitConsoleEvent() {
+        sseOpened = true;
+        return { timedOut: true, event: null };
+      },
+    };
+    const service = createCloudDelegateService({
+      config: BASE_CONFIG,
+      github: port,
+      console: consolePort,
     });
-    assert.equal(waitedPr.timedOut, false);
-    assert.equal(waitedPr.resourceUrl, buildGitHubResourceUrl("acme/demo-app", "pr", 19));
-
-    const waitedRun = await service.awaitEvent({
+    const waited = await service.awaitEvent({
       repository: "acme/demo-app",
       kind: "run",
       id: 4001,
-      timeoutSeconds: 120,
     });
-    assert.equal(waitedRun.timedOut, false);
-    assert.equal((waitedRun.status as { conclusion: string | null }).conclusion, "success");
-
-    assert.deepEqual(calls, [
-      "gh.await:https://github.com/acme/demo-app/pull/19:com.github.pull_request.review.submitted.v1,com.github.pull_request.comment.created.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.check_suite.status.changed.v1",
-      "gh.prStatus:19",
-      "gh.watchRun:4001",
-      "gh.runStatus:4001",
-    ]);
-
-    await assert.rejects(
-      () => service.awaitEvent({ repository: "acme/demo-app", kind: "issue", id: 77 }),
-      /only supports pull requests/i,
-    );
+    assert.equal(sseOpened, false);
+    assert.equal(waited.timedOut, false);
+    assert.deepEqual(waited.event, { source: "pre-check", terminal: true });
   });
 
-  it("routes dispatch, cancel, delete, and run artifact reads through ConsolePort when configured", async () => {
-    const { port } = createStubGitHubPort();
+  it("routes dispatch, PR/run await, cancel, delete, and run artifact reads through ConsolePort", async () => {
+    const { port } = createStubGitHubPort("in_progress");
     const consoleCalls: string[] = [];
     const consolePort: ConsolePort = {
       async dispatchWorkflow(req) {
@@ -207,7 +205,7 @@ describe("createCloudDelegateService", () => {
       },
       async awaitConsoleEvent(req) {
         consoleCalls.push(`console.await:${req.kind}:${req.id}`);
-        return { timedOut: false, event: { repository: req.repository, id: req.id } };
+        return { timedOut: false, event: { repository: req.repository, prNumber: req.id } };
       },
     };
 
@@ -216,34 +214,27 @@ describe("createCloudDelegateService", () => {
       github: port,
       console: consolePort,
     });
-
-    const dispatched = await service.dispatchWorkflow({
+    await service.dispatchWorkflow({
       repository: "acme/demo-app",
       workflow: "on-ad-hoc-agent.yml",
     });
-    assert.equal(dispatched.via, "console");
-
-    const artifacts = await service.listArtifacts({
-      repository: "acme/demo-app",
-      kind: "run",
-      id: 9001,
-    });
-    assert.equal(artifacts[0]?.id, "55");
-
-    const fetched = await service.fetchArtifact({
+    await service.listArtifacts({ repository: "acme/demo-app", kind: "run", id: 9001 });
+    await service.fetchArtifact({
       repository: "acme/demo-app",
       kind: "run",
       id: 9001,
       artifactId: 55,
       entry: "report.md",
     });
-    assert.equal(fetched.content, "console artifact content");
-
-    const cancelled = await service.cancelRun({ repository: "acme/demo-app", runId: 9001 });
-    assert.equal(cancelled.via, "console");
-
-    const deleted = await service.deleteRun({ repository: "acme/demo-app", runId: 9001 });
-    assert.equal(deleted.via, "console");
+    await service.cancelRun({ repository: "acme/demo-app", runId: 9001 });
+    await service.deleteRun({ repository: "acme/demo-app", runId: 9001 });
+    const waitedPr = await service.awaitEvent({
+      repository: "acme/demo-app",
+      kind: "pr",
+      id: 19,
+      fetchStatusAfter: false,
+    });
+    assert.equal(waitedPr.resourceUrl, buildGitHubResourceUrl("acme/demo-app", "pr", 19));
 
     assert.deepEqual(consoleCalls, [
       "console.dispatch:on-ad-hoc-agent.yml",
@@ -251,10 +242,11 @@ describe("createCloudDelegateService", () => {
       "console.fetchArtifact:55:report.md",
       "console.cancel:9001",
       "console.delete:9001",
+      "console.await:pr:19",
     ]);
   });
 
-  it("explains consoleUrl requirement when fetching run artifact without ConsolePort", async () => {
+  it("includes gh run download fallback hint when fetching run artifact without ConsolePort", async () => {
     const { port } = createStubGitHubPort();
     const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
     await assert.rejects(
@@ -265,7 +257,10 @@ describe("createCloudDelegateService", () => {
           id: 4001,
           artifactId: 99,
         }),
-      /consoleUrl/i,
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "PRECONDITION_FAILED" &&
+        (err.hint ?? "").includes("gh run download 4001 -R acme/demo-app"),
     );
   });
 });

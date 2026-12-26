@@ -1,0 +1,182 @@
+interface ExecResult {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+  readonly timedOut?: boolean | undefined;
+  readonly aborted?: boolean | undefined;
+}
+
+export interface ExecPort {
+  execFile(
+    command: string,
+    args: readonly string[],
+    options: { readonly timeoutMs: number; readonly signal?: AbortSignal | undefined },
+  ): Promise<ExecResult>;
+}
+
+export type FetchPort = (url: string, init?: RequestInit) => Promise<Response>;
+
+interface DispatchWorkflowRequest {
+  readonly repository: string;
+  readonly workflow: string;
+  readonly ref: string;
+  readonly inputs: Readonly<Record<string, string>>;
+}
+
+export interface DispatchWorkflowResult {
+  readonly workflowRunId?: number | undefined;
+  readonly runUrl?: string | undefined;
+  readonly htmlUrl?: string | undefined;
+  readonly via: "github" | "console";
+}
+
+interface CreateIssueRequest {
+  readonly repository: string;
+  readonly title: string;
+  readonly body: string;
+  readonly labels: readonly string[];
+}
+
+export interface CreatedIssue {
+  readonly number: number;
+  readonly url: string;
+}
+
+export interface IssueStatusSummary {
+  readonly number: number;
+  readonly title: string;
+  readonly state: string;
+  readonly url: string;
+  readonly labels: readonly string[];
+  readonly labelsTruncated: boolean;
+  readonly subIssues: readonly {
+    readonly number: number;
+    readonly title: string;
+    readonly state: string;
+  }[];
+  readonly subIssuesTruncated: boolean;
+}
+
+export interface RunStatusSummary {
+  readonly id: number;
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly htmlUrl: string;
+  readonly jobs: readonly {
+    readonly name: string;
+    readonly status: string;
+    readonly conclusion: string | null;
+  }[];
+}
+
+export interface PrStatusSummary {
+  readonly number: number;
+  readonly title: string;
+  readonly state: string;
+  readonly isDraft: boolean;
+  readonly mergeStateStatus: string;
+  readonly url: string;
+}
+
+export interface ArtifactSummary {
+  readonly kind: "issue" | "pr" | "run";
+  readonly id: string;
+  readonly name: string;
+  readonly type?: string | undefined;
+  readonly sizeInBytes?: number | undefined;
+  readonly updatedAt?: string | undefined;
+}
+
+interface AwaitEventRequest {
+  readonly resourceUrl: string;
+  readonly events: readonly string[];
+  readonly timeoutSeconds: number;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export interface AwaitEventResult {
+  readonly timedOut: boolean;
+  readonly event: unknown;
+}
+
+export interface GitHubPort {
+  dispatchWorkflow(request: DispatchWorkflowRequest): Promise<DispatchWorkflowResult>;
+  createIssue(request: CreateIssueRequest): Promise<CreatedIssue>;
+  linkSubIssue(request: {
+    readonly repository: string;
+    readonly parentIssueNumber: number;
+    readonly childIssueNumber: number;
+  }): Promise<void>;
+  addIssueLabels(request: {
+    readonly repository: string;
+    readonly issueNumber: number;
+    readonly labels: readonly string[];
+  }): Promise<void>;
+  getIssueStatus(request: {
+    readonly repository: string;
+    readonly issueNumber: number;
+  }): Promise<IssueStatusSummary>;
+  getRunStatus(request: {
+    readonly repository: string;
+    readonly runId: number;
+  }): Promise<RunStatusSummary>;
+  getPrStatus(request: {
+    readonly repository: string;
+    readonly prNumber: number;
+  }): Promise<PrStatusSummary>;
+  listIssueArtifacts(request: {
+    readonly repository: string;
+    readonly issueNumber: number;
+  }): Promise<readonly ArtifactSummary[]>;
+  viewIssueArtifact(request: {
+    readonly repository: string;
+    readonly issueNumber: number;
+    readonly artifactNumber: number;
+  }): Promise<string>;
+  listPrArtifacts(request: {
+    readonly repository: string;
+    readonly prNumber: number;
+  }): Promise<readonly ArtifactSummary[]>;
+  viewPrArtifact(request: {
+    readonly repository: string;
+    readonly prNumber: number;
+    readonly artifactNumber: number;
+  }): Promise<string>;
+  listRunArtifacts(request: {
+    readonly repository: string;
+    readonly runId: number;
+  }): Promise<readonly ArtifactSummary[]>;
+  awaitEvent(request: AwaitEventRequest): Promise<AwaitEventResult>;
+  watchRun(request: {
+    readonly repository: string;
+    readonly runId: number;
+    readonly timeoutSeconds: number;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<AwaitEventResult>;
+  cancelRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
+  deleteRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
+}
+
+export interface ConsolePort {
+  dispatchWorkflow(request: DispatchWorkflowRequest): Promise<DispatchWorkflowResult>;
+  cancelRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
+  deleteRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
+  listRunArtifacts(request: {
+    readonly repository: string;
+    readonly runId: number;
+  }): Promise<readonly ArtifactSummary[]>;
+  fetchRunArtifactText(request: {
+    readonly repository: string;
+    readonly runId: number;
+    readonly artifactId: number;
+    readonly entry?: string | undefined;
+  }): Promise<string>;
+  awaitConsoleEvent(request: {
+    readonly repository: string;
+    readonly kind: "issue" | "pr" | "run";
+    readonly id: number;
+    readonly timeoutSeconds: number;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<AwaitEventResult>;
+}

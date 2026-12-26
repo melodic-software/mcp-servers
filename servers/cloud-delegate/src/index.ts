@@ -1,21 +1,25 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import { ALLOW_DISPATCH_ENV_VAR } from "./config.ts";
+import { ALLOW_DELETE_ENV_VAR, ALLOW_DISPATCH_ENV_VAR, loadCloudDelegateConfig } from "./config.ts";
 import { createCloudDelegateServer } from "./server.ts";
 import { writeStderr } from "./stderr.ts";
 
 function parseStartupOptions(argv: readonly string[]): {
   readonly allowDispatch: boolean;
+  readonly allowDelete: boolean;
   readonly configPath?: string | undefined;
 } {
   let allowDispatch = process.env[ALLOW_DISPATCH_ENV_VAR]?.trim().toLowerCase() === "true";
+  let allowDelete = process.env[ALLOW_DELETE_ENV_VAR]?.trim().toLowerCase() === "true";
   let configPath: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
     if (arg === "--allow-dispatch") {
       allowDispatch = true;
+    } else if (arg === "--allow-delete") {
+      allowDelete = true;
     } else if (arg === "--config") {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith("--")) {
@@ -30,12 +34,13 @@ function parseStartupOptions(argv: readonly string[]): {
     }
   }
 
-  return { allowDispatch, configPath };
+  return { allowDispatch, allowDelete, configPath };
 }
 
 async function main(): Promise<void> {
-  const { allowDispatch, configPath } = parseStartupOptions(process.argv.slice(2));
-  const server = createCloudDelegateServer({ allowDispatch, configPath });
+  const { allowDispatch, allowDelete, configPath } = parseStartupOptions(process.argv.slice(2));
+  const config = await loadCloudDelegateConfig({ configPath });
+  const server = createCloudDelegateServer({ allowDispatch, allowDelete, config });
   await server.connect(new StdioServerTransport());
 }
 

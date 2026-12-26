@@ -3,21 +3,22 @@ import {
   assertWorkflowAllowed,
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
-import {
-  type ArtifactSummary,
-  type AwaitEventResult,
-  type ConsolePort,
-  type CreatedIssue,
-  createGhGitHubPort,
-  createHttpConsolePort,
-  type DispatchWorkflowResult,
-  type ExecPort,
-  type FetchPort,
-  type GitHubPort,
-  type IssueStatusSummary,
-  type PrStatusSummary,
-  type RunStatusSummary,
-} from "./ports.ts";
+import { createHttpConsolePort } from "./console-port.ts";
+import { CloudDelegateError } from "./errors.ts";
+import { createGhGitHubPort } from "./github-port.ts";
+import type {
+  ArtifactSummary,
+  AwaitEventResult,
+  ConsolePort,
+  CreatedIssue,
+  DispatchWorkflowResult,
+  ExecPort,
+  FetchPort,
+  GitHubPort,
+  IssueStatusSummary,
+  PrStatusSummary,
+  RunStatusSummary,
+} from "./port-types.ts";
 
 export type CloudTargetKind = "issue" | "pr" | "run";
 
@@ -80,6 +81,8 @@ export interface AwaitCloudEventInput {
   readonly events?: readonly string[] | undefined;
   readonly timeoutSeconds?: number | undefined;
   readonly fetchStatusAfter?: boolean | undefined;
+  readonly preCheckTerminal?: boolean | undefined;
+  readonly signal?: AbortSignal | undefined;
 }
 
 export interface AwaitCloudEventResult extends AwaitEventResult {
@@ -111,6 +114,7 @@ export interface CloudRunActionInput {
 
 export interface CloudTargetsSummary {
   readonly source: ResolvedCloudDelegateConfig["source"];
+  readonly configPath?: string | undefined;
   readonly repositories: readonly string[];
   readonly allowedWorkflows: readonly string[];
   readonly consoleConfigured: boolean;
@@ -154,7 +158,7 @@ export interface CreateCloudDelegateServiceOptions {
 
 function assertPositiveInt(value: number, label: string): number {
   if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`Invalid ${label}: expected a positive integer.`);
+    throw new CloudDelegateError("USAGE", `Invalid ${label}: expected a positive integer.`);
   }
   return value;
 }
@@ -162,7 +166,7 @@ function assertPositiveInt(value: number, label: string): number {
 function assertValidRef(ref: string): string {
   const trimmed = ref.trim();
   if (!VALID_REF.test(trimmed) || trimmed.includes("..")) {
-    throw new Error(`Invalid git ref "${ref}".`);
+    throw new CloudDelegateError("USAGE", `Invalid git ref "${ref}".`);
   }
   return trimmed;
 }
@@ -174,10 +178,10 @@ function sanitizeInputs(
   if (inputs === undefined) return out;
   for (const [key, value] of Object.entries(inputs)) {
     if (!VALID_INPUT_KEY.test(key)) {
-      throw new Error(`Invalid workflow input key "${key}".`);
+      throw new CloudDelegateError("USAGE", `Invalid workflow input key "${key}".`);
     }
     if (value.includes("\0")) {
-      throw new Error(`Workflow input "${key}" contains a NUL byte.`);
+      throw new CloudDelegateError("USAGE", `Workflow input "${key}" contains a NUL byte.`);
     }
     out[key] = value;
   }
@@ -190,7 +194,11 @@ function sanitizeLabels(labels: readonly string[] | undefined): string[] {
   for (const raw of labels) {
     const trimmed = raw.trim();
     if (trimmed === "" || UNSAFE_CHARS.test(trimmed)) {
-      throw new Error(`Invalid label "${raw}".`);
+      throw new CloudDelegateError(
+        "USAGE",
+        `Invalid label "${raw}".`,
+        "Labels must be non-empty single-line strings without NUL bytes.",
+      );
     }
     out.push(trimmed);
   }
@@ -201,7 +209,7 @@ function resolvePrEvents(events: readonly string[] | undefined): readonly string
   const chosen = events !== undefined && events.length > 0 ? events : DEFAULT_PR_EVENTS;
   for (const evt of chosen) {
     if (!/^[a-z0-9_.:-]+$/i.test(evt)) {
-      throw new Error(`Invalid event name "${evt}".`);
+      throw new CloudDelegateError("USAGE", `Invalid event name "${evt}".`);
     }
   }
   return chosen;
@@ -210,7 +218,7 @@ function resolvePrEvents(events: readonly string[] | undefined): readonly string
 function resolveTimeoutSeconds(timeoutSeconds: number | undefined): number {
   const resolved = timeoutSeconds ?? 300;
   if (!Number.isInteger(resolved) || resolved < 1 || resolved > 3600) {
-    throw new Error("timeoutSeconds must be an integer between 1 and 3600.");
+    throw new CloudDelegateError("USAGE", "timeoutSeconds must be an integer between 1 and 3600.");
   }
   return resolved;
 }
@@ -222,7 +230,11 @@ function validateDelegateInput(
   const repository = assertRepositoryAllowed(config, input.repository);
   const title = input.title.trim();
   if (title === "" || UNSAFE_CHARS.test(title)) {
-    throw new Error("Invalid issue title.");
+    throw new CloudDelegateError(
+      "USAGE",
+      "Invalid issue title.",
+      "Title must be a non-empty single-line string without NUL bytes or line breaks.",
+    );
   }
   const workflow =
     input.workflow !== undefined && input.workflow.trim() !== ""
@@ -242,43 +254,6 @@ function validateDelegateInput(
   };
 }
 
-async function waitForTargetEvent(options: {
-  readonly repository: string;
-  readonly kind: CloudTargetKind;
-  readonly id: number;
-  readonly resourceUrl: string;
-  readonly events: readonly string[] | undefined;
-  readonly timeoutSeconds: number;
-  readonly github: GitHubPort;
-  readonly consolePort: ConsolePort | undefined;
-}): Promise<AwaitEventResult> {
-  if (options.kind === "pr") {
-    return options.github.awaitEvent({
-      resourceUrl: options.resourceUrl,
-      events: resolvePrEvents(options.events),
-      timeoutSeconds: options.timeoutSeconds,
-    });
-  }
-  if (options.consolePort !== undefined) {
-    return options.consolePort.awaitConsoleEvent({
-      repository: options.repository,
-      kind: options.kind,
-      id: options.id,
-      timeoutSeconds: options.timeoutSeconds,
-    });
-  }
-  if (options.kind === "run") {
-    return options.github.watchRun({
-      repository: options.repository,
-      runId: options.id,
-      timeoutSeconds: options.timeoutSeconds,
-    });
-  }
-  throw new Error(
-    'Direct GitHub event streaming ("gh event listen") only supports pull requests (kind: "pr"); use kind "pr" or "run", or configure loopback consoleUrl for issue SSE events.',
-  );
-}
-
 function buildDelegateDispatchInputs(
   input: DelegateCloudIssueInput,
   issueNumber: number,
@@ -288,7 +263,7 @@ function buildDelegateDispatchInputs(
   if (!includeIssueNumber) return inputs;
   const issueKey = input.issueNumberInputKey ?? "issue-number";
   if (!VALID_INPUT_KEY.test(issueKey)) {
-    throw new Error(`Invalid issueNumberInputKey "${issueKey}".`);
+    throw new CloudDelegateError("USAGE", `Invalid issueNumberInputKey "${issueKey}".`);
   }
   const alreadyPresent =
     inputs[issueKey] !== undefined ||
@@ -298,6 +273,63 @@ function buildDelegateDispatchInputs(
     inputs[issueKey] = String(issueNumber);
   }
   return inputs;
+}
+
+function isTerminalStatus(result: CloudStatusResult): boolean {
+  switch (result.kind) {
+    case "run":
+      return result.status.status.toLowerCase() === "completed";
+    case "pr": {
+      const state = result.status.state.toUpperCase();
+      return state === "MERGED" || state === "CLOSED";
+    }
+    case "issue":
+      return result.status.state.toUpperCase() === "CLOSED";
+  }
+}
+
+async function waitForTargetEvent(options: {
+  readonly repository: string;
+  readonly kind: CloudTargetKind;
+  readonly id: number;
+  readonly resourceUrl: string;
+  readonly events: readonly string[] | undefined;
+  readonly timeoutSeconds: number;
+  readonly signal: AbortSignal | undefined;
+  readonly github: GitHubPort;
+  readonly consolePort: ConsolePort | undefined;
+}): Promise<AwaitEventResult> {
+  const hasExplicitGitHubEvents = options.events !== undefined && options.events.length > 0;
+  if (options.consolePort !== undefined && !(options.kind === "pr" && hasExplicitGitHubEvents)) {
+    return options.consolePort.awaitConsoleEvent({
+      repository: options.repository,
+      kind: options.kind,
+      id: options.id,
+      timeoutSeconds: options.timeoutSeconds,
+      signal: options.signal,
+    });
+  }
+  if (options.kind === "pr") {
+    return options.github.awaitEvent({
+      resourceUrl: options.resourceUrl,
+      events: resolvePrEvents(options.events),
+      timeoutSeconds: options.timeoutSeconds,
+      signal: options.signal,
+    });
+  }
+  if (options.kind === "run") {
+    return options.github.watchRun({
+      repository: options.repository,
+      runId: options.id,
+      timeoutSeconds: options.timeoutSeconds,
+      signal: options.signal,
+    });
+  }
+  throw new CloudDelegateError(
+    "PRECONDITION_FAILED",
+    'Direct GitHub event streaming ("gh event listen") only supports pull requests (kind: "pr").',
+    'Use kind "pr" or "run", or configure loopback consoleUrl in cloud-delegate config for issue SSE events.',
+  );
 }
 
 export function buildGitHubResourceUrl(
@@ -336,6 +368,7 @@ export function createCloudDelegateService(
     listTargets() {
       return {
         source: config.source,
+        ...(config.configPath === undefined ? {} : { configPath: config.configPath }),
         repositories: config.repositories,
         allowedWorkflows: config.allowedWorkflows,
         consoleConfigured: consolePort !== undefined,
@@ -434,6 +467,23 @@ export function createCloudDelegateService(
       const id = assertPositiveInt(input.id, `${input.kind} id`);
       const timeoutSeconds = resolveTimeoutSeconds(input.timeoutSeconds);
       const resourceUrl = buildGitHubResourceUrl(repository, input.kind, id);
+
+      const shouldPreCheck = input.preCheckTerminal ?? consolePort !== undefined;
+      if (shouldPreCheck) {
+        const current = await service.getStatus({ repository, kind: input.kind, id });
+        if (isTerminalStatus(current)) {
+          return {
+            repository,
+            kind: input.kind,
+            id,
+            resourceUrl,
+            timedOut: false,
+            event: { source: "pre-check", terminal: true },
+            status: current.status,
+          };
+        }
+      }
+
       const waitResult = await waitForTargetEvent({
         repository,
         kind: input.kind,
@@ -441,6 +491,7 @@ export function createCloudDelegateService(
         resourceUrl,
         events: input.events,
         timeoutSeconds,
+        signal: input.signal,
         github,
         consolePort,
       });
@@ -499,8 +550,10 @@ export function createCloudDelegateService(
           break;
         case "run":
           if (consolePort === undefined) {
-            throw new Error(
-              "Fetching Actions run artifact content requires consoleUrl in cloud-delegate config; prefer issue or pr artifacts for direct GitHub reads.",
+            throw new CloudDelegateError(
+              "PRECONDITION_FAILED",
+              "Fetching Actions run artifact content requires consoleUrl in cloud-delegate config.",
+              `Download directly via "gh run download ${id} -R ${repository}", configure loopback consoleUrl, or read issue/pr artifacts.`,
             );
           }
           content = await consolePort.fetchRunArtifactText({
@@ -539,3 +592,5 @@ export function createCloudDelegateService(
 
   return service;
 }
+
+export { CloudDelegateError, type CloudDelegateErrorCode } from "./errors.ts";

@@ -182,4 +182,117 @@ describe("mcp-register CLI", () => {
     );
     assert.ok(badEnv.getStderr().includes("KEY=VALUE"));
   });
+
+  it("supports --preset cloud-delegate and enforces write-safety when --allow-dispatch is present", async () => {
+    const ro = makeIo();
+    assert.equal(
+      await runCli(
+        ["register", "--preset", "cloud-delegate", "--harness", "codex", "--dry-run"],
+        ro.io,
+      ),
+      0,
+    );
+    assert.ok(ro.getStdout().includes("@melodic-software/cloud-delegate-mcp"));
+
+    const rwBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--preset",
+          "cloud-delegate",
+          "--harness",
+          "codex",
+          "--dry-run",
+          "--",
+          "npx",
+          "-y",
+          "@melodic-software/cloud-delegate-mcp",
+          "--allow-dispatch",
+        ],
+        rwBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(rwBlocked.getStdout().includes("BLOCKED:"));
+
+    const implicitBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "antigravity",
+          "--name",
+          "cloud-delegate",
+          "--dry-run",
+          "--",
+          "npx",
+          "-y",
+          "@melodic-software/cloud-delegate-mcp",
+          "--allow-dispatch",
+        ],
+        implicitBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(implicitBlocked.getStdout().includes("BLOCKED:"));
+
+    const directBinBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--name",
+          "cloud-delegate",
+          "--dry-run",
+          "--",
+          "cloud-delegate-mcp",
+          "--allow-dispatch",
+        ],
+        directBinBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(directBinBlocked.getStdout().includes("BLOCKED:"));
+
+    const presetArgBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--preset",
+          "cloud-delegate",
+          "--arg=--allow-dispatch",
+          "--dry-run",
+        ],
+        presetArgBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(presetArgBlocked.getStdout().includes("BLOCKED:"));
+    assert.equal(presetArgBlocked.getStderr(), "");
+
+    const presetArgAllowed = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "claude-code",
+          "--preset",
+          "cloud-delegate",
+          "--arg=--allow-dispatch",
+          "--dry-run",
+        ],
+        presetArgAllowed.io,
+      ),
+      0,
+    );
+    assert.ok(presetArgAllowed.getStdout().includes("--allow-dispatch"));
+  });
 });

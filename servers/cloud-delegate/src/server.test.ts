@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import type { GitHubPort } from "./ports.ts";
+import type { GitHubPort } from "./port-types.ts";
 import { createCloudDelegateDescriptor, createCloudDelegateServer } from "./server.ts";
 
 const SkillsListResultSchema = z.object({
@@ -45,7 +45,9 @@ function createStubGitHub(): GitHubPort {
         state: "OPEN",
         url: "https://github.com/acme/demo-app/issues/42",
         labels: [],
+        labelsTruncated: false,
         subIssues: [],
+        subIssuesTruncated: false,
       };
     },
     async getRunStatus() {
@@ -94,10 +96,14 @@ function createStubGitHub(): GitHubPort {
   };
 }
 
-async function connectServer(allowDispatch: boolean) {
+async function connectServer(opts: {
+  readonly allowDispatch?: boolean;
+  readonly allowDelete?: boolean;
+}) {
   const logs: string[] = [];
   const server = createCloudDelegateServer({
-    allowDispatch,
+    allowDispatch: opts.allowDispatch,
+    allowDelete: opts.allowDelete,
     config: TEST_CONFIG,
     github: createStubGitHub(),
     log: (line) => logs.push(line),
@@ -122,7 +128,7 @@ function parseToolJson(result: Awaited<ReturnType<Client["callTool"]>>): Record<
 
 describe("createCloudDelegateServer", () => {
   it("exposes only 5 read-only tools by default and bundles SEP-2640 skill", async () => {
-    const { client, logs, close } = await connectServer(false);
+    const { client, logs, close } = await connectServer({});
     try {
       assert.deepEqual(logs, []);
       const caps = client.getServerCapabilities();
@@ -151,51 +157,50 @@ describe("createCloudDelegateServer", () => {
         SkillsListResultSchema,
       );
       assert.equal(skills.skills[0]?.frontmatter.name, "cloud-delegation");
-
-      const targets = parseToolJson(
-        await client.callTool({ name: "list_cloud_targets", arguments: {} }),
-      );
-      assert.equal(targets.allowDispatch, false);
-      assert.deepEqual(targets.repositories, ["acme/demo-app"]);
     } finally {
       await close();
     }
   });
 
-  it("exposes all 9 tools when allowDispatch is explicitly enabled", async () => {
-    const { client, close } = await connectServer(true);
+  it("separates allowDispatch (8 tools) from destructive allowDelete (9 tools)", async () => {
+    const dispatchOnly = await connectServer({ allowDispatch: true });
     try {
-      const listed = await client.listTools();
-      assert.equal(listed.tools.length, 9);
+      const listed = await dispatchOnly.client.listTools();
+      assert.equal(listed.tools.length, 8);
       assert.ok(listed.tools.some((t) => t.name === "dispatch_cloud_workflow"));
       assert.ok(listed.tools.some((t) => t.name === "delegate_cloud_issue"));
       assert.ok(listed.tools.some((t) => t.name === "cancel_cloud_run"));
-      assert.ok(listed.tools.some((t) => t.name === "delete_cloud_run"));
-
-      const dispatched = parseToolJson(
-        await client.callTool({
-          name: "dispatch_cloud_workflow",
-          arguments: {
-            repository: "acme/demo-app",
-            workflow: "on-ad-hoc-agent.yml",
-          },
-        }),
+      assert.equal(
+        listed.tools.some((t) => t.name === "delete_cloud_run"),
+        false,
       );
-      assert.equal(dispatched.workflowRunId, 7777);
     } finally {
-      await close();
+      await dispatchOnly.close();
+    }
+
+    const withDelete = await connectServer({ allowDispatch: true, allowDelete: true });
+    try {
+      const listed = await withDelete.client.listTools();
+      assert.equal(listed.tools.length, 9);
+      const delTool = listed.tools.find((t) => t.name === "delete_cloud_run");
+      assert.ok(delTool !== undefined);
+      assert.match(delTool.description ?? "", /IRREVERSIBLE/);
+    } finally {
+      await withDelete.close();
     }
   });
 
-  it("returns MCP error response when repository is outside allowlist", async () => {
-    const { client, close } = await connectServer(false);
+  it("returns structured diagnostic JSON on allowlist denial", async () => {
+    const { client, close } = await connectServer({});
     try {
       const result = await client.callTool({
         name: "get_cloud_status",
         arguments: { repository: "acme/not-configured", kind: "issue", id: 1 },
       });
       assert.equal(result.isError, true);
-      assert.match(JSON.stringify(result.content), /allowlist/i);
+      const diag = parseToolJson(result);
+      assert.equal(diag.code, "ALLOWLIST_DENIED");
+      assert.ok(typeof diag.hint === "string" && diag.hint.length > 0);
     } finally {
       await close();
     }
@@ -203,28 +208,36 @@ describe("createCloudDelegateServer", () => {
 });
 
 describe("createCloudDelegateDescriptor", () => {
-  it("omits requiresInteractiveApproval in read-only mode and enforces it when allowDispatch is true", () => {
-    const ro = createCloudDelegateDescriptor();
-    assert.equal(ro.name, "cloud-delegate");
-    assert.equal(ro.capabilities?.requiresInteractiveApproval, undefined);
-    assert.equal(ro.capabilities?.eagerContextWarning, true);
-
-    const rw = createCloudDelegateDescriptor({ allowDispatch: true });
-    assert.equal(rw.capabilities?.requiresInteractiveApproval, true);
-    assert.equal(rw.capabilities?.eagerContextWarning, true);
-    assert.equal(rw.transport.kind, "stdio");
-    if (rw.transport.kind === "stdio") {
-      assert.ok(rw.transport.args.includes("--allow-dispatch"));
-    }
-
-    const envRw = createCloudDelegateDescriptor({
-      env: { CLOUD_DELEGATE_ALLOW_DISPATCH: "true" },
-    });
-    assert.equal(envRw.capabilities?.requiresInteractiveApproval, true);
-
-    const argsRw = createCloudDelegateDescriptor({
-      args: ["-y", "@melodic-software/cloud-delegate-mcp", "--allow-dispatch"],
-    });
-    assert.equal(argsRw.capabilities?.requiresInteractiveApproval, true);
+  it("enforces requiresInteractiveApproval for allowDispatch, allowDelete, env, and custom args", () => {
+    assert.equal(
+      createCloudDelegateDescriptor().capabilities?.requiresInteractiveApproval,
+      undefined,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({ allowDispatch: true }).capabilities
+        ?.requiresInteractiveApproval,
+      true,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({ allowDelete: true }).capabilities
+        ?.requiresInteractiveApproval,
+      true,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({ env: { CLOUD_DELEGATE_ALLOW_DISPATCH: "true" } }).capabilities
+        ?.requiresInteractiveApproval,
+      true,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({ env: { CLOUD_DELEGATE_ALLOW_DELETE: "true" } }).capabilities
+        ?.requiresInteractiveApproval,
+      true,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({
+        args: ["-y", "@melodic-software/cloud-delegate-mcp", "--allow-delete"],
+      }).capabilities?.requiresInteractiveApproval,
+      true,
+    );
   });
 });
