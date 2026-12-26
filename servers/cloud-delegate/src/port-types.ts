@@ -100,7 +100,14 @@ export interface AwaitEventResult {
   readonly event: unknown;
 }
 
+interface RepositoryMetadata {
+  readonly id: number;
+  readonly visibility: string;
+  readonly isPrivate: boolean;
+}
+
 export interface GitHubPort {
+  getRepositoryMetadata(request: { readonly repository: string }): Promise<RepositoryMetadata>;
   dispatchWorkflow(request: DispatchWorkflowRequest): Promise<DispatchWorkflowResult>;
   createIssue(request: CreateIssueRequest): Promise<CreatedIssue>;
   linkSubIssue(request: {

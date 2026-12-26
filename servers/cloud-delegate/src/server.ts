@@ -239,11 +239,32 @@ export function createCloudDelegateServer(
             .record(z.string(), z.string())
             .optional()
             .describe("Optional workflow_dispatch input key/value strings."),
+          contextRepos: z
+            .array(z.string().min(3))
+            .optional()
+            .describe(
+              "Optional same-owner read-only context repository slugs (auto-resolved to verified numeric repository IDs).",
+            ),
+          prefetchUrls: z
+            .array(z.string().min(8))
+            .optional()
+            .describe(
+              "Optional HTTPS documentation URLs to prefetch deterministically before sandbox startup.",
+            ),
         },
         annotations: DISPATCH_ANNOTATIONS,
       },
-      ({ repository, workflow, ref, inputs }) =>
-        runTool((service) => service.dispatchWorkflow({ repository, workflow, ref, inputs })),
+      ({ repository, workflow, ref, inputs, contextRepos, prefetchUrls }) =>
+        runTool((service) =>
+          service.dispatchWorkflow({
+            repository,
+            workflow,
+            ref,
+            inputs,
+            contextRepos,
+            prefetchUrls,
+          }),
+        ),
     );
 
     server.registerTool(
@@ -275,6 +296,16 @@ export function createCloudDelegateServer(
             .record(z.string(), z.string())
             .optional()
             .describe("Optional workflow_dispatch inputs."),
+          contextRepos: z
+            .array(z.string().min(3))
+            .optional()
+            .describe(
+              "Optional same-owner read-only context repository slugs (auto-resolved to verified numeric repository IDs).",
+            ),
+          prefetchUrls: z
+            .array(z.string().min(8))
+            .optional()
+            .describe("Optional HTTPS documentation URLs to prefetch for the dispatched workflow."),
           includeIssueNumberInput: z
             .boolean()
             .optional()

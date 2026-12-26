@@ -4,6 +4,7 @@ import {
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
 import { createHttpConsolePort } from "./console-port.ts";
+import { resolveContextDispatchInputs } from "./dispatch-context.ts";
 import { CloudDelegateError } from "./errors.ts";
 import { createGhGitHubPort } from "./github-port.ts";
 import type {
@@ -38,6 +39,8 @@ export interface DispatchCloudWorkflowInput {
   readonly workflow: string;
   readonly ref?: string | undefined;
   readonly inputs?: Readonly<Record<string, string>> | undefined;
+  readonly contextRepos?: readonly string[] | undefined;
+  readonly prefetchUrls?: readonly string[] | undefined;
 }
 
 export interface DelegateCloudIssueInput {
@@ -50,6 +53,8 @@ export interface DelegateCloudIssueInput {
   readonly workflow?: string | undefined;
   readonly ref?: string | undefined;
   readonly inputs?: Readonly<Record<string, string>> | undefined;
+  readonly contextRepos?: readonly string[] | undefined;
+  readonly prefetchUrls?: readonly string[] | undefined;
   readonly includeIssueNumberInput?: boolean | undefined;
   readonly issueNumberInputKey?: string | undefined;
 }
@@ -379,7 +384,14 @@ export function createCloudDelegateService(
       const repository = assertRepositoryAllowed(config, input.repository);
       const workflow = assertWorkflowAllowed(config, input.workflow);
       const ref = assertValidRef(input.ref ?? "main");
-      const inputs = sanitizeInputs(input.inputs);
+      const baseInputs = sanitizeInputs(input.inputs);
+      const inputs = await resolveContextDispatchInputs({
+        targetRepository: repository,
+        contextRepos: input.contextRepos,
+        prefetchUrls: input.prefetchUrls,
+        baseInputs,
+        github,
+      });
       const request = { repository, workflow, ref, inputs };
       if (consolePort !== undefined) {
         return consolePort.dispatchWorkflow(request);
@@ -422,6 +434,8 @@ export function createCloudDelegateService(
           workflow: validated.workflow,
           ref: input.ref,
           inputs,
+          contextRepos: input.contextRepos,
+          prefetchUrls: input.prefetchUrls,
         });
       }
 

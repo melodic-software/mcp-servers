@@ -14,12 +14,26 @@ const BASE_CONFIG: ResolvedCloudDelegateConfig = {
   defaultTimeoutMs: 30_000,
 };
 
-function createStubGitHubPort(runStatus = "in_progress"): {
+function createStubGitHubPort(
+  runStatus = "in_progress",
+  repoMeta: Readonly<
+    Record<
+      string,
+      { readonly id: number; readonly visibility: string; readonly isPrivate: boolean }
+    >
+  > = {},
+): {
   readonly port: GitHubPort;
   readonly calls: string[];
 } {
   const calls: string[] = [];
   const port: GitHubPort = {
+    async getRepositoryMetadata(req) {
+      calls.push(`gh.repoMeta:${req.repository}`);
+      const custom = repoMeta[req.repository];
+      if (custom !== undefined) return custom;
+      return { id: 1001, visibility: "private", isPrivate: true };
+    },
     async dispatchWorkflow(req) {
       calls.push(`gh.dispatch:${req.repository}:${req.workflow}:${JSON.stringify(req.inputs)}`);
       return { workflowRunId: 4001, via: "github" };
@@ -261,6 +275,94 @@ describe("createCloudDelegateService", () => {
         err instanceof CloudDelegateError &&
         err.code === "PRECONDITION_FAILED" &&
         (err.hint ?? "").includes("gh run download 4001 -R acme/demo-app"),
+    );
+  });
+
+  it("auto-resolves verified context_repo_ids on private callers and omits them on public callers while validating prefetchUrls", async () => {
+    const { port: privPort, calls: privCalls } = createStubGitHubPort("in_progress", {
+      "acme/demo-app": { id: 10, visibility: "private", isPrivate: true },
+      "acme/lib-a": { id: 201, visibility: "private", isPrivate: true },
+      "acme/.github": { id: 202, visibility: "public", isPrivate: false },
+    });
+    const privService = createCloudDelegateService({ config: BASE_CONFIG, github: privPort });
+    await privService.dispatchWorkflow({
+      repository: "acme/demo-app",
+      workflow: "on-ad-hoc-agent.yml",
+      contextRepos: ["acme/lib-a", "acme/demo-app", "ACME/LIB-A", "acme/.github"],
+      prefetchUrls: ["https://docs.github.com/en/actions", "https://nodejs.org/api/"],
+    });
+    assert.ok(
+      privCalls.some((c) =>
+        c.includes(
+          '"context_repos":"acme/lib-a,acme/.github","context_repo_ids":"201,202","prefetch_urls":"https://docs.github.com/en/actions\\nhttps://nodejs.org/api/"',
+        ),
+      ),
+    );
+
+    const { port: pubPort, calls: pubCalls } = createStubGitHubPort("in_progress", {
+      "acme/demo-app": { id: 10, visibility: "public", isPrivate: false },
+      "acme/public-lib": { id: 301, visibility: "public", isPrivate: false },
+      "acme/secret-lib": { id: 302, visibility: "private", isPrivate: true },
+    });
+    const pubService = createCloudDelegateService({ config: BASE_CONFIG, github: pubPort });
+    await pubService.dispatchWorkflow({
+      repository: "acme/demo-app",
+      workflow: "on-ad-hoc-agent.yml",
+      contextRepos: ["acme/public-lib"],
+    });
+    const pubDispatch = pubCalls.find((c) => c.startsWith("gh.dispatch:")) ?? "";
+    assert.ok(pubDispatch.includes('"context_repos":"acme/public-lib"'));
+    assert.equal(pubDispatch.includes("context_repo_ids"), false);
+
+    await assert.rejects(
+      () =>
+        pubService.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          contextRepos: ["acme/secret-lib"],
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ALLOWLIST_DENIED",
+    );
+
+    await assert.rejects(
+      () =>
+        privService.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          contextRepos: ["other-org/repo"],
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
+    );
+
+    await assert.rejects(
+      () =>
+        privService.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          prefetchUrls: ["http://docs.github.com/en"],
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
+    );
+
+    await assert.rejects(
+      () =>
+        privService.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          prefetchUrls: ["https://user:pass@docs.github.com/en"],
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
+    );
+
+    await assert.rejects(
+      () =>
+        privService.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          inputs: { context_repos: "acme/lib-a" },
+          contextRepos: ["acme/lib-a"],
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
     );
   });
 });

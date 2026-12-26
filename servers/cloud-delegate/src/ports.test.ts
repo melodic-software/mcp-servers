@@ -36,6 +36,52 @@ describe("createGhGitHubPort", () => {
     assert.ok(calls[0]?.args.includes("inputs[prompt]=Audit build"));
   });
 
+  it("resolves repository metadata via gh api and fails closed on missing id or mismatched full_name", async () => {
+    const port = createGhGitHubPort({
+      exec: {
+        async execFile(_cmd, args) {
+          const endpoint = args.at(-1) ?? "";
+          if (endpoint === "/repos/acme/lib-a") {
+            return {
+              stdout: JSON.stringify({
+                id: 99123,
+                full_name: "acme/lib-a",
+                private: true,
+                visibility: "private",
+              }),
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          if (endpoint === "/repos/acme/renamed") {
+            return {
+              stdout: JSON.stringify({
+                id: 99124,
+                full_name: "acme/other-repo",
+                private: true,
+                visibility: "private",
+              }),
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return { stdout: "{}", stderr: "", exitCode: 0 };
+        },
+      },
+    });
+    const meta = await port.getRepositoryMetadata({ repository: "acme/lib-a" });
+    assert.deepEqual(meta, { id: 99123, visibility: "private", isPrivate: true });
+
+    await assert.rejects(
+      () => port.getRepositoryMetadata({ repository: "acme/renamed" }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "UPSTREAM_FAILED",
+    );
+    await assert.rejects(
+      () => port.getRepositoryMetadata({ repository: "acme/missing-id" }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "UPSTREAM_FAILED",
+    );
+  });
+
   it("links native GitHub Sub-Issues and surfaces GraphQL pageInfo truncation flags", async () => {
     const exec: ExecPort = {
       async execFile(_cmd, args) {

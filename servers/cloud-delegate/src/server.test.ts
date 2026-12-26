@@ -28,9 +28,17 @@ const TEST_CONFIG: ResolvedCloudDelegateConfig = {
   defaultTimeoutMs: 30_000,
 };
 
-function createStubGitHub(): GitHubPort {
+function createStubGitHub(capturedDispatches?: Record<string, string>[]): GitHubPort {
   return {
-    async dispatchWorkflow() {
+    async getRepositoryMetadata(req) {
+      return {
+        id: req.repository === "acme/lib-a" ? 801 : 800,
+        visibility: "private",
+        isPrivate: true,
+      };
+    },
+    async dispatchWorkflow(req) {
+      capturedDispatches?.push({ ...req.inputs });
       return { workflowRunId: 7777, via: "github" };
     },
     async createIssue() {
@@ -99,13 +107,14 @@ function createStubGitHub(): GitHubPort {
 async function connectServer(opts: {
   readonly allowDispatch?: boolean;
   readonly allowDelete?: boolean;
+  readonly capturedDispatches?: Record<string, string>[];
 }) {
   const logs: string[] = [];
   const server = createCloudDelegateServer({
     allowDispatch: opts.allowDispatch,
     allowDelete: opts.allowDelete,
     config: TEST_CONFIG,
-    github: createStubGitHub(),
+    github: createStubGitHub(opts.capturedDispatches),
     log: (line) => logs.push(line),
   });
   const client = new Client({ name: "cloud-delegate-test", version: "0.0.0" });
@@ -201,6 +210,34 @@ describe("createCloudDelegateServer", () => {
       const diag = parseToolJson(result);
       assert.equal(diag.code, "ALLOWLIST_DENIED");
       assert.ok(typeof diag.hint === "string" && diag.hint.length > 0);
+    } finally {
+      await close();
+    }
+  });
+
+  it("exposes contextRepos and prefetchUrls on dispatch_cloud_workflow and resolves repo IDs", async () => {
+    const capturedDispatches: Record<string, string>[] = [];
+    const { client, close } = await connectServer({ allowDispatch: true, capturedDispatches });
+    try {
+      const tools = await client.listTools();
+      const dispatchTool = tools.tools.find((t) => t.name === "dispatch_cloud_workflow");
+      const props = (dispatchTool?.inputSchema.properties ?? {}) as Record<string, unknown>;
+      assert.ok("contextRepos" in props);
+      assert.ok("prefetchUrls" in props);
+
+      const res = await client.callTool({
+        name: "dispatch_cloud_workflow",
+        arguments: {
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          contextRepos: ["acme/lib-a"],
+          prefetchUrls: ["https://docs.github.com/en/actions"],
+        },
+      });
+      assert.equal(res.isError, undefined);
+      assert.equal(capturedDispatches[0]?.context_repos, "acme/lib-a");
+      assert.equal(capturedDispatches[0]?.context_repo_ids, "801");
+      assert.equal(capturedDispatches[0]?.prefetch_urls, "https://docs.github.com/en/actions");
     } finally {
       await close();
     }

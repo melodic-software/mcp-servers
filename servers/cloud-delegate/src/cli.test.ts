@@ -15,10 +15,22 @@ const TEST_CONFIG: ResolvedCloudDelegateConfig = {
 };
 
 function createFakeGitHubPort(
-  options: { readonly timedOut?: boolean; readonly capturedBodies?: string[] } = {},
+  options: {
+    readonly timedOut?: boolean;
+    readonly capturedBodies?: string[];
+    readonly capturedInputs?: Record<string, string>[];
+  } = {},
 ): GitHubPort {
   return {
-    async dispatchWorkflow() {
+    async getRepositoryMetadata(req) {
+      return {
+        id: req.repository === "acme/lib-a" ? 501 : 500,
+        visibility: "private",
+        isPrivate: true,
+      };
+    },
+    async dispatchWorkflow(req) {
+      options.capturedInputs?.push({ ...req.inputs });
       return { workflowRunId: 1234, via: "github" };
     },
     async createIssue(req) {
@@ -220,5 +232,38 @@ describe("cloud-delegate CLI", () => {
       0,
     );
     assert.equal(JSON.parse(okDelete).deleted, true);
+  });
+
+  it("forwards repeatable --context-repo and --prefetch-url flags on dispatch", async () => {
+    const capturedInputs: Record<string, string>[] = [];
+    let stdout = "";
+    const code = await runCli(
+      [
+        "dispatch",
+        "--repo",
+        "acme/demo-app",
+        "--workflow",
+        "on-ad-hoc-agent.yml",
+        "--context-repo",
+        "acme/lib-a",
+        "--prefetch-url",
+        "https://docs.github.com/en/actions",
+      ],
+      {
+        config: TEST_CONFIG,
+        github: createFakeGitHubPort({ capturedInputs }),
+        io: {
+          stdout: (t) => {
+            stdout += t;
+          },
+          stderr: () => {},
+        },
+      },
+    );
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(stdout).workflowRunId, 1234);
+    assert.equal(capturedInputs[0]?.context_repos, "acme/lib-a");
+    assert.equal(capturedInputs[0]?.context_repo_ids, "501");
+    assert.equal(capturedInputs[0]?.prefetch_urls, "https://docs.github.com/en/actions");
   });
 });

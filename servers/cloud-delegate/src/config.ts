@@ -17,7 +17,7 @@ export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([
   "on-command-label.yml",
 ]);
 
-const VALID_REPO =
+export const VALID_REPO =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?:\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,98}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$/;
 const VALID_WORKFLOW = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:yml|yaml)$/i;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
