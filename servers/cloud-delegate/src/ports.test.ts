@@ -234,7 +234,7 @@ describe("createHttpConsolePort", () => {
     assert.equal(requests[1]?.token, "csrf-test-token");
   });
 
-  it("subscribes to /api/events?replay=20 and matches strictly on repository, kind, and ID", async () => {
+  it("subscribes to live /api/events and matches strictly on repository, kind, and ID", async () => {
     const encoder = new TextEncoder();
     let seenUrl = "";
     const fetchImpl: FetchPort = async (url) => {
@@ -265,7 +265,7 @@ describe("createHttpConsolePort", () => {
       id: 888,
       timeoutSeconds: 5,
     });
-    assert.ok(seenUrl.includes("/api/events?replay=20"));
+    assert.equal(seenUrl, "http://127.0.0.1:43110/api/events");
     assert.equal(res.timedOut, false);
     assert.deepEqual(res.event, { repository: "acme/demo-app", runId: 888 });
 

@@ -1,16 +1,25 @@
 #!/usr/bin/env node
 import { runCli } from "./cli.ts";
 
-const controller = new AbortController();
-const handleSignal = () => {
-  controller.abort();
-};
-process.on("SIGINT", handleSignal);
-process.on("SIGTERM", handleSignal);
+const argv = process.argv.slice(2);
+const isAwaitCommand = argv[0] === "await";
 
-try {
-  process.exitCode = await runCli(process.argv.slice(2), { signal: controller.signal });
-} finally {
-  process.off("SIGINT", handleSignal);
-  process.off("SIGTERM", handleSignal);
+if (isAwaitCommand) {
+  const controller = new AbortController();
+  const handleSignal = () => {
+    if (controller.signal.aborted) {
+      process.exit(130);
+    }
+    controller.abort();
+  };
+  process.on("SIGINT", handleSignal);
+  process.on("SIGTERM", handleSignal);
+  try {
+    process.exitCode = await runCli(argv, { signal: controller.signal });
+  } finally {
+    process.off("SIGINT", handleSignal);
+    process.off("SIGTERM", handleSignal);
+  }
+} else {
+  process.exitCode = await runCli(argv);
 }

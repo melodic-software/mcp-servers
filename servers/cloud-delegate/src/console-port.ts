@@ -191,7 +191,7 @@ export function createHttpConsolePort(options: {
         request.signal,
       );
       try {
-        const res = await fetchFn(`${baseUrl}/api/events?replay=20`, {
+        const res = await fetchFn(`${baseUrl}/api/events`, {
           headers: { accept: "text/event-stream" },
           signal: controller.signal,
         });
