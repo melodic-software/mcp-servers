@@ -79,6 +79,28 @@ describe("parseCloudDelegateConfig", () => {
       /duplicate repository/i,
     );
   });
+
+  it("allows leading-dot repository names like acme/.github while rejecting . and .. segments", () => {
+    const parsed = parseCloudDelegateConfig(
+      JSON.stringify({ repositories: ["acme/.github", "acme/.github-private"] }),
+    );
+    assert.deepEqual(parsed.repositories, ["acme/.github", "acme/.github-private"]);
+    const resolved = { ...parsed, source: "file" as const };
+    assert.equal(assertRepositoryAllowed(resolved, "ACME/.GITHUB"), "acme/.github");
+
+    for (const invalid of ["acme/.", "acme/..", "acme/..hidden", "acme/foo..bar", ".acme/demo"]) {
+      assert.throws(
+        () => parseCloudDelegateConfig(JSON.stringify({ repositories: [invalid] })),
+        (err: unknown) => err instanceof CloudDelegateError && err.code === "CONFIG_INVALID",
+        `Expected parseCloudDelegateConfig to reject ${invalid}`,
+      );
+      assert.throws(
+        () => assertRepositoryAllowed(resolved, invalid),
+        (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
+        `Expected assertRepositoryAllowed to reject ${invalid}`,
+      );
+    }
+  });
 });
 
 describe("loadCloudDelegateConfig and allowlists", () => {

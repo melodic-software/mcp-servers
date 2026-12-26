@@ -17,7 +17,8 @@ export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([
   "on-command-label.yml",
 ]);
 
-const VALID_REPO = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const VALID_REPO =
+  /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?:\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,98}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$/;
 const VALID_WORKFLOW = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:yml|yaml)$/i;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -75,7 +76,12 @@ function validateLoopbackConsoleUrl(rawUrl: string): string {
 
 const RawConfigSchema = z.object({
   repositories: z
-    .array(z.string().regex(VALID_REPO, "Repository must be in owner/name format."))
+    .array(
+      z
+        .string()
+        .regex(VALID_REPO, "Repository must be in owner/name format.")
+        .refine((repo) => !repo.includes(".."), "Repository must not contain '..'."),
+    )
     .min(1, "At least one allowlisted repository is required."),
   allowedWorkflows: z
     .array(z.string().regex(VALID_WORKFLOW, "Workflow must be a .yml or .yaml filename."))
