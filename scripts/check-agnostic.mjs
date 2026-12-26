@@ -63,23 +63,26 @@ export const BANNED_PATTERNS = Object.freeze([
   }),
   Object.freeze({
     rule: "path-linux-home",
-    regex: /(?<![A-Za-z0-9:.])\/home\/[A-Za-z0-9._-]*/g,
+    regex: /\/home\/[A-Za-z0-9._-]*/g,
     message: "hardcodes a Linux /home/ path",
+    ignoreHttpUrls: true,
   }),
   Object.freeze({
     rule: "path-macos-users",
-    regex: /(?<![A-Za-z0-9:.])\/Users\/[A-Za-z0-9._-]+/g,
+    regex: /(?<!\b[A-Za-z]:)\/Users\/[A-Za-z0-9._-]+/g,
     message: "hardcodes a macOS /Users/ path",
+    ignoreHttpUrls: true,
   }),
   Object.freeze({
     rule: "path-windows-users",
-    regex: /[A-Za-z]:\\{1,2}Users\\{1,2}/gi,
+    regex: /\b[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}/gi,
     message: "hardcodes a Windows Users home path",
   }),
   Object.freeze({
     rule: "path-wsl-mount",
-    regex: /(?<![A-Za-z0-9:.])\/mnt\/[a-z]\//g,
+    regex: /\/mnt\/[a-z]\//g,
     message: "hardcodes a WSL /mnt/<drive>/ mount path",
+    ignoreHttpUrls: true,
   }),
 ]);
 
@@ -205,37 +208,59 @@ export function isRuleAllowed(file, rule, allowlist = DEFAULT_ALLOWLIST) {
   return false;
 }
 
+const HTTP_URL_REGEX = /\bhttps?:\/\/[^\s"'`<>()]+/gi;
+
+function findHttpUrlRanges(lineText) {
+  const ranges = [];
+  for (const hit of lineText.matchAll(HTTP_URL_REGEX)) {
+    ranges.push([hit.index, hit.index + hit[0].length]);
+  }
+  return ranges;
+}
+
+function isInsideRanges(index, ranges) {
+  return ranges.some(([start, end]) => index >= start && index < end);
+}
+
+function scanLine(lineText, lineNumber, file, activePatterns) {
+  const violations = [];
+  const seen = new Set();
+  const httpUrlRanges = findHttpUrlRanges(lineText);
+  for (const pattern of activePatterns) {
+    for (const hit of lineText.matchAll(pattern.regex)) {
+      if (pattern.ignoreHttpUrls && isInsideRanges(hit.index, httpUrlRanges)) continue;
+      const key = `${hit.index}:${hit[0]}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      violations.push({
+        file,
+        line: lineNumber,
+        rule: pattern.rule,
+        match: hit[0],
+        message: pattern.message,
+      });
+    }
+  }
+  return violations;
+}
+
 export function scanText(text, file, { extraPatterns = [], allowlist = DEFAULT_ALLOWLIST } = {}) {
-  const activePatterns = [...BANNED_PATTERNS, ...extraPatterns]
-    .filter((pattern) => !isRuleAllowed(file, pattern.rule, allowlist))
-    .map((pattern) => ({
-      rule: pattern.rule,
-      regex: ensureGlobalRegExp(pattern.regex),
-      message: pattern.message,
-    }));
+  const activeBuiltinPatterns = BANNED_PATTERNS.filter(
+    (pattern) => !isRuleAllowed(file, pattern.rule, allowlist),
+  );
+  const activePatterns = [...activeBuiltinPatterns, ...extraPatterns].map((pattern) => ({
+    rule: pattern.rule,
+    regex: ensureGlobalRegExp(pattern.regex),
+    message: pattern.message,
+    ignoreHttpUrls: Boolean(pattern.ignoreHttpUrls),
+  }));
 
   if (activePatterns.length === 0) return [];
 
   const violations = [];
   const lines = text.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
-    const lineText = lines[index] ?? "";
-    const seen = new Set();
-    for (const pattern of activePatterns) {
-      for (const hit of lineText.matchAll(pattern.regex)) {
-        const key = `${hit.index}:${hit[0]}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          violations.push({
-            file,
-            line: index + 1,
-            rule: pattern.rule,
-            match: hit[0],
-            message: pattern.message,
-          });
-        }
-      }
-    }
+    violations.push(...scanLine(lines[index] ?? "", index + 1, file, activePatterns));
   }
   return violations;
 }

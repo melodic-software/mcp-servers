@@ -64,8 +64,28 @@ describe("check-agnostic scanner", () => {
       "path-linux-home",
     ],
     [
+      "PATH-delimited Linux home path",
+      `PATH=/usr/bin:${posixPath("home", "example", "bin")}`,
+      "path-linux-home",
+    ],
+    [
+      "SCP host-prefixed Linux home path",
+      `host:${posixPath("home", "example", "repo")}`,
+      "path-linux-home",
+    ],
+    [
+      "compiler flag Linux home path",
+      `-I${posixPath("home", "example", "include")}`,
+      "path-linux-home",
+    ],
+    [
       "macOS Users path",
       `const p = '${posixPath("Users", "example", "project")}';`,
+      "path-macos-users",
+    ],
+    [
+      "volume-mount macOS Users path",
+      `-v data:${posixPath("Users", "example")}`,
       "path-macos-users",
     ],
     [
@@ -76,6 +96,11 @@ describe("check-agnostic scanner", () => {
     [
       "Windows single-backslash Users path",
       `const p = '${winPath("C", "\\", "Users", "example")}';`,
+      "path-windows-users",
+    ],
+    [
+      "Windows forward-slash Users path",
+      `const p = '${winPath("C", "/", "Users", "example")}';`,
       "path-windows-users",
     ],
     [
@@ -144,6 +169,51 @@ describe("check-agnostic scanner", () => {
     assert.deepEqual(
       serverLeak.map((violation) => violation.rule),
       ["harness-claude-config-env"],
+    );
+  });
+
+  it("ignores HTTP(S) URL path segments while still flagging local paths on the same line", () => {
+    const localHome = posixPath("home", "example");
+    const line = `See https://example.com/home/docs and https://example.com/mnt/c/guide, not ${localHome}`;
+    const violations = scanText(line, "docs/guide.md");
+    assert.deepEqual(
+      violations.map(({ rule, match }) => [rule, match]),
+      [["path-linux-home", localHome]],
+    );
+  });
+
+  it("never exempts external extraPatterns via DEFAULT_ALLOWLIST even when rule IDs collide", () => {
+    const collidingExtra = [
+      {
+        rule: "path-linux-home",
+        regex: /\bacme-extra-token\b/g,
+        message: "matches external rule reusing built-in rule id",
+      },
+      {
+        rule: "harness-claude-config-env",
+        regex: /\bacme-harness-token\b/g,
+        message: "matches external rule reusing allowlisted harness rule id",
+      },
+    ];
+
+    const scannerFileHits = scanText(
+      "const leak = 'acme-extra-token';",
+      "scripts/check-agnostic.mjs",
+      { extraPatterns: collidingExtra },
+    );
+    assert.deepEqual(
+      scannerFileHits.map(({ rule, match }) => [rule, match]),
+      [["path-linux-home", "acme-extra-token"]],
+    );
+
+    const adapterFileHits = scanText(
+      "const leak = 'acme-harness-token';",
+      "packages/harness-registrar/src/adapters/claude-code.ts",
+      { extraPatterns: collidingExtra },
+    );
+    assert.deepEqual(
+      adapterFileHits.map(({ rule, match }) => [rule, match]),
+      [["harness-claude-config-env", "acme-harness-token"]],
     );
   });
 
