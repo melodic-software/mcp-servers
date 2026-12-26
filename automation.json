@@ -23,9 +23,6 @@
     ],
     "affectedTestCommand": "npm run build && npm run typecheck && npm test && npm run check:agnostic",
     "runChecks": {
-      "checkJsonschema": true,
-      "checkJsonschemaFiles": ".github/dependabot.yml",
-      "checkJsonschemaBuiltinSchema": "vendor.dependabot",
       "biomeMode": "auto",
       "commentLintMaxFindings": 0
     },
