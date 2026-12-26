@@ -4,7 +4,7 @@ Agents need to query shared SQL Server databases without changing data. By defau
 
 ## Considered options
 
-- **A statement parser or a rolled-back transaction as the read guarantee:** a server that relied on them had [three read-only bypasses fixed in 2026](https://github.com/melodic-software/claude-code-plugins/issues/5940). Our own statement check is only a heuristic.
+- **A statement parser or a rolled-back transaction as the read guarantee:** a prior server that relied on them suffered multiple read-only bypasses, because static T-SQL checks and rolled-back transactions cannot stop every side effect. Our own statement check is only a heuristic.
 - **Register everywhere and warn in the documentation:** a tool that ignores the flag would change remote data without asking anyone.
 - **Hide the write tools on other tools:** the [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities) forbids a tool list that varies per connection, and a hidden tool can still be called by name.
 - **Check the client's name inside the server:** the client reports that name itself, so it proves nothing.

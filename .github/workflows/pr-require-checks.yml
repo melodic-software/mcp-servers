@@ -38,7 +38,9 @@ jobs:
           tsconfig.base.json
           packages/**
           servers/**
+          docs/**
           scripts/**
+          README.md
           .github/workflows/pr-require-checks.yml
 
   check-workspace:
