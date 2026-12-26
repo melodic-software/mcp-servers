@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
+import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 
 export const strokeColorSchema = z
   .string()
@@ -11,22 +12,29 @@ export const strokeColorSchema = z
   .describe("Line color as 6-digit hex (e.g., #000000)");
 
 export function registerConnectorTools(server: McpServer, lowLevel: MiroLowlevelApi): void {
-  server.tool(
+  server.registerTool(
     "miro_create_connector",
-    "Create a connector (line) between two items on a Miro board. Use this to show relationships, flow direction, or dependencies between sticky notes, shapes, cards, or other items. Frames are not supported as connector endpoints. Returns the connector ID.",
     {
-      board_id: z.string().describe("The board ID"),
-      start_item_id: z
-        .string()
-        .describe("ID of the item where the connector starts (frames are not supported)"),
-      end_item_id: z
-        .string()
-        .describe("ID of the item where the connector ends (frames are not supported)"),
-      caption: z.string().optional().describe("Text label on the connector"),
-      stroke_color: strokeColorSchema,
-      stroke_style: z.enum(["normal", "dashed", "dotted"]).default("normal").describe("Line style"),
+      description:
+        "Create a connector (line) between two items on a Miro board. Use this to show relationships, flow direction, or dependencies between sticky notes, shapes, cards, or other items. Frames are not supported as connector endpoints. Returns the connector ID.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        start_item_id: z
+          .string()
+          .describe("ID of the item where the connector starts (frames are not supported)"),
+        end_item_id: z
+          .string()
+          .describe("ID of the item where the connector ends (frames are not supported)"),
+        caption: z.string().optional().describe("Text label on the connector"),
+        stroke_color: strokeColorSchema,
+        stroke_style: z
+          .enum(["normal", "dashed", "dotted"])
+          .default("normal")
+          .describe("Line style"),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { destructiveHint: false, openWorldHint: true },
     async ({ board_id, start_item_id, end_item_id, caption, stroke_color, stroke_style }) => {
       const { body: connector } = await lowLevel.createConnector(board_id, {
         startItem: { id: start_item_id },

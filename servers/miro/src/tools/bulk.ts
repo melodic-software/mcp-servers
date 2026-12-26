@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
+import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import {
   buildStickyNotePayload,
   POSITION_X_DESCRIPTION,
@@ -23,24 +24,28 @@ export const stickyNoteSchema = z.object({
 });
 
 export function registerBulkTools(server: McpServer, api: MiroApi): void {
-  server.tool(
+  server.registerTool(
     "miro_bulk_create_sticky_notes",
-    "Create multiple sticky notes at once (max 20 per call). Use this instead of miro_create_sticky_note when placing many notes: faster and rate-limit aware. Notes are created sequentially with no rollback: if a later note fails, the earlier ones remain on the board and the call returns an error that does not list their IDs, so check with miro_list_board_items before retrying. Returns the count and IDs of created items.",
     {
-      board_id: z.string().describe("The board ID"),
-      sticky_notes: z
-        .array(stickyNoteSchema)
-        .min(1)
-        .max(20)
-        .describe("Array of sticky notes to create (max 20)"),
-      parent_id: z
-        .string()
-        .optional()
-        .describe(
-          "Parent frame ID to place all stickies inside. When set, each note's x/y is interpreted relative to the frame's top-left corner, not the board center",
-        ),
+      description:
+        "Create multiple sticky notes at once (max 20 per call). Use this instead of miro_create_sticky_note when placing many notes: faster and rate-limit aware. Notes are created sequentially with no rollback: if a later note fails, the earlier ones remain on the board and the call returns an error that does not list their IDs, so check with miro_list_board_items before retrying. Returns the count and IDs of created items.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        sticky_notes: z
+          .array(stickyNoteSchema)
+          .min(1)
+          .max(20)
+          .describe("Array of sticky notes to create (max 20)"),
+        parent_id: z
+          .string()
+          .optional()
+          .describe(
+            "Parent frame ID to place all stickies inside. When set, each note's x/y is interpreted relative to the frame's top-left corner, not the board center",
+          ),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { destructiveHint: false, openWorldHint: true },
     async ({ board_id, sticky_notes, parent_id }) => {
       const board = await api.getBoard(board_id);
       const created: Array<{ id: string; content: string; color: string }> = [];

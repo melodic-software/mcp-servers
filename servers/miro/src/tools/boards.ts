@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
+import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { collectUpTo } from "./pagination.ts";
 
 const SHARING_ACCESS = ["private", "view", "comment", "edit"] as const;
@@ -39,15 +40,19 @@ export function registerBoardTools(
   api: MiroApi,
   lowLevel: MiroLowlevelApi,
 ): void {
-  server.tool(
+  server.registerTool(
     "miro_create_board",
-    "Create a new, empty Miro board. Use this to start a new visual collaboration space; to work on a board that already exists, find it with miro_list_boards instead. Returns the new board's id, name and viewLink (the URL to open it). sharing_access sets the board link's access level at creation; omit it to keep Miro's default.",
     {
-      name: z.string().describe("Board name"),
-      description: z.string().optional().describe("Board description"),
-      sharing_access: sharingAccessEnum,
+      description:
+        "Create a new, empty Miro board. Use this to start a new visual collaboration space; to work on a board that already exists, find it with miro_list_boards instead. Returns the new board's id, name and viewLink (the URL to open it). sharing_access sets the board link's access level at creation; omit it to keep Miro's default.",
+      inputSchema: {
+        name: z.string().describe("Board name"),
+        description: z.string().optional().describe("Board description"),
+        sharing_access: sharingAccessEnum,
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { destructiveHint: false, openWorldHint: true },
     async ({ name, description, sharing_access }) => {
       const { body: board } = await lowLevel.createBoard({
         name,
@@ -108,16 +113,20 @@ export function registerBoardTools(
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_update_board",
-    "Update a Miro board's name, description or link sharing access. Use this to rename a board, change its description or change who can open it by link. Only the fields you pass change; omitted fields keep their current values. Returns the board's { id, name, viewLink, sharingPolicy } after the update.",
     {
-      board_id: z.string().describe("The board ID"),
-      name: z.string().optional().describe("New board name"),
-      description: z.string().optional().describe("New board description"),
-      sharing_access: sharingAccessEnum,
+      description:
+        "Update a Miro board's name, description or link sharing access. Use this to rename a board, change its description or change who can open it by link. Only the fields you pass change; omitted fields keep their current values. Returns the board's { id, name, viewLink, sharingPolicy } after the update.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        name: z.string().optional().describe("New board name"),
+        description: z.string().optional().describe("New board description"),
+        sharing_access: sharingAccessEnum,
+      },
+      annotations: { idempotentHint: true, destructiveHint: false, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { idempotentHint: true, destructiveHint: false, openWorldHint: true },
     async ({ board_id, name, description, sharing_access }) => {
       const { body: board } = await lowLevel.updateBoard(board_id, {
         ...(name === undefined ? {} : { name }),
@@ -133,13 +142,17 @@ export function registerBoardTools(
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_delete_board",
-    'Delete a Miro board and everything on it. Confirm the board ID with miro_list_boards or miro_get_board first; this cannot be undone through these tools. On paid plans, boards go to Trash (restorable via UI within 90 days). Returns { id, status: "deleted" }. To remove one item instead, use miro_delete_item.',
     {
-      board_id: z.string().describe("The board ID to delete"),
+      description:
+        'Delete a Miro board and everything on it. Confirm the board ID with miro_list_boards or miro_get_board first; this cannot be undone through these tools. On paid plans, boards go to Trash (restorable via UI within 90 days). Returns { id, status: "deleted" }. To remove one item instead, use miro_delete_item.',
+      inputSchema: {
+        board_id: z.string().describe("The board ID to delete"),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { destructiveHint: true, openWorldHint: true },
     async ({ board_id }) => {
       await lowLevel.deleteBoard(board_id);
       return jsonResponse({ id: board_id, status: "deleted" });

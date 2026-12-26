@@ -188,7 +188,10 @@ export const builtinDescriptors: BuiltinDescriptorHelpers = Object.freeze<Builti
         name,
         description:
           "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-        capabilities: { eagerContextWarning: true },
+        capabilities: {
+          requiresInteractiveApproval: true,
+          eagerContextWarning: true,
+        },
       };
       if (url !== undefined) {
         return createHttpDescriptor({

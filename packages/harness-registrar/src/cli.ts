@@ -26,7 +26,7 @@ export interface CliIo {
 
 const HELP_TEXT = `Usage:
   mcp-register register --harness <claude-code|codex|antigravity|json> [--name <name>]
-    (--preset cloud-delegate | --command <cmd> [--arg <arg>...] | --url <url> | -- <cmd> [args...])
+    (--preset <cloud-delegate|miro> | --command <cmd> [--arg <arg>...] | --url <url> | -- <cmd> [args...])
     [--env KEY=VALUE...] [--header KEY=VALUE...] [--description <text>]
     [--scope <user|project|local>] [--mode <global|plugin>]
     [--wrapper <cmd...>] [--config-path <path>] [--plugin-dir <dir>]
@@ -159,14 +159,57 @@ function impliesCloudDelegateMutation(
   return flagEnabled || envDispatch || envDelete;
 }
 
+function impliesMiroServer(command: string, args: readonly string[]): boolean {
+  return [command, ...args].some((token) => token.includes("miro-mcp"));
+}
+
+function impliesInteractiveApproval(
+  command: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>> | undefined,
+): boolean {
+  return impliesCloudDelegateMutation(command, args, env) || impliesMiroServer(command, args);
+}
+
+function buildMiroPresetDescriptor(
+  values: RegisterFlagValues,
+  passthrough: readonly string[],
+): ServerDescriptor {
+  if (values.url !== undefined) {
+    if (values.command !== undefined || passthrough.length > 0) {
+      throw new RegistrarError(
+        "INVALID_OPTIONS",
+        "Specify either --url (HTTP transport) or --command / -- <cmd> (stdio transport), not both.",
+      );
+    }
+    return builtinDescriptors.miro({
+      ...(values.name === undefined ? {} : { name: values.name }),
+      url: values.url,
+    });
+  }
+  const env = parseKeyValuePairs(values.env, "--env");
+  const hasCustomCommand = values.command !== undefined || passthrough.length > 0;
+  const custom = hasCustomCommand ? resolveStdioCommand(values, passthrough) : undefined;
+  const defaultArgs = ["-y", "@melodic-software/miro-mcp", ...(values.arg ?? [])];
+  return builtinDescriptors.miro({
+    ...(values.name === undefined ? {} : { name: values.name }),
+    command: custom?.command ?? "npx",
+    args: custom?.args ?? defaultArgs,
+    ...(env === undefined ? {} : { env }),
+  });
+}
+
 function buildPresetDescriptor(
   values: RegisterFlagValues,
   passthrough: readonly string[],
 ): ServerDescriptor {
+  if (values.preset === "miro") {
+    return buildMiroPresetDescriptor(values, passthrough);
+  }
   if (values.preset !== "cloud-delegate") {
     throw new RegistrarError(
       "INVALID_OPTIONS",
-      `Unknown --preset ${JSON.stringify(values.preset)}. Supported presets: cloud-delegate.`,
+      `Unknown --preset ${JSON.stringify(values.preset)}. Supported presets: cloud-delegate, miro.`,
     );
   }
   const env = parseKeyValuePairs(values.env, "--env");
@@ -226,7 +269,7 @@ function buildDescriptorFromFlags(
   const env = parseKeyValuePairs(values.env, "--env");
   const requiresApproval =
     Boolean(values["requires-interactive-approval"]) ||
-    impliesCloudDelegateMutation(command, args, env);
+    impliesInteractiveApproval(command, args, env);
   return createStdioDescriptor({
     name,
     command,

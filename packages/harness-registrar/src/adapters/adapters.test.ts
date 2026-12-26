@@ -443,3 +443,67 @@ describe("generic-json adapter", () => {
     assert.ok(removed.plan.notes.length === 1);
   });
 });
+
+describe("builtinDescriptors.miro cross-harness write safety (ADR 0002)", () => {
+  it("declares requiresInteractiveApproval and fails closed on non-claude harnesses without override", async () => {
+    const miroDescriptors = [
+      builtinDescriptors.miro({ command: "npx", args: ["-y", "@melodic-software/miro-mcp"] }),
+      builtinDescriptors.miro({ url: "https://mcp.example.com/mcp" }),
+    ];
+
+    for (const descriptor of miroDescriptors) {
+      assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
+
+      const claude = execRegistrar();
+      const claudeResult = await claude.registrar.apply("claude-code", descriptor);
+      assert.equal(claudeResult.applied, true);
+      assert.deepEqual(claudeResult.plan.warnings, []);
+      assert.equal(claude.calls.length, 1);
+
+      const codex = execRegistrar();
+      const codexPlan = await codex.registrar.plan("codex", descriptor);
+      assert.ok(codexPlan.blockedReason !== undefined);
+      await assert.rejects(
+        () => codex.registrar.apply("codex", descriptor),
+        hasCode("UNVERIFIED_WRITE_HARNESS"),
+      );
+      assert.deepEqual(codex.calls, []);
+      const codexAllowed = await codex.registrar.apply("codex", descriptor, {
+        unsafeAllowUnverifiedWrite: true,
+      });
+      assert.equal(codexAllowed.applied, true);
+      assert.ok(codexAllowed.plan.warnings.some((warning) => warning.includes("Unsafe override")));
+
+      const memFs = createMemoryFs();
+      const agRegistrar = createRegistrar({ fs: memFs.port, env: fakeEnv });
+      for (const mode of ["plugin", "global"] as const) {
+        const agPlan = await agRegistrar.plan("antigravity", descriptor, { mode });
+        assert.ok(agPlan.blockedReason !== undefined);
+        await assert.rejects(
+          () => agRegistrar.apply("antigravity", descriptor, { mode }),
+          hasCode("UNVERIFIED_WRITE_HARNESS"),
+        );
+      }
+      assert.equal(memFs.files.size, 0);
+      const agAllowed = await agRegistrar.apply("antigravity", descriptor, {
+        mode: "plugin",
+        unsafeAllowUnverifiedWrite: true,
+      });
+      assert.equal(agAllowed.applied, true);
+      assert.ok(agAllowed.plan.warnings.some((warning) => warning.includes("Unsafe override")));
+
+      const jsonRegistrar = createRegistrar({ env: fakeEnv });
+      const jsonPlan = await jsonRegistrar.plan("json", descriptor);
+      assert.ok(jsonPlan.blockedReason !== undefined);
+      await assert.rejects(
+        () => jsonRegistrar.apply("json", descriptor),
+        hasCode("UNVERIFIED_WRITE_HARNESS"),
+      );
+      const jsonAllowed = await jsonRegistrar.apply("json", descriptor, {
+        unsafeAllowUnverifiedWrite: true,
+      });
+      assert.equal(jsonAllowed.applied, true);
+      assert.ok(jsonAllowed.plan.warnings.some((warning) => warning.includes("Unsafe override")));
+    }
+  });
+});

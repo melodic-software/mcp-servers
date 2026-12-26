@@ -8,7 +8,11 @@ import { z } from "zod";
 
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
 import type { GitHubPort } from "./port-types.ts";
-import { createCloudDelegateDescriptor, createCloudDelegateServer } from "./server.ts";
+import {
+  createCloudDelegateDescriptor,
+  createCloudDelegateServer,
+  REQUIRES_USER_INTERACTION_KEY,
+} from "./server.ts";
 
 const SkillsListResultSchema = z.object({
   skills: z.array(
@@ -156,6 +160,7 @@ describe("createCloudDelegateServer", () => {
       );
       for (const tool of listed.tools) {
         assert.equal(tool.annotations?.readOnlyHint, true);
+        assert.equal(tool._meta?.[REQUIRES_USER_INTERACTION_KEY], undefined);
       }
 
       const resources = await client.listResources();
@@ -196,6 +201,40 @@ describe("createCloudDelegateServer", () => {
       assert.match(delTool.description ?? "", /IRREVERSIBLE/);
     } finally {
       await withDelete.close();
+    }
+  });
+
+  it("attaches anthropic/requiresUserInteraction _meta to every non-read-only tool and omits it on read-only tools", async () => {
+    const { client, close } = await connectServer({ allowDispatch: true, allowDelete: true });
+    try {
+      const listed = await client.listTools();
+      const isReadOnly = (tool: (typeof listed.tools)[number]): boolean =>
+        typeof tool.annotations?.readOnlyHint === "boolean" && tool.annotations.readOnlyHint;
+      const mutating = listed.tools.filter((tool) => !isReadOnly(tool));
+      const readOnly = listed.tools.filter((tool) => isReadOnly(tool));
+
+      assert.deepEqual(
+        mutating.map((tool) => tool.name).sort((a, b) => a.localeCompare(b)),
+        ["cancel_cloud_run", "delegate_cloud_issue", "delete_cloud_run", "dispatch_cloud_workflow"],
+      );
+      assert.equal(readOnly.length, 5);
+
+      for (const tool of mutating) {
+        assert.strictEqual(
+          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          true,
+          `${tool.name} must require interactive user approval`,
+        );
+      }
+      for (const tool of readOnly) {
+        assert.equal(
+          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          undefined,
+          `${tool.name} is read-only and must not require user interaction`,
+        );
+      }
+    } finally {
+      await close();
     }
   });
 
