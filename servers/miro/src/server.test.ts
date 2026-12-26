@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import {
+  createRegistrar,
+  type EnvPort,
+  type ExecPort,
+  type FsPort,
+  RegistrarError,
+} from "@melodic-software/harness-registrar";
 import { SKILLS_EXTENSION_ID } from "@melodic-software/mcp-skills";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -9,6 +16,7 @@ import { z } from "zod";
 import { MISSING_TOKEN_MESSAGE } from "./miro-client.ts";
 import { createMiroDescriptor, createMiroServer } from "./server.ts";
 import { soleElement } from "./test-support/assertions.ts";
+import { REQUIRES_USER_INTERACTION_KEY } from "./tools/approval.ts";
 
 const FrontmatterSchema = z
   .object({
@@ -124,16 +132,72 @@ describe("createMiroServer", () => {
       await close();
     }
   });
+
+  it("attaches anthropic/requiresUserInteraction _meta to all 11 mutating tools and omits it on read-only tools", async () => {
+    const { client, close } = await connectServer();
+    try {
+      const listedTools = await client.listTools();
+      const isReadOnly = (tool: (typeof listedTools.tools)[number]): boolean =>
+        typeof tool.annotations?.readOnlyHint === "boolean" && tool.annotations.readOnlyHint;
+      const mutating = listedTools.tools.filter((tool) => !isReadOnly(tool));
+      const readOnly = listedTools.tools.filter((tool) => isReadOnly(tool));
+
+      assert.deepEqual(
+        mutating.map((tool) => tool.name).sort((a, b) => a.localeCompare(b)),
+        [
+          "miro_attach_tag",
+          "miro_bulk_create_sticky_notes",
+          "miro_create_board",
+          "miro_create_connector",
+          "miro_create_frame",
+          "miro_create_sticky_note",
+          "miro_create_tag",
+          "miro_delete_board",
+          "miro_delete_item",
+          "miro_update_board",
+          "miro_update_sticky_note",
+        ],
+      );
+      assert.deepEqual(
+        readOnly.map((tool) => tool.name).sort((a, b) => a.localeCompare(b)),
+        [
+          "miro_detect_overlaps",
+          "miro_get_board",
+          "miro_get_frame_items",
+          "miro_list_board_items",
+          "miro_list_boards",
+        ],
+      );
+
+      for (const tool of mutating) {
+        assert.strictEqual(
+          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          true,
+          `${tool.name} must require interactive user approval`,
+        );
+      }
+      for (const tool of readOnly) {
+        assert.equal(
+          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          undefined,
+          `${tool.name} is read-only and must not require user interaction`,
+        );
+      }
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe("createMiroDescriptor", () => {
-  it("builds a default stdio descriptor using harness-registrar", () => {
+  it("builds a default stdio descriptor using harness-registrar with ADR 0002 approval", () => {
     const descriptor = createMiroDescriptor();
     assert.equal(descriptor.name, "miro");
     assert.ok(descriptor.transport.kind === "stdio");
     assert.equal(descriptor.transport.command, "npx");
     assert.deepEqual(descriptor.transport.args, ["-y", "@melodic-software/miro-mcp"]);
     assert.equal(descriptor.capabilities?.eagerContextWarning, true);
+    assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
   });
 
   it("supports custom stdio command and env options", () => {
@@ -148,5 +212,43 @@ describe("createMiroDescriptor", () => {
     assert.equal(descriptor.transport.command, "node");
     assert.deepEqual(descriptor.transport.args, ["./dist/index.js"]);
     assert.deepEqual(descriptor.transport.env, { MIRO_API_TOKEN: "placeholder" });
+    assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
+  });
+
+  it("fails closed on non-claude harnesses without unsafeAllowUnverifiedWrite", async () => {
+    const descriptor = createMiroDescriptor();
+    const files = new Map<string, string>();
+    const exec: ExecPort = {
+      async exec() {
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+    const fs: FsPort = {
+      async readFile(path) {
+        return files.get(path);
+      },
+      async writeFileAtomic(path, content) {
+        files.set(path, content);
+      },
+      async removePath(path) {
+        return files.delete(path);
+      },
+    };
+    const env: EnvPort = { homedir: () => "/virtual/user" };
+    const registrar = createRegistrar({ exec, fs, env });
+
+    const claudeResult = await registrar.apply("claude-code", descriptor);
+    assert.equal(claudeResult.applied, true);
+
+    const isUnverifiedWrite = (error: unknown): boolean =>
+      error instanceof RegistrarError && error.code === "UNVERIFIED_WRITE_HARNESS";
+
+    for (const harness of ["codex", "antigravity", "json"] as const) {
+      await assert.rejects(() => registrar.apply(harness, descriptor), isUnverifiedWrite);
+      const allowed = await registrar.apply(harness, descriptor, {
+        unsafeAllowUnverifiedWrite: true,
+      });
+      assert.equal(allowed.applied, true);
+    }
   });
 });

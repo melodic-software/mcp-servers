@@ -43,7 +43,7 @@ it("the miro descriptor describes both transports the same way", () => {
   const shared = {
     name: "miro",
     description: "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-    capabilities: { eagerContextWarning: true },
+    capabilities: { requiresInteractiveApproval: true, eagerContextWarning: true },
   };
   assert.deepEqual(builtinDescriptors.miro({ url: "https://mcp.example.com/mcp" }), {
     ...shared,

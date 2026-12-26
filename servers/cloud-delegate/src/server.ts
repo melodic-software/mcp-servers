@@ -59,6 +59,12 @@ const DELETE_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
+export const REQUIRES_USER_INTERACTION_KEY = "anthropic/requiresUserInteraction";
+
+const REQUIRES_USER_INTERACTION_META = Object.freeze({
+  [REQUIRES_USER_INTERACTION_KEY]: true,
+});
+
 const TargetKindSchema = z.enum(["issue", "pr", "run"]);
 
 export interface CreateCloudDelegateServerOptions {
@@ -253,6 +259,7 @@ export function createCloudDelegateServer(
             ),
         },
         annotations: DISPATCH_ANNOTATIONS,
+        _meta: REQUIRES_USER_INTERACTION_META,
       },
       ({ repository, workflow, ref, inputs, contextRepos, prefetchUrls }) =>
         runTool((service) =>
@@ -318,6 +325,7 @@ export function createCloudDelegateServer(
             .describe('Workflow input key for the created issue number (default: "issue-number").'),
         },
         annotations: DISPATCH_ANNOTATIONS,
+        _meta: REQUIRES_USER_INTERACTION_META,
       },
       (args) => runTool((service) => service.delegateIssue(args)),
     );
@@ -331,6 +339,7 @@ export function createCloudDelegateServer(
           runId: z.number().int().positive().describe("Workflow run ID to cancel."),
         },
         annotations: CANCEL_ANNOTATIONS,
+        _meta: REQUIRES_USER_INTERACTION_META,
       },
       ({ repository, runId }) => runTool((service) => service.cancelRun({ repository, runId })),
     );
@@ -347,6 +356,7 @@ export function createCloudDelegateServer(
           runId: z.number().int().positive().describe("Workflow run ID to permanently delete."),
         },
         annotations: DELETE_ANNOTATIONS,
+        _meta: REQUIRES_USER_INTERACTION_META,
       },
       ({ repository, runId }) => runTool((service) => service.deleteRun({ repository, runId })),
     );

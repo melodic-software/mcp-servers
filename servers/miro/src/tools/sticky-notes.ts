@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
+import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { collectUpTo, MAX_PAGE_SIZE } from "./pagination.ts";
 
 export const STICKY_NOTE_COLORS = [
@@ -98,24 +99,28 @@ export function registerStickyNoteTools(
   api: MiroApi,
   lowLevel: MiroLowlevelApi,
 ): void {
-  server.tool(
+  server.registerTool(
     "miro_create_sticky_note",
-    "Create one sticky note on a Miro board, optionally inside a frame (parent_id). Use this for a single note; to place several, use miro_bulk_create_sticky_notes (up to 20 per call). Returns the new note's { id, type } plus the content, color and position as sent. Run miro_detect_overlaps after placing many notes to find ones that cover each other.",
     {
-      board_id: z.string().describe("The board ID"),
-      content: z.string().describe("Text content for the sticky note"),
-      color: z.enum(STICKY_NOTE_COLORS).default("light_yellow").describe("Fill color"),
-      x: z.number().default(0).describe(POSITION_X_DESCRIPTION),
-      y: z.number().default(0).describe(POSITION_Y_DESCRIPTION),
-      shape: z.enum(STICKY_NOTE_SHAPES).default("square").describe("Sticky note shape"),
-      parent_id: z
-        .string()
-        .optional()
-        .describe(
-          "Parent frame ID to place the sticky inside. When set, x/y are interpreted relative to the frame's top-left corner, not the board center",
-        ),
+      description:
+        "Create one sticky note on a Miro board, optionally inside a frame (parent_id). Use this for a single note; to place several, use miro_bulk_create_sticky_notes (up to 20 per call). Returns the new note's { id, type } plus the content, color and position as sent. Run miro_detect_overlaps after placing many notes to find ones that cover each other.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        content: z.string().describe("Text content for the sticky note"),
+        color: z.enum(STICKY_NOTE_COLORS).default("light_yellow").describe("Fill color"),
+        x: z.number().default(0).describe(POSITION_X_DESCRIPTION),
+        y: z.number().default(0).describe(POSITION_Y_DESCRIPTION),
+        shape: z.enum(STICKY_NOTE_SHAPES).default("square").describe("Sticky note shape"),
+        parent_id: z
+          .string()
+          .optional()
+          .describe(
+            "Parent frame ID to place the sticky inside. When set, x/y are interpreted relative to the frame's top-left corner, not the board center",
+          ),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { destructiveHint: false, openWorldHint: true },
     async ({ board_id, content, color, x, y, shape, parent_id }) => {
       const board = await api.getBoard(board_id);
       const sticky = await board.createStickyNoteItem(
@@ -131,18 +136,22 @@ export function registerStickyNoteTools(
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_update_sticky_note",
-    "Update an existing sticky note's content, color or position. Use this to change a note in place instead of deleting and recreating it. Only the fields you pass change; omitted fields keep their current values. Shape cannot be changed here: delete the note and create it again with the new shape. Returns { id, status: \"updated\" }, not the note's new state; read it back with miro_list_board_items.",
     {
-      board_id: z.string().describe("The board ID"),
-      item_id: z.string().describe("The sticky note item ID"),
-      content: z.string().optional().describe("New text content"),
-      color: z.enum(STICKY_NOTE_COLORS).optional().describe("New fill color"),
-      x: z.number().optional().describe(POSITION_X_DESCRIPTION),
-      y: z.number().optional().describe(POSITION_Y_DESCRIPTION),
+      description:
+        "Update an existing sticky note's content, color or position. Use this to change a note in place instead of deleting and recreating it. Only the fields you pass change; omitted fields keep their current values. Shape cannot be changed here: delete the note and create it again with the new shape. Returns { id, status: \"updated\" }, not the note's new state; read it back with miro_list_board_items.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        item_id: z.string().describe("The sticky note item ID"),
+        content: z.string().optional().describe("New text content"),
+        color: z.enum(STICKY_NOTE_COLORS).optional().describe("New fill color"),
+        x: z.number().optional().describe(POSITION_X_DESCRIPTION),
+        y: z.number().optional().describe(POSITION_Y_DESCRIPTION),
+      },
+      annotations: { idempotentHint: true, destructiveHint: false, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { idempotentHint: true, destructiveHint: false, openWorldHint: true },
     async ({ board_id, item_id, content, color, x, y }) => {
       const updatePayload: Record<string, unknown> = {
         ...(content === undefined ? {} : { data: { content } }),
@@ -190,20 +199,24 @@ export function registerStickyNoteTools(
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_delete_item",
-    "Delete one item from a Miro board. Confirm the item ID with miro_list_board_items first. Pass type 'connector' to delete a connector; any other type, or none, deletes through the item endpoint, which does not reach connectors. Returns { id, status: \"deleted\" }. To delete a whole board, use miro_delete_board.",
     {
-      board_id: z.string().describe("The board ID"),
-      item_id: z.string().describe("The item ID to delete"),
-      type: z
-        .enum(BOARD_ITEM_TYPES)
-        .optional()
-        .describe(
-          "Item type, as returned by miro_list_board_items. 'connector' routes to Miro's separate connector-delete endpoint; every other type (sticky_note, shape, frame, ...) uses the item-delete endpoint",
-        ),
+      description:
+        "Delete one item from a Miro board. Confirm the item ID with miro_list_board_items first. Pass type 'connector' to delete a connector; any other type, or none, deletes through the item endpoint, which does not reach connectors. Returns { id, status: \"deleted\" }. To delete a whole board, use miro_delete_board.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        item_id: z.string().describe("The item ID to delete"),
+        type: z
+          .enum(BOARD_ITEM_TYPES)
+          .optional()
+          .describe(
+            "Item type, as returned by miro_list_board_items. 'connector' routes to Miro's separate connector-delete endpoint; every other type (sticky_note, shape, frame, ...) uses the item-delete endpoint",
+          ),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { destructiveHint: true, openWorldHint: true },
     async ({ board_id, item_id, type }) => {
       if (type === "connector") {
         await lowLevel.deleteConnector(board_id, item_id);

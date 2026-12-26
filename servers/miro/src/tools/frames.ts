@@ -3,28 +3,33 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { errorResponse, jsonResponse } from "../response.ts";
+import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { hasCapability } from "./capability.ts";
 import { collectUpTo, MAX_PAGE_SIZE } from "./pagination.ts";
 
 export function registerFrameTools(server: McpServer, api: MiroApi): void {
-  server.tool(
+  server.registerTool(
     "miro_create_frame",
-    "Create a frame on a Miro board. Use this to define a layout zone that groups child items such as sticky notes. Returns the frame's { id, type } plus the title, position and geometry as sent; pass that id as parent_id when creating sticky notes inside it, whose x/y are then relative to the frame's top-left corner.",
     {
-      board_id: z.string().describe("The board ID"),
-      title: z.string().describe("Frame title"),
-      x: z
-        .number()
-        .default(0)
-        .describe("X coordinate of the frame's center. Board-center-relative (0 = board center)"),
-      y: z
-        .number()
-        .default(0)
-        .describe("Y coordinate of the frame's center. Board-center-relative (0 = board center)"),
-      width: z.number().default(800).describe("Frame width in pixels"),
-      height: z.number().default(600).describe("Frame height in pixels"),
+      description:
+        "Create a frame on a Miro board. Use this to define a layout zone that groups child items such as sticky notes. Returns the frame's { id, type } plus the title, position and geometry as sent; pass that id as parent_id when creating sticky notes inside it, whose x/y are then relative to the frame's top-left corner.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        title: z.string().describe("Frame title"),
+        x: z
+          .number()
+          .default(0)
+          .describe("X coordinate of the frame's center. Board-center-relative (0 = board center)"),
+        y: z
+          .number()
+          .default(0)
+          .describe("Y coordinate of the frame's center. Board-center-relative (0 = board center)"),
+        width: z.number().default(800).describe("Frame width in pixels"),
+        height: z.number().default(600).describe("Frame height in pixels"),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+      _meta: REQUIRES_USER_INTERACTION_META,
     },
-    { destructiveHint: false, openWorldHint: true },
     async ({ board_id, title, x, y, width, height }) => {
       const board = await api.getBoard(board_id);
       const frame = await board.createFrameItem({
