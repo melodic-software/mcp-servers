@@ -237,5 +237,62 @@ describe("mcp-register CLI", () => {
       1,
     );
     assert.ok(implicitBlocked.getStdout().includes("BLOCKED:"));
+
+    const directBinBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--name",
+          "cloud-delegate",
+          "--dry-run",
+          "--",
+          "cloud-delegate-mcp",
+          "--allow-dispatch",
+        ],
+        directBinBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(directBinBlocked.getStdout().includes("BLOCKED:"));
+
+    const presetArgBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--preset",
+          "cloud-delegate",
+          "--arg=--allow-dispatch",
+          "--dry-run",
+        ],
+        presetArgBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(presetArgBlocked.getStdout().includes("BLOCKED:"));
+    assert.equal(presetArgBlocked.getStderr(), "");
+
+    const presetArgAllowed = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "claude-code",
+          "--preset",
+          "cloud-delegate",
+          "--arg=--allow-dispatch",
+          "--dry-run",
+        ],
+        presetArgAllowed.io,
+      ),
+      0,
+    );
+    assert.ok(presetArgAllowed.getStdout().includes("--allow-dispatch"));
   });
 });

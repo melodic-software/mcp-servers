@@ -147,10 +147,11 @@ function resolveStdioCommand(
 }
 
 function impliesCloudDelegateMutation(
+  command: string,
   args: readonly string[],
   env: Readonly<Record<string, string>> | undefined,
 ): boolean {
-  const isCloudDelegate = args.some((token) => token.includes("cloud-delegate-mcp"));
+  const isCloudDelegate = [command, ...args].some((token) => token.includes("cloud-delegate-mcp"));
   if (!isCloudDelegate) return false;
   const flagEnabled = args.includes("--allow-dispatch") || args.includes("--allow-delete");
   const envDispatch = env?.CLOUD_DELEGATE_ALLOW_DISPATCH?.trim().toLowerCase() === "true";
@@ -171,9 +172,16 @@ function buildPresetDescriptor(
   const env = parseKeyValuePairs(values.env, "--env");
   const hasCustomCommand = values.command !== undefined || passthrough.length > 0;
   const custom = hasCustomCommand ? resolveStdioCommand(values, passthrough) : undefined;
+  const presetArgs =
+    custom === undefined
+      ? values.arg !== undefined && values.arg.length > 0
+        ? ["-y", "@melodic-software/cloud-delegate-mcp", ...values.arg]
+        : undefined
+      : custom.args;
   const base = builtinDescriptors.cloudDelegate({
     ...(values.name === undefined ? {} : { name: values.name }),
-    ...(custom === undefined ? {} : { command: custom.command, args: custom.args }),
+    ...(custom === undefined ? {} : { command: custom.command }),
+    ...(presetArgs === undefined ? {} : { args: presetArgs }),
     ...(env === undefined ? {} : { env }),
   });
   if (!values["requires-interactive-approval"]) return base;
@@ -217,7 +225,8 @@ function buildDescriptorFromFlags(
   const { command, args } = resolveStdioCommand(values, passthrough);
   const env = parseKeyValuePairs(values.env, "--env");
   const requiresApproval =
-    Boolean(values["requires-interactive-approval"]) || impliesCloudDelegateMutation(args, env);
+    Boolean(values["requires-interactive-approval"]) ||
+    impliesCloudDelegateMutation(command, args, env);
   return createStdioDescriptor({
     name,
     command,
@@ -230,7 +239,7 @@ function buildDescriptorFromFlags(
 
 function warnIgnoredFlags(values: RegisterFlagValues, io: CliIo): void {
   const isHttp = values.url !== undefined;
-  if (values.arg !== undefined && values.command === undefined) {
+  if (values.arg !== undefined && values.command === undefined && values.preset === undefined) {
     io.stderr("WARNING: --arg applies only with --command; ignored.\n");
   }
   if (values.env !== undefined && isHttp) {
