@@ -53,9 +53,11 @@ Global options:
 Commands:
   targets
   dispatch       --repo <o/r> --workflow <file.yml> [--ref main] [--input k=v ...]
+                 [--context-repo <o/r> ...] [--prefetch-url <https-url> ...]
   delegate       --repo <o/r> --title <text> [--body <text> | --body-file <path|->]
                  [--label <l> ...] [--parent <num>] [--trigger-label <l> ...]
                  [--workflow <file.yml>] [--ref main] [--input k=v ...]
+                 [--context-repo <o/r> ...] [--prefetch-url <https-url> ...]
                  [--no-issue-number-input] [--issue-number-key <key>]
   status         --repo <o/r> --kind <issue|pr|run> --id <num>
   await          --repo <o/r> --kind <issue|pr|run> --id <num>
@@ -66,7 +68,14 @@ Commands:
   delete         --repo <o/r> --run <num> --confirm   (IRREVERSIBLE: permanently deletes run logs & artifacts)
 `;
 
-const MULTI_FLAGS = new Set(["input", "label", "trigger-label", "event"]);
+const MULTI_FLAGS = new Set([
+  "input",
+  "label",
+  "trigger-label",
+  "event",
+  "context-repo",
+  "prefetch-url",
+]);
 const BOOLEAN_FLAGS = new Set([
   "help",
   "version",
@@ -77,7 +86,16 @@ const BOOLEAN_FLAGS = new Set([
 ]);
 const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
   targets: new Set(["config", "help", "version"]),
-  dispatch: new Set(["config", "help", "repo", "workflow", "ref", "input"]),
+  dispatch: new Set([
+    "config",
+    "help",
+    "repo",
+    "workflow",
+    "ref",
+    "input",
+    "context-repo",
+    "prefetch-url",
+  ]),
   delegate: new Set([
     "config",
     "help",
@@ -91,6 +109,8 @@ const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = 
     "workflow",
     "ref",
     "input",
+    "context-repo",
+    "prefetch-url",
     "no-issue-number-input",
     "issue-number-key",
   ]),
@@ -292,6 +312,8 @@ async function executeCommand(
           workflow: requireString(flags, "workflow"),
           ref: flags.singles.get("ref"),
           inputs: parseKeyValuePairs(flags.multis.get("input")),
+          contextRepos: flags.multis.get("context-repo"),
+          prefetchUrls: flags.multis.get("prefetch-url"),
         }),
         exitCode: 0,
       };
@@ -311,6 +333,8 @@ async function executeCommand(
           workflow: flags.singles.get("workflow"),
           ref: flags.singles.get("ref"),
           inputs: parseKeyValuePairs(flags.multis.get("input")),
+          contextRepos: flags.multis.get("context-repo"),
+          prefetchUrls: flags.multis.get("prefetch-url"),
           includeIssueNumberInput: !flags.booleans.has("no-issue-number-input"),
           issueNumberInputKey: flags.singles.get("issue-number-key"),
         }),

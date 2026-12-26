@@ -167,6 +167,34 @@ export function createGhGitHubPort(options: {
   }
 
   return {
+    async getRepositoryMetadata(request) {
+      const { owner, name } = splitRepo(request.repository);
+      const out = await runGh([
+        "api",
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+      ]);
+      const doc = parseJsonObject(out, `repository metadata (${request.repository})`);
+      const id = asNumber(doc.id);
+      if (id === undefined || !Number.isSafeInteger(id) || id <= 0) {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          `GitHub repository metadata for "${request.repository}" returned no valid positive integer id.`,
+        );
+      }
+      const fullName = asString(doc.full_name).trim();
+      if (fullName !== "" && fullName.toLowerCase() !== request.repository.toLowerCase()) {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          `Repository "${request.repository}" resolved to unexpected full_name "${fullName}".`,
+          "Use the canonical owner/name slug for contextRepos.",
+        );
+      }
+      const isPrivate = typeof doc.private === "boolean" ? doc.private : true;
+      const rawVisibility = asString(doc.visibility).trim().toLowerCase();
+      const visibility = rawVisibility === "" ? (isPrivate ? "private" : "public") : rawVisibility;
+      return { id, visibility, isPrivate };
+    },
+
     async dispatchWorkflow(request) {
       const args: string[] = [
         "api",
