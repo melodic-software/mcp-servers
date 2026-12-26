@@ -146,9 +146,9 @@ describe("createCloudDelegateService", () => {
     ]);
   });
 
-  it("short-circuits awaitEvent when terminal pre-check finds an already-completed run", async () => {
-    const { port } = createStubGitHubPort("completed");
-    let sseOpened = false;
+  it("subscribes before terminal pre-check, aborts SSE cleanly on terminal status, and skips pre-check on explicit events", async () => {
+    const { port, calls } = createStubGitHubPort("completed");
+    let sseAborted = false;
     const consolePort: ConsolePort = {
       async dispatchWorkflow() {
         return { via: "console" };
@@ -161,9 +161,13 @@ describe("createCloudDelegateService", () => {
       async fetchRunArtifactText() {
         return "";
       },
-      async awaitConsoleEvent() {
-        sseOpened = true;
-        return { timedOut: true, event: null };
+      async awaitConsoleEvent(req) {
+        return new Promise((_resolve, reject) => {
+          req.signal?.addEventListener("abort", () => {
+            sseAborted = true;
+            reject(new Error("aborted"));
+          });
+        });
       },
     };
     const service = createCloudDelegateService({
@@ -176,9 +180,19 @@ describe("createCloudDelegateService", () => {
       kind: "run",
       id: 4001,
     });
-    assert.equal(sseOpened, false);
+    assert.equal(sseAborted, true);
     assert.equal(waited.timedOut, false);
     assert.deepEqual(waited.event, { source: "pre-check", terminal: true });
+
+    const explicit = await service.awaitEvent({
+      repository: "acme/demo-app",
+      kind: "pr",
+      id: 19,
+      events: ["com.github.pull_request.state.changed.v1"],
+      fetchStatusAfter: false,
+    });
+    assert.equal(explicit.timedOut, false);
+    assert.ok(calls.some((c) => c.startsWith("gh.await:")));
   });
 
   it("routes dispatch, PR/run await, cancel, delete, and run artifact reads through ConsolePort", async () => {

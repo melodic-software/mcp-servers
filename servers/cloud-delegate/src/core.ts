@@ -332,6 +332,106 @@ async function waitForTargetEvent(options: {
   );
 }
 
+async function awaitWithConsolePreCheck(options: {
+  readonly service: CloudDelegateService;
+  readonly repository: string;
+  readonly kind: CloudTargetKind;
+  readonly id: number;
+  readonly resourceUrl: string;
+  readonly events: readonly string[] | undefined;
+  readonly timeoutSeconds: number;
+  readonly fetchStatusAfter: boolean;
+  readonly signal: AbortSignal | undefined;
+  readonly github: GitHubPort;
+  readonly consolePort: ConsolePort;
+}): Promise<AwaitCloudEventResult> {
+  const subAbort = new AbortController();
+  const onCallerAbort = () => subAbort.abort();
+  if (options.signal?.aborted) {
+    subAbort.abort();
+  } else {
+    options.signal?.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  const waitPromise = waitForTargetEvent({
+    repository: options.repository,
+    kind: options.kind,
+    id: options.id,
+    resourceUrl: options.resourceUrl,
+    events: options.events,
+    timeoutSeconds: options.timeoutSeconds,
+    signal: subAbort.signal,
+    github: options.github,
+    consolePort: options.consolePort,
+  });
+  waitPromise.catch(() => {});
+  try {
+    const current = await options.service.getStatus({
+      repository: options.repository,
+      kind: options.kind,
+      id: options.id,
+    });
+    if (isTerminalStatus(current)) {
+      subAbort.abort();
+      return {
+        repository: options.repository,
+        kind: options.kind,
+        id: options.id,
+        resourceUrl: options.resourceUrl,
+        timedOut: false,
+        event: { source: "pre-check", terminal: true },
+        status: current.status,
+      };
+    }
+    const waitResult = await waitPromise;
+    const status = options.fetchStatusAfter
+      ? (
+          await options.service.getStatus({
+            repository: options.repository,
+            kind: options.kind,
+            id: options.id,
+          })
+        ).status
+      : undefined;
+    return {
+      repository: options.repository,
+      kind: options.kind,
+      id: options.id,
+      resourceUrl: options.resourceUrl,
+      timedOut: waitResult.timedOut,
+      event: waitResult.event,
+      ...(status === undefined ? {} : { status }),
+    };
+  } finally {
+    options.signal?.removeEventListener("abort", onCallerAbort);
+  }
+}
+
+async function checkAlreadyTerminal(
+  service: CloudDelegateService,
+  params: {
+    readonly repository: string;
+    readonly kind: CloudTargetKind;
+    readonly id: number;
+    readonly resourceUrl: string;
+  },
+): Promise<AwaitCloudEventResult | undefined> {
+  const current = await service.getStatus({
+    repository: params.repository,
+    kind: params.kind,
+    id: params.id,
+  });
+  if (!isTerminalStatus(current)) return undefined;
+  return {
+    repository: params.repository,
+    kind: params.kind,
+    id: params.id,
+    resourceUrl: params.resourceUrl,
+    timedOut: false,
+    event: { source: "pre-check", terminal: true },
+    status: current.status,
+  };
+}
+
 export function buildGitHubResourceUrl(
   repository: string,
   kind: CloudTargetKind,
@@ -467,22 +567,30 @@ export function createCloudDelegateService(
       const id = assertPositiveInt(input.id, `${input.kind} id`);
       const timeoutSeconds = resolveTimeoutSeconds(input.timeoutSeconds);
       const resourceUrl = buildGitHubResourceUrl(repository, input.kind, id);
+      const shouldPreCheck =
+        input.preCheckTerminal ?? (consolePort !== undefined && (input.events?.length ?? 0) === 0);
+      const shouldFetchStatus = input.fetchStatusAfter ?? true;
 
-      const shouldPreCheck = input.preCheckTerminal ?? consolePort !== undefined;
-      if (shouldPreCheck) {
-        const current = await service.getStatus({ repository, kind: input.kind, id });
-        if (isTerminalStatus(current)) {
-          return {
-            repository,
-            kind: input.kind,
-            id,
-            resourceUrl,
-            timedOut: false,
-            event: { source: "pre-check", terminal: true },
-            status: current.status,
-          };
-        }
+      if (shouldPreCheck && consolePort !== undefined) {
+        return awaitWithConsolePreCheck({
+          service,
+          repository,
+          kind: input.kind,
+          id,
+          resourceUrl,
+          events: input.events,
+          timeoutSeconds,
+          fetchStatusAfter: shouldFetchStatus,
+          signal: input.signal,
+          github,
+          consolePort,
+        });
       }
+
+      const terminal = shouldPreCheck
+        ? await checkAlreadyTerminal(service, { repository, kind: input.kind, id, resourceUrl })
+        : undefined;
+      if (terminal !== undefined) return terminal;
 
       const waitResult = await waitForTargetEvent({
         repository,
@@ -496,7 +604,6 @@ export function createCloudDelegateService(
         consolePort,
       });
 
-      const shouldFetchStatus = input.fetchStatusAfter ?? true;
       const status = shouldFetchStatus
         ? (await service.getStatus({ repository, kind: input.kind, id })).status
         : undefined;
