@@ -379,6 +379,7 @@ describe("createCloudDelegateService", () => {
         service.delegateIssue({
           repository: "acme/demo-app",
           title: "Should not be created on bad prefetch URL",
+          body: "",
           workflow: "on-ad-hoc-agent.yml",
           prefetchUrls: ["http://insecure.example.com/doc"],
         }),
@@ -390,6 +391,7 @@ describe("createCloudDelegateService", () => {
         service.delegateIssue({
           repository: "acme/demo-app",
           title: "Should not be created on disallowed context repo",
+          body: "",
           workflow: "on-ad-hoc-agent.yml",
           contextRepos: ["acme/secret-lib"],
         }),
@@ -403,6 +405,7 @@ describe("createCloudDelegateService", () => {
     const ok = await service.delegateIssue({
       repository: "acme/demo-app",
       title: "Valid delegated issue with context",
+      body: "",
       workflow: "on-ad-hoc-agent.yml",
       contextRepos: ["acme/public-lib"],
       prefetchUrls: ["https://docs.github.com/en/actions"],
