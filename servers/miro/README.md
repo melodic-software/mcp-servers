@@ -31,6 +31,7 @@ npx mcp-register register \
   --harness claude-code \
   --scope user \
   --name miro \
+  --requires-interactive-approval \
   --wrapper "<secret-wrapper> --env MIRO_API_TOKEN=<secret-ref> --" \
   -- npx -y @melodic-software/miro-mcp
 ```
@@ -44,6 +45,11 @@ Use `@melodic-software/harness-registrar` (`mcp-register`) to register
 `miro-mcp` across MCP harnesses. Add `--dry-run` to preview the exact command
 or file output before applying.
 
+Because `miro-mcp` exposes remote mutating and destructive tools, it requires
+per-call interactive approval under ADR 0002. Registration succeeds directly on
+Claude Code and fails closed on `codex`, `antigravity`, and `json` unless
+`--unsafe-allow-unverified-write` is explicitly passed.
+
 ### Claude Code
 
 Delegates to native `claude mcp add`:
@@ -53,18 +59,22 @@ npx mcp-register register \
   --harness claude-code \
   --scope user \
   --name miro \
+  --requires-interactive-approval \
   --env MIRO_API_TOKEN=your-token \
   -- npx -y @melodic-software/miro-mcp
 ```
 
 ### Codex
 
-Delegates to native `codex mcp add`:
+Delegates to native `codex mcp add` (requires explicit ADR 0002 opt-in because
+Codex is not verified to enforce per-call interactive write approval):
 
 ```bash
 npx mcp-register register \
   --harness codex \
   --name miro \
+  --requires-interactive-approval \
+  --unsafe-allow-unverified-write \
   --env MIRO_API_TOKEN=your-token \
   -- npx -y @melodic-software/miro-mcp
 ```
@@ -72,13 +82,16 @@ npx mcp-register register \
 ### Antigravity
 
 Defaults to `--mode plugin`, generating a toggleable local plugin folder
-(`plugin.json` + `mcp_config.json`) so tools load only when enabled:
+(`plugin.json` + `mcp_config.json`) so tools load only when enabled (requires
+explicit ADR 0002 opt-in):
 
 ```bash
 npx mcp-register register \
   --harness antigravity \
   --mode plugin \
   --name miro \
+  --requires-interactive-approval \
+  --unsafe-allow-unverified-write \
   --env MIRO_API_TOKEN=your-token \
   -- npx -y @melodic-software/miro-mcp
 ```
@@ -88,12 +101,15 @@ Antigravity `mcp_config.json`.
 
 ### Generic `mcpServers` JSON
 
-Emits standard `mcpServers` JSON to stdout for any MCP-compatible client:
+Emits standard `mcpServers` JSON to stdout for any MCP-compatible client
+(requires explicit ADR 0002 opt-in):
 
 ```bash
 npx mcp-register register \
   --harness json \
   --name miro \
+  --requires-interactive-approval \
+  --unsafe-allow-unverified-write \
   --env MIRO_API_TOKEN=your-token \
   -- npx -y @melodic-software/miro-mcp
 ```
@@ -109,8 +125,9 @@ npx mcp-register register \
 - **Connectors**: `miro_create_connector`
 - **Bulk & Layout**: `miro_bulk_create_sticky_notes`, `miro_detect_overlaps`
 
-Read-only tools carry `readOnlyHint: true`; destructive tools
-(`miro_delete_board`, `miro_delete_item`) carry `destructiveHint: true`.
+Read-only tools carry `readOnlyHint: true`; mutating tools carry
+`_meta["anthropic/requiresUserInteraction"]: true`; destructive tools
+(`miro_delete_board`, `miro_delete_item`) also carry `destructiveHint: true`.
 
 ## Bundled SEP-2640 Skills
 

@@ -295,4 +295,102 @@ describe("mcp-register CLI", () => {
     );
     assert.ok(presetArgAllowed.getStdout().includes("--allow-dispatch"));
   });
+
+  it("enforces ADR 0002 interactive approval for miro-mcp and --preset miro on non-claude harnesses", async () => {
+    const claudeCtx = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "claude-code",
+          "--name",
+          "miro",
+          "--",
+          "npx",
+          "-y",
+          "@melodic-software/miro-mcp",
+        ],
+        claudeCtx.io,
+      ),
+      0,
+    );
+    assert.equal(claudeCtx.getStderr(), "");
+    assert.equal(claudeCtx.execCalls.length, 1);
+
+    for (const harness of ["codex", "antigravity", "json"] as const) {
+      const blocked = makeIo();
+      assert.equal(
+        await runCli(
+          [
+            "register",
+            "--harness",
+            harness,
+            "--name",
+            "miro",
+            "--",
+            "npx",
+            "-y",
+            "@melodic-software/miro-mcp",
+          ],
+          blocked.io,
+        ),
+        1,
+      );
+      assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
+      assert.equal(blocked.execCalls.length, 0);
+      assert.equal(blocked.files.size, 0);
+
+      const allowed = makeIo();
+      assert.equal(
+        await runCli(
+          [
+            "register",
+            "--harness",
+            harness,
+            "--name",
+            "miro",
+            "--unsafe-allow-unverified-write",
+            "--",
+            "npx",
+            "-y",
+            "@melodic-software/miro-mcp",
+          ],
+          allowed.io,
+        ),
+        0,
+      );
+      assert.ok(allowed.getStderr().includes("WARNING: Unsafe override"));
+    }
+
+    const directBinBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        ["register", "--harness", "codex", "--name", "miro", "--dry-run", "--", "miro-mcp"],
+        directBinBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(directBinBlocked.getStdout().includes("BLOCKED:"));
+
+    const presetBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        ["register", "--preset", "miro", "--harness", "codex", "--dry-run"],
+        presetBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(presetBlocked.getStdout().includes("BLOCKED:"));
+
+    const presetClaude = makeIo();
+    assert.equal(
+      await runCli(
+        ["register", "--preset", "miro", "--harness", "claude-code", "--dry-run"],
+        presetClaude.io,
+      ),
+      0,
+    );
+    assert.ok(presetClaude.getStdout().includes("@melodic-software/miro-mcp"));
+  });
 });
