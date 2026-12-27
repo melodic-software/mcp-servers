@@ -416,6 +416,19 @@ describe("createGhGitHubPort", () => {
     assert.equal(standalone.timedOut, false);
     assert.deepEqual(standalone.event, { source: "gh-run-watch", runId: 502 });
     assert.ok(mutableSeen.some((a) => a[0] === "run" && a[1] === "watch" && a[2] === "502"));
+
+    const abortedController = new AbortController();
+    abortedController.abort();
+    await assert.rejects(
+      () =>
+        port.watchRun({
+          repository: "acme/demo-app",
+          runId: 500,
+          timeoutSeconds: 30,
+          signal: abortedController.signal,
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ABORTED",
+    );
   });
 
   it("downloads and extracts run artifact ZIPs via gh api while rejecting path traversal and oversized payloads", async () => {

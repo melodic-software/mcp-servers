@@ -49,17 +49,16 @@ export function formatDiagnosticError(error: unknown): DiagnosticPayload {
   return { code: "UPSTREAM_FAILED", error: message };
 }
 
-const UNREACHABLE_ERROR_CODES = new Set([
+const PRE_CONNECT_UNREACHABLE_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
   "EHOSTUNREACH",
   "ENETUNREACH",
-  "ECONNRESET",
-  "ETIMEDOUT",
   "EAI_AGAIN",
   "UND_ERR_CONNECT_TIMEOUT",
-  "UND_ERR_SOCKET",
 ]);
+
+const READ_ONLY_AMBIGUOUS_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "UND_ERR_SOCKET"]);
 
 function extractNetworkErrorCode(error: unknown): string {
   if (typeof error !== "object" || error === null) return "";
@@ -71,15 +70,21 @@ function extractNetworkErrorCode(error: unknown): string {
   return "";
 }
 
-export function isConsoleUnreachableError(error: unknown): boolean {
+export function isConsoleUnreachableError(
+  error: unknown,
+  options?: { readonly mutating?: boolean | undefined },
+): boolean {
+  const mutating = Boolean(options?.mutating);
   if (error instanceof CloudDelegateError) {
     if (error.unreachable) return true;
-    if (error.cause !== undefined && isConsoleUnreachableError(error.cause)) return true;
+    if (error.cause !== undefined && isConsoleUnreachableError(error.cause, options)) return true;
     return false;
   }
   if (typeof error !== "object" || error === null) return false;
   const code = extractNetworkErrorCode(error);
-  if (UNREACHABLE_ERROR_CODES.has(code)) return true;
+  if (PRE_CONNECT_UNREACHABLE_CODES.has(code)) return true;
+  if (mutating) return false;
+  if (READ_ONLY_AMBIGUOUS_NETWORK_CODES.has(code)) return true;
   if (error instanceof TypeError && /fetch failed|network|connect/i.test(error.message)) {
     return true;
   }

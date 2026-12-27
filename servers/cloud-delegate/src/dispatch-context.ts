@@ -14,7 +14,7 @@ const MAX_PREFETCH_URLS = 10;
 
 const UNSAFE_URL_CHARS = /[\0\r\n]/;
 
-export function assertPromptInputsWithinLimit(inputs: Readonly<Record<string, string>>): void {
+function assertPromptInputsWithinLimit(inputs: Readonly<Record<string, string>>): void {
   for (const key of PROMPT_INPUT_KEYS) {
     const value = inputs[key];
     if (value !== undefined && value.length > MAX_PROMPT_CHARS) {

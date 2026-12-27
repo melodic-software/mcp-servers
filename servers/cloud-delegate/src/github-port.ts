@@ -234,27 +234,35 @@ export function createGhGitHubPort(options: {
     return res.stdout;
   }
 
+  function extractFirstPrNumber(doc: Record<string, unknown>): number | undefined {
+    const prs = Array.isArray(doc.pull_requests)
+      ? (doc.pull_requests as readonly Record<string, unknown>[])
+      : [];
+    for (const pr of prs) {
+      const num = asNumber(pr.number);
+      if (num !== undefined && Number.isSafeInteger(num) && num > 0) return num;
+    }
+    return undefined;
+  }
+
   async function fetchRunSnapshot(
     repository: string,
     runId: number,
+    signal?: AbortSignal | undefined,
   ): Promise<{ readonly status: string; readonly prNumber?: number | undefined } | undefined> {
+    if (signal?.aborted) {
+      throw new CloudDelegateError("ABORTED", "Run wait cancelled by caller signal.");
+    }
     try {
-      const out = await runGh(["api", `/repos/${repository}/actions/runs/${runId}`]);
+      const out = await runGh(["api", `/repos/${repository}/actions/runs/${runId}`], { signal });
       const doc = parseJsonObject(out, "run metadata");
       const status = asString(doc.status).toLowerCase();
-      const prs = Array.isArray(doc.pull_requests)
-        ? (doc.pull_requests as readonly Record<string, unknown>[])
-        : [];
-      let prNumber: number | undefined;
-      for (const pr of prs) {
-        const num = asNumber(pr.number);
-        if (num !== undefined && Number.isSafeInteger(num) && num > 0) {
-          prNumber = num;
-          break;
-        }
-      }
+      const prNumber = extractFirstPrNumber(doc);
       return { status, ...(prNumber === undefined ? {} : { prNumber }) };
-    } catch {
+    } catch (error) {
+      if (error instanceof CloudDelegateError && error.code === "ABORTED") {
+        throw error;
+      }
       return undefined;
     }
   }
@@ -300,8 +308,12 @@ export function createGhGitHubPort(options: {
     };
   }
 
-  async function isRunCompleted(repository: string, runId: number): Promise<boolean> {
-    const snap = await fetchRunSnapshot(repository, runId);
+  async function isRunCompleted(
+    repository: string,
+    runId: number,
+    signal?: AbortSignal | undefined,
+  ): Promise<boolean> {
+    const snap = await fetchRunSnapshot(repository, runId, signal);
     return snap?.status === "completed";
   }
 
@@ -329,7 +341,7 @@ export function createGhGitHubPort(options: {
       });
       if (next.outcome === "unavailable") return undefined;
       if (next.outcome === "event" && next.event !== null) lastEvent = next.event;
-      if (await isRunCompleted(options.repository, options.runId)) {
+      if (await isRunCompleted(options.repository, options.runId, options.signal)) {
         return { timedOut: false, event: lastEvent };
       }
       if (next.outcome === "timeout") break;
@@ -343,7 +355,7 @@ export function createGhGitHubPort(options: {
     readonly timeoutSeconds: number;
     readonly signal?: AbortSignal | undefined;
   }): Promise<AwaitEventResult | undefined> {
-    const initial = await fetchRunSnapshot(request.repository, request.runId);
+    const initial = await fetchRunSnapshot(request.repository, request.runId, request.signal);
     if (initial?.status === "completed") {
       return { timedOut: false, event: { source: "pre-check", runId: request.runId } };
     }

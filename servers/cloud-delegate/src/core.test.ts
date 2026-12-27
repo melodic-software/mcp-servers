@@ -450,6 +450,66 @@ describe("createCloudDelegateService", () => {
     assert.deepEqual(calls, []);
   });
 
+  it("does NOT replay mutating dispatch/cancel/delete on ambiguous post-connect socket reset (UND_ERR_SOCKET / ECONNRESET)", async () => {
+    const { port, calls } = createStubGitHubPort("in_progress");
+    const socketClosed = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+    });
+    const resetErr = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+    });
+    const flakyConsole: ConsolePort = {
+      async dispatchWorkflow() {
+        throw socketClosed;
+      },
+      async cancelRun() {
+        throw resetErr;
+      },
+      async deleteRun() {
+        throw socketClosed;
+      },
+      async listRunArtifacts() {
+        throw socketClosed;
+      },
+      async fetchRunArtifactText() {
+        throw socketClosed;
+      },
+      async awaitConsoleEvent() {
+        throw socketClosed;
+      },
+    };
+    const service = createCloudDelegateService({
+      config: BASE_CONFIG,
+      github: port,
+      console: flakyConsole,
+    });
+
+    await assert.rejects(
+      () =>
+        service.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+        }),
+      (err: unknown) => err === socketClosed,
+    );
+    await assert.rejects(
+      () => service.cancelRun({ repository: "acme/demo-app", runId: 4001 }),
+      (err: unknown) => err === resetErr,
+    );
+    await assert.rejects(
+      () => service.deleteRun({ repository: "acme/demo-app", runId: 4001 }),
+      (err: unknown) => err === socketClosed,
+    );
+    assert.deepEqual(calls, []);
+
+    const artifacts = await service.listArtifacts({
+      repository: "acme/demo-app",
+      kind: "run",
+      id: 4001,
+    });
+    assert.equal(artifacts[0]?.id, "3");
+  });
+
   it("rejects prompt/task/instructions inputs exceeding 4,000 characters fail-fast before dispatch or issue creation", async () => {
     const { port, calls } = createStubGitHubPort();
     const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });

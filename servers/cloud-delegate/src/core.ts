@@ -340,6 +340,7 @@ function isTerminalStatus(result: CloudStatusResult): boolean {
 
 async function withConsoleFallback<T>(options: {
   readonly consolePort: ConsolePort | undefined;
+  readonly mutating?: boolean | undefined;
   readonly runConsole: (port: ConsolePort) => Promise<T>;
   readonly runGitHub: () => Promise<T>;
 }): Promise<{
@@ -353,7 +354,7 @@ async function withConsoleFallback<T>(options: {
   try {
     return { value: await options.runConsole(options.consolePort), transport: "console" };
   } catch (error) {
-    if (!isConsoleUnreachableError(error)) throw error;
+    if (!isConsoleUnreachableError(error, { mutating: options.mutating })) throw error;
     return {
       value: await options.runGitHub(),
       transport: "gh-fallback",
@@ -551,6 +552,7 @@ export function createCloudDelegateService(
   }): Promise<DispatchWorkflowResult> {
     const resolved = await withConsoleFallback({
       consolePort,
+      mutating: true,
       runConsole: (port) => port.dispatchWorkflow(request),
       runGitHub: () => github.dispatchWorkflow(request),
     });
@@ -813,6 +815,7 @@ export function createCloudDelegateService(
       const runId = assertPositiveInt(input.runId, "runId");
       const resolved = await withConsoleFallback({
         consolePort,
+        mutating: true,
         runConsole: (port) => port.cancelRun({ repository, runId }),
         runGitHub: () => github.cancelRun({ repository, runId }),
       });
@@ -833,6 +836,7 @@ export function createCloudDelegateService(
       const runId = assertPositiveInt(input.runId, "runId");
       const resolved = await withConsoleFallback({
         consolePort,
+        mutating: true,
         runConsole: (port) => port.deleteRun({ repository, runId }),
         runGitHub: () => github.deleteRun({ repository, runId }),
       });

@@ -8,7 +8,7 @@ interface ExecResult {
 
 export type CloudDelegateTransport = "console" | "github" | "gh-fallback";
 
-export interface ExecBinaryResult {
+interface ExecBinaryResult {
   readonly stdout: Buffer;
   readonly stderr: string;
   readonly exitCode: number;
