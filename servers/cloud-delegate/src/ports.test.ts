@@ -344,29 +344,48 @@ describe("createGhGitHubPort", () => {
     );
   });
 
-  it("uses gh event listen for PR-linked workflow runs and falls back to gh run watch otherwise", async () => {
+  it("uses gh event listen for PR-linked workflow runs until target run completes, short-circuits already-completed runs, and falls back to gh run watch otherwise", async () => {
     const mutableSeen: string[][] = [];
+    let run501Checks = 0;
+    const handleRunApi = (endpoint: string) => {
+      if (endpoint === "/repos/acme/demo-app/actions/runs/500") {
+        return JSON.stringify({ id: 500, status: "completed", pull_requests: [{ number: 42 }] });
+      }
+      if (endpoint === "/repos/acme/demo-app/actions/runs/501") {
+        run501Checks += 1;
+        return JSON.stringify({
+          id: 501,
+          status: run501Checks >= 3 ? "completed" : "in_progress",
+          pull_requests: [{ number: 42 }],
+        });
+      }
+      return JSON.stringify({ id: 502, status: "in_progress", pull_requests: [] });
+    };
     const exec: ExecPort = {
       async execFile(_cmd, args) {
         mutableSeen.push([...args]);
-        if (args[0] === "api" && args[1] === "/repos/acme/demo-app/actions/runs/501") {
-          return {
-            stdout: JSON.stringify({ id: 501, pull_requests: [{ number: 42 }] }),
-            stderr: "",
-            exitCode: 0,
-          };
+        if (args[0] === "api") {
+          return { stdout: handleRunApi(args[1] ?? ""), stderr: "", exitCode: 0 };
         }
         if (args[0] === "event" && args[1] === "listen") {
           return {
-            stdout: `${JSON.stringify({ type: "com.github.pull_request.check_suite.status.changed.v1" })}\n`,
+            stdout: `${JSON.stringify({ type: "com.github.pull_request.check_suite.status.changed.v1", seq: run501Checks })}\n`,
             stderr: "",
             exitCode: 0,
           };
         }
-        return { stdout: JSON.stringify({ id: 502, pull_requests: [] }), stderr: "", exitCode: 0 };
+        return { stdout: "", stderr: "", exitCode: 0 };
       },
     };
     const port = createGhGitHubPort({ exec });
+
+    const alreadyDone = await port.watchRun({
+      repository: "acme/demo-app",
+      runId: 500,
+      timeoutSeconds: 30,
+    });
+    assert.equal(alreadyDone.timedOut, false);
+    assert.deepEqual(alreadyDone.event, { source: "pre-check", runId: 500 });
 
     const prLinked = await port.watchRun({
       repository: "acme/demo-app",
@@ -374,16 +393,19 @@ describe("createGhGitHubPort", () => {
       timeoutSeconds: 30,
     });
     assert.equal(prLinked.timedOut, false);
+    assert.equal(run501Checks, 3);
     assert.deepEqual(prLinked.event, {
       type: "com.github.pull_request.check_suite.status.changed.v1",
+      seq: 2,
     });
-    assert.ok(
-      mutableSeen.some(
+    assert.equal(
+      mutableSeen.filter(
         (a) =>
           a[0] === "event" &&
           a[1] === "listen" &&
           a.includes("https://github.com/acme/demo-app/pull/42"),
-      ),
+      ).length,
+      2,
     );
 
     const standalone = await port.watchRun({

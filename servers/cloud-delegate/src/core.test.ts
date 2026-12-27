@@ -476,6 +476,19 @@ describe("createCloudDelegateService", () => {
 
     await assert.rejects(
       () =>
+        service.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          inputs: { task_instructions: tooLong },
+        }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "USAGE" &&
+        err.message.includes("task_instructions"),
+    );
+
+    await assert.rejects(
+      () =>
         service.delegateIssue({
           repository: "acme/demo-app",
           title: "Should fail before issue creation",

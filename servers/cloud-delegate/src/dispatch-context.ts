@@ -3,7 +3,12 @@ import { CloudDelegateError } from "./errors.ts";
 import type { GitHubPort } from "./port-types.ts";
 
 export const MAX_PROMPT_CHARS = 4_000;
-const PROMPT_INPUT_KEYS: readonly string[] = Object.freeze(["prompt", "task", "instructions"]);
+const PROMPT_INPUT_KEYS: readonly string[] = Object.freeze([
+  "prompt",
+  "task",
+  "instructions",
+  "task_instructions",
+]);
 const MAX_CONTEXT_REPOS = 5;
 const MAX_PREFETCH_URLS = 10;
 

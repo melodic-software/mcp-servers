@@ -13,6 +13,7 @@ const LOCAL_HEADER_FIXED_SIZE = 30;
 
 const METHOD_STORED = 0;
 const METHOD_DEFLATED = 8;
+const ZIP64_SENTINEL = 0xffffffff;
 
 export const MAX_ARTIFACT_ZIP_BYTES = 10 * 1024 * 1024;
 export const MAX_ARTIFACT_ENTRY_BYTES = 4 * 1024 * 1024;
@@ -117,7 +118,12 @@ function* iterCentralDirectory(
   let cursor = directory.start;
   for (let i = 0; i < directory.entryCount; i += 1) {
     const nameStart = cursor + CENTRAL_DIR_FIXED_SIZE;
-    if (nameStart > directory.end) return;
+    if (nameStart > directory.end) {
+      throw new CloudDelegateError(
+        "UPSTREAM_FAILED",
+        "Invalid artifact ZIP: truncated central directory record.",
+      );
+    }
     if (readUint32LE(buf, cursor) !== CENTRAL_DIR_SIGNATURE) {
       throw new CloudDelegateError(
         "UPSTREAM_FAILED",
@@ -125,15 +131,36 @@ function* iterCentralDirectory(
       );
     }
     const nameEnd = nameStart + readUint16LE(buf, cursor + 28);
-    if (nameEnd > buf.length) return;
+    const extraLen = readUint16LE(buf, cursor + 30);
+    const commentLen = readUint16LE(buf, cursor + 32);
+    const nextCursor = nameEnd + extraLen + commentLen;
+    if (nextCursor > directory.end) {
+      throw new CloudDelegateError(
+        "UPSTREAM_FAILED",
+        "Invalid artifact ZIP: central directory entry extends past directory end.",
+      );
+    }
+    const compressedSize = readUint32LE(buf, cursor + 20);
+    const uncompressedSize = readUint32LE(buf, cursor + 24);
+    const localHeaderOffset = readUint32LE(buf, cursor + 42);
+    if (
+      compressedSize === ZIP64_SENTINEL ||
+      uncompressedSize === ZIP64_SENTINEL ||
+      localHeaderOffset === ZIP64_SENTINEL
+    ) {
+      throw new CloudDelegateError(
+        "UPSTREAM_FAILED",
+        "Artifact ZIP uses unsupported ZIP64 64-bit entry sizes.",
+      );
+    }
     yield {
       name: UTF8_DECODER.decode(buf.subarray(nameStart, nameEnd)),
       method: readUint16LE(buf, cursor + 10),
-      compressedSize: readUint32LE(buf, cursor + 20),
-      uncompressedSize: readUint32LE(buf, cursor + 24),
-      localHeaderOffset: readUint32LE(buf, cursor + 42),
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset,
     };
-    cursor = nameEnd + readUint16LE(buf, cursor + 30) + readUint16LE(buf, cursor + 32);
+    cursor = nextCursor;
   }
 }
 
@@ -214,7 +241,10 @@ function decodeEntryRecord(options: {
     );
   }
   if (record.method !== METHOD_STORED && record.method !== METHOD_DEFLATED) return null;
-  if (record.uncompressedSize > maxEntryBytes) {
+  if (
+    record.uncompressedSize > maxEntryBytes ||
+    (record.method === METHOD_STORED && record.compressedSize > maxEntryBytes)
+  ) {
     throw new CloudDelegateError(
       "UPSTREAM_FAILED",
       `Artifact ZIP entry "${safeName}" exceeds max entry size (${maxEntryBytes} bytes).`,
@@ -227,6 +257,12 @@ function decodeEntryRecord(options: {
     options.localOffsets,
     options.ranges,
   );
+  if (record.method === METHOD_STORED && payload.byteLength !== record.uncompressedSize) {
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      `Invalid artifact ZIP: stored entry "${safeName}" size mismatch.`,
+    );
+  }
   const data =
     record.method === METHOD_STORED ? payload.slice() : inflateBounded(payload, maxEntryBytes);
   if (data.byteLength > maxEntryBytes) {

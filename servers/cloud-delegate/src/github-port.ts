@@ -234,24 +234,107 @@ export function createGhGitHubPort(options: {
     return res.stdout;
   }
 
-  async function resolveRunPrNumber(
+  async function fetchRunSnapshot(
     repository: string,
     runId: number,
-  ): Promise<number | undefined> {
+  ): Promise<{ readonly status: string; readonly prNumber?: number | undefined } | undefined> {
     try {
       const out = await runGh(["api", `/repos/${repository}/actions/runs/${runId}`]);
       const doc = parseJsonObject(out, "run metadata");
+      const status = asString(doc.status).toLowerCase();
       const prs = Array.isArray(doc.pull_requests)
         ? (doc.pull_requests as readonly Record<string, unknown>[])
         : [];
+      let prNumber: number | undefined;
       for (const pr of prs) {
         const num = asNumber(pr.number);
-        if (num !== undefined && Number.isSafeInteger(num) && num > 0) return num;
+        if (num !== undefined && Number.isSafeInteger(num) && num > 0) {
+          prNumber = num;
+          break;
+        }
       }
-      return undefined;
+      return { status, ...(prNumber === undefined ? {} : { prNumber }) };
     } catch {
       return undefined;
     }
+  }
+
+  async function listenOnePrCheckSuiteEvent(options: {
+    readonly resourceUrl: string;
+    readonly remainingSec: number;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<
+    | { readonly outcome: "event"; readonly event: unknown }
+    | { readonly outcome: "timeout" }
+    | { readonly outcome: "unavailable" }
+  > {
+    const eventArgs = [
+      "event",
+      "listen",
+      "--resource",
+      options.resourceUrl,
+      "--event",
+      PR_CHECK_SUITE_EVENT,
+      "--timeout",
+      `${options.remainingSec}s`,
+    ];
+    const execTimeoutMs = Math.max((options.remainingSec + 15) * 1000, timeoutMs);
+    const eventRes = await exec.execFile(gh, eventArgs, {
+      timeoutMs: execTimeoutMs,
+      signal: options.signal,
+    });
+    if (eventRes.aborted) {
+      throw new CloudDelegateError("ABORTED", "Run event listen cancelled by caller signal.");
+    }
+    if (eventRes.exitCode === EVENT_LISTEN_TIMEOUT_EXIT_CODE || eventRes.timedOut) {
+      return { outcome: "timeout" };
+    }
+    if (eventRes.exitCode !== 0) return { outcome: "unavailable" };
+    const jsonLine = eventRes.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.startsWith("{") && line.endsWith("}"));
+    return {
+      outcome: "event",
+      event: jsonLine === undefined ? null : parseExternalJson(jsonLine, "gh event listen"),
+    };
+  }
+
+  async function isRunCompleted(repository: string, runId: number): Promise<boolean> {
+    const snap = await fetchRunSnapshot(repository, runId);
+    return snap?.status === "completed";
+  }
+
+  async function waitUntilPrRunCompletes(options: {
+    readonly repository: string;
+    readonly runId: number;
+    readonly resourceUrl: string;
+    readonly prNumber: number;
+    readonly timeoutSeconds: number;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<AwaitEventResult | undefined> {
+    const deadlineMs = Date.now() + options.timeoutSeconds * 1000;
+    let lastEvent: unknown = {
+      source: "gh-event-listen",
+      runId: options.runId,
+      prNumber: options.prNumber,
+    };
+
+    while (Date.now() < deadlineMs) {
+      const remainingSec = Math.max(1, Math.ceil((deadlineMs - Date.now()) / 1000));
+      const next = await listenOnePrCheckSuiteEvent({
+        resourceUrl: options.resourceUrl,
+        remainingSec,
+        signal: options.signal,
+      });
+      if (next.outcome === "unavailable") return undefined;
+      if (next.outcome === "event" && next.event !== null) lastEvent = next.event;
+      if (await isRunCompleted(options.repository, options.runId)) {
+        return { timedOut: false, event: lastEvent };
+      }
+      if (next.outcome === "timeout") break;
+    }
+    return { timedOut: true, event: null };
   }
 
   async function tryWaitRunViaPrEvent(request: {
@@ -260,42 +343,20 @@ export function createGhGitHubPort(options: {
     readonly timeoutSeconds: number;
     readonly signal?: AbortSignal | undefined;
   }): Promise<AwaitEventResult | undefined> {
-    const prNumber = await resolveRunPrNumber(request.repository, request.runId);
-    if (prNumber === undefined) return undefined;
-    const resourceUrl = `https://github.com/${request.repository}/pull/${prNumber}`;
-    const eventArgs = [
-      "event",
-      "listen",
-      "--resource",
-      resourceUrl,
-      "--event",
-      PR_CHECK_SUITE_EVENT,
-      "--timeout",
-      `${request.timeoutSeconds}s`,
-    ];
-    const execTimeoutMs = Math.max((request.timeoutSeconds + 15) * 1000, timeoutMs);
-    const eventRes = await exec.execFile(gh, eventArgs, {
-      timeoutMs: execTimeoutMs,
+    const initial = await fetchRunSnapshot(request.repository, request.runId);
+    if (initial?.status === "completed") {
+      return { timedOut: false, event: { source: "pre-check", runId: request.runId } };
+    }
+    if (initial?.prNumber === undefined) return undefined;
+
+    return waitUntilPrRunCompletes({
+      repository: request.repository,
+      runId: request.runId,
+      resourceUrl: `https://github.com/${request.repository}/pull/${initial.prNumber}`,
+      prNumber: initial.prNumber,
+      timeoutSeconds: request.timeoutSeconds,
       signal: request.signal,
     });
-    if (eventRes.aborted) {
-      throw new CloudDelegateError("ABORTED", "Run event listen cancelled by caller signal.");
-    }
-    if (eventRes.exitCode === EVENT_LISTEN_TIMEOUT_EXIT_CODE || eventRes.timedOut) {
-      return { timedOut: true, event: null };
-    }
-    if (eventRes.exitCode !== 0) return undefined;
-    const jsonLine = eventRes.stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.startsWith("{") && line.endsWith("}"));
-    return {
-      timedOut: false,
-      event:
-        jsonLine === undefined
-          ? { source: "gh-event-listen", runId: request.runId, prNumber }
-          : parseExternalJson(jsonLine, "gh event listen"),
-    };
   }
 
   async function resolveIssueNodeId(repository: string, issueNumber: number): Promise<string> {
