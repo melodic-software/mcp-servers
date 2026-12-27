@@ -7,7 +7,7 @@ First-party servers here (`sql-server`, `miro`, and `cloud-delegate`) can mutate
 Per-call approval covers tools that can change code, issues, pull requests, data or existing runs. A tool that only starts remote work is exempt when all of these hold:
 
 - The server fixes the mode as read-only or as draft pull request, and neither the caller nor the configuration can change it. A draft cannot merge until someone marks it ready.
-- One shared policy can refuse the start for every adapter. A draft pull request run also needs repository facts that allow it.
+- One shared policy can refuse the start for every adapter. A draft pull request run also needs readable repository facts, none of which refuse it.
 - The operator has configured a remote workflow that itself limits each mode.
 
 The last condition is what truly limits a run. The other two are local guardrails: they prevent mistakes and do not stop a determined caller, who can edit the configuration or call the remote API directly.

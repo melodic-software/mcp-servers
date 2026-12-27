@@ -88,6 +88,9 @@ const ContextReposSchema = z
     "Optional same-owner read-only context repository slugs (auto-resolved to verified numeric repository IDs).",
   );
 
+const START_GUIDANCE =
+  "On a public repository, assume anyone can read the task and the result. If refused, the reasons say what to do. Wait with await_cloud_event, kind run.";
+
 const START_TOOLS: readonly {
   readonly kind: BoundedRunKind;
   readonly name: string;
@@ -96,14 +99,12 @@ const START_TOOLS: readonly {
   {
     kind: "readonlyRun",
     name: "start_readonly_cloud_run",
-    description:
-      "Starts a cloud agent on a repository in read-only mode and returns its run ID. Use it for research, review or analysis that can run without you. It is not for changing code, issues or pull requests. On a public repository, assume anyone can read the task and the result. If refused, the reasons say what to do. Wait with await_cloud_event, kind run.",
+    description: `Starts a cloud agent on a repository in read-only mode and returns its run ID. Use it for research, review or analysis that can run without you. It is not for changing code, issues or pull requests. ${START_GUIDANCE}`,
   },
   {
     kind: "draftPrRun",
     name: "start_draft_pr_cloud_run",
-    description:
-      "Starts a cloud agent on a repository in draft pull request mode and returns its run ID. Use it for a change that can be made and checked without you: the agent changes the code and opens a draft. On a public repository, assume anyone can read the task and the result. If refused, the reasons say what to do. Wait with await_cloud_event, kind run.",
+    description: `Starts a cloud agent on a repository in draft pull request mode and returns its run ID. Use it for a change that can be made and checked without you: the agent changes the code and opens a draft. ${START_GUIDANCE}`,
   },
 ]);
 
@@ -362,7 +363,12 @@ export function createCloudDelegateServer(
           repository: RepositorySchema,
           title: z.string().min(1).describe("Issue title."),
           body: z.string().describe("Scoped task brief and acceptance criteria."),
-          labels: z.array(z.string()).optional().describe("Initial issue labels."),
+          labels: z
+            .array(z.string())
+            .optional()
+            .describe(
+              "Initial issue labels. A label that starts a workflow belongs in triggerLabels, because only those are checked.",
+            ),
           parentIssueNumber: z
             .number()
             .int()

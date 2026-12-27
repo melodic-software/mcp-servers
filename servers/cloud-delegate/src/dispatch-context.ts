@@ -168,6 +168,23 @@ export function assertCallerInputKey(key: string): void {
   }
 }
 
+export function assertNoContextWithoutWorkflow(request: {
+  readonly contextRepos?: readonly string[] | undefined;
+  readonly prefetchUrls?: readonly string[] | undefined;
+}): void {
+  const unused = [
+    ...(request.contextRepos?.length ? [CONTEXT_REPOS_OPTION] : []),
+    ...(request.prefetchUrls?.length ? [PREFETCH_URLS_OPTION] : []),
+  ];
+  if (unused.length > 0) {
+    throw new CloudDelegateError(
+      "USAGE",
+      `Without a workflow, nothing receives ${unused.join(" or ")}.`,
+      "Name a workflow, or put this context in the issue body.",
+    );
+  }
+}
+
 export function buildTaskInputs(task: string): Record<string, string> {
   if (task.trim() === "" || task.length > MAX_PROMPT_CHARS) {
     throw new CloudDelegateError(

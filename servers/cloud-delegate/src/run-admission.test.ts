@@ -4,7 +4,13 @@ import { describe, it } from "node:test";
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
 import { CloudDelegateError, createCloudDelegateService } from "./core.ts";
 import type { ConsolePort } from "./port-types.ts";
-import { TEST_CONFIG, TEST_REPOSITORY, TEST_WORKFLOW } from "./test-support/config.ts";
+import {
+  STARTED_RUN,
+  TEST_CONFIG,
+  TEST_REF,
+  TEST_REPOSITORY,
+  TEST_WORKFLOW,
+} from "./test-support/config.ts";
 import { createFactsExec, PUBLIC_FACTS } from "./test-support/facts-command.ts";
 import { createFakeGitHub } from "./test-support/github-port.ts";
 
@@ -207,14 +213,10 @@ describe("starting a run in a fixed mode", () => {
       });
       const extras = { mode: "pr", inputs: { mode: "pr" }, workflow: "other.yml", ref: "x" };
       const result = await service.startBoundedRun(kind, { ...START, ...extras });
-      assert.deepEqual(result, {
-        repository: TEST_REPOSITORY,
-        runId: 4001,
-        url: `https://github.com/${TEST_REPOSITORY}/actions/runs/4001`,
-      });
+      assert.deepEqual(result, STARTED_RUN);
       assert.equal(
         github.calls.at(-1),
-        `gh.dispatch:${TEST_REPOSITORY}:fixed.yml:{"task_instructions":"Look around","capability":"pr","mode":"${mode}"}`,
+        `gh.dispatch:${TEST_REPOSITORY}:fixed.yml@${TEST_REF}:{"task_instructions":"Look around","capability":"pr","mode":"${mode}"}`,
       );
     });
   }
@@ -229,7 +231,7 @@ describe("starting a run in a fixed mode", () => {
     await service.startBoundedRun("draftPrRun", { ...START, contextRepos: ["acme/lib-a"] });
     assert.equal(
       github.calls.at(-1),
-      `gh.dispatch:${TEST_REPOSITORY}:fixed.yml:{"task_instructions":"Look around","context_repos":"acme/lib-a","context_repo_ids":"1001","mode":"draft-pr"}`,
+      `gh.dispatch:${TEST_REPOSITORY}:fixed.yml@${TEST_REF}:{"task_instructions":"Look around","context_repos":"acme/lib-a","context_repo_ids":"1001","mode":"draft-pr"}`,
     );
   });
 
@@ -272,15 +274,37 @@ describe("raw context inputs", () => {
     ]) {
       const inputs = { [key]: "acme/lib-a" };
       const withInputs = { ...ISSUE, workflow: TEST_WORKFLOW, inputs };
+      const withoutWorkflow = { ...ISSUE, inputs };
       const asIssueKey = { ...ISSUE, workflow: TEST_WORKFLOW, issueNumberInputKey: key };
       await assert.rejects(
         () => service.dispatchWorkflow({ ...DISPATCH, inputs }),
         rejectsWith("USAGE"),
       );
       await assert.rejects(() => service.delegateIssue(withInputs), rejectsWith("USAGE"));
+      await assert.rejects(() => service.delegateIssue(withoutWorkflow), rejectsWith("USAGE"));
       await assert.rejects(() => service.delegateIssue(asIssueKey), rejectsWith("USAGE"));
     }
     assert.deepEqual(githubCalls, []);
     assert.deepEqual(consoleCalls, []);
+  });
+});
+
+describe("delegating context without a workflow", () => {
+  it("refuses context repositories and prefetch URLs, even with a trigger label", async () => {
+    const { service, githubCalls } = openService({ optIns: OPT_INS });
+    for (const context of [
+      { contextRepos: ["acme/lib-a"] },
+      { prefetchUrls: ["https://example.com/"] },
+    ]) {
+      for (const triggerLabels of [[], ["run-agent"]]) {
+        await assert.rejects(
+          () => service.delegateIssue({ ...ISSUE, ...context, triggerLabels }),
+          rejectsWith("USAGE"),
+        );
+      }
+    }
+    assert.deepEqual(githubCalls, []);
+    await service.delegateIssue({ ...ISSUE, contextRepos: [], prefetchUrls: [] });
+    assert.deepEqual(githubCalls, [`gh.createIssue:${TEST_REPOSITORY}:Task`]);
   });
 });

@@ -1,4 +1,5 @@
 import type { GitHubPort } from "../port-types.ts";
+import { TEST_RUN_ID } from "./config.ts";
 
 type RepositoryMetadata = Awaited<ReturnType<GitHubPort["getRepositoryMetadata"]>>;
 
@@ -20,7 +21,7 @@ export function createFakeGitHub(
   const { runStatus, metadata, workflowRunId, remainingApiCalls, activeRuns, openPullRequests } = {
     runStatus: "in_progress",
     metadata: {} as Readonly<Record<string, RepositoryMetadata>>,
-    workflowRunId: 4001,
+    workflowRunId: TEST_RUN_ID,
     remainingApiCalls: 5_000,
     activeRuns: 0,
     openPullRequests: 0,
@@ -45,7 +46,9 @@ export function createFakeGitHub(
       return openPullRequests;
     },
     async dispatchWorkflow(req) {
-      calls.push(`gh.dispatch:${req.repository}:${req.workflow}:${JSON.stringify(req.inputs)}`);
+      calls.push(
+        `gh.dispatch:${req.repository}:${req.workflow}@${req.ref}:${JSON.stringify(req.inputs)}`,
+      );
       return { workflowRunId, via: "github" };
     },
     async createIssue(req) {

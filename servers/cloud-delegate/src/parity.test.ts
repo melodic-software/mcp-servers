@@ -5,7 +5,13 @@ import { fileURLToPath } from "node:url";
 
 import { HELP_TEXT, runCli } from "./cli.ts";
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import { TEST_CONFIG, TEST_REPOSITORY, TEST_WORKFLOW } from "./test-support/config.ts";
+import {
+  STARTED_RUN,
+  TEST_CONFIG,
+  TEST_REF,
+  TEST_REPOSITORY,
+  TEST_WORKFLOW,
+} from "./test-support/config.ts";
 import { createFactsExec, PUBLIC_FACTS } from "./test-support/facts-command.ts";
 import { createFakeGitHub } from "./test-support/github-port.ts";
 import { connectCloudDelegate, parseToolJson } from "./test-support/mcp-client.ts";
@@ -31,6 +37,12 @@ interface Scenario {
   readonly input: Record<string, unknown>;
   readonly argv: readonly string[];
   readonly expected: readonly string[];
+}
+
+interface Answer {
+  readonly code?: string;
+  readonly reasons?: readonly { readonly code: string }[];
+  readonly contextRepositoriesAllowed?: boolean | null;
 }
 
 const START_INPUT = { repository: TEST_REPOSITORY, task: "Look around" };
@@ -106,35 +118,42 @@ function openScenario({ config = CONFIG, state, facts }: Scenario) {
   return { options: { config, github: github.port, exec }, calls: github.calls };
 }
 
-async function refuseOverMcp(scenario: Scenario) {
+async function callOverMcp(scenario: Scenario) {
   const { options, calls } = openScenario(scenario);
   const { client, close } = await connectCloudDelegate({ ...options, allowDispatch: true });
   try {
     const result = await client.callTool({ name: scenario.tool, arguments: scenario.input });
-    return { failed: result.isError, refusal: parseToolJson(result), calls };
+    return { failed: Boolean(result.isError), answer: parseToolJson<Answer>(result), calls };
   } finally {
     await close();
   }
 }
 
-async function refuseOverCli(scenario: Scenario) {
+async function callOverCli(scenario: Scenario) {
   const { options, calls } = openScenario(scenario);
-  const written: string[] = [];
-  const io = { stdout: () => {}, stderr: (text: string) => void written.push(text) };
-  const exitCode = await runCli(scenario.argv, { ...options, io });
-  return { failed: exitCode === 1, refusal: JSON.parse(written.join("")), calls };
+  const written = { stdout: "", stderr: "" };
+  const io = {
+    stdout: (text: string) => {
+      written.stdout += text;
+    },
+    stderr: (text: string) => {
+      written.stderr += text;
+    },
+  };
+  const failed = (await runCli(scenario.argv, { ...options, io })) === 1;
+  return { failed, answer: JSON.parse(failed ? written.stderr : written.stdout), calls };
 }
 
 describe("refusals over MCP and the CLI", () => {
   for (const scenario of SCENARIOS) {
     it(`gives the same answer to ${scenario.name}`, async () => {
-      const overMcp = await refuseOverMcp(scenario);
-      const overCli = await refuseOverCli(scenario);
+      const overMcp = await callOverMcp(scenario);
+      const overCli = await callOverCli(scenario);
       assert.deepEqual(overCli, overMcp);
       assert.equal(overCli.failed, true);
-      assert.equal(overCli.refusal.code, "POLICY_DENIED");
+      assert.equal(overCli.answer.code, "POLICY_DENIED");
       assert.deepEqual(
-        overCli.refusal.reasons.map((reason: { readonly code: string }) => reason.code),
+        overCli.answer.reasons?.map((reason) => reason.code),
         scenario.expected,
       );
       const changing = /dispatch|createIssue|linkSubIssue|addLabels|cancel|delete/;
@@ -155,19 +174,39 @@ describe("refusals over MCP and the CLI", () => {
       argv: ["describe", "--repo", TEST_REPOSITORY],
       expected: [],
     };
-    const overMcp = await refuseOverMcp(scenario);
-    const { options } = openScenario(scenario);
-    let stdout = "";
-    const io = {
-      stdout: (text: string) => {
-        stdout += text;
-      },
-      stderr: () => {},
-    };
-    assert.equal(await runCli(scenario.argv, { ...options, io }), 0);
-    assert.deepEqual(JSON.parse(stdout), overMcp.refusal);
-    assert.equal(JSON.parse(stdout).contextRepositoriesAllowed, false);
+    const overMcp = await callOverMcp(scenario);
+    const overCli = await callOverCli(scenario);
+    assert.deepEqual(overCli, overMcp);
+    assert.equal(overCli.failed, false);
+    assert.equal(overCli.answer.contextRepositoriesAllowed, false);
   });
+});
+
+describe("accepted starts over MCP and the CLI", () => {
+  const starts = [
+    { tool: "start_readonly_cloud_run", command: "start-readonly", mode: "readonly" },
+    { tool: "start_draft_pr_cloud_run", command: "start-draft-pr", mode: "draft-pr" },
+  ];
+  for (const { tool, command, mode } of starts) {
+    it(`sends the same inputs and returns the run for ${command}`, async () => {
+      const scenario: Scenario = {
+        name: command,
+        tool,
+        input: { ...START_INPUT, contextRepos: [CONTEXT_REPO] },
+        argv: [command, ...START_ARGV, "--context-repo", CONTEXT_REPO],
+        expected: [],
+      };
+      const overMcp = await callOverMcp(scenario);
+      const overCli = await callOverCli(scenario);
+      assert.deepEqual(overCli, overMcp);
+      assert.equal(overCli.failed, false);
+      assert.deepEqual(overCli.answer, STARTED_RUN);
+      assert.equal(
+        overCli.calls.at(-1),
+        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}@${TEST_REF}:{"task_instructions":"${START_INPUT.task}","context_repos":"${CONTEXT_REPO}","context_repo_ids":"1001","mode":"${mode}"}`,
+      );
+    });
+  }
 });
 
 describe("cloud-delegate CLI, MCP schema, and README parity", () => {

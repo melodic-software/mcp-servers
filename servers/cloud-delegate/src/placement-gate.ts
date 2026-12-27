@@ -124,9 +124,13 @@ export function createPlacementGate(options: {
 
   function startReading(repository: string) {
     const activeRuns = new Map<string, Promise<Reading<number | undefined>>>();
+    let apiBudget: ReturnType<typeof readApiBudget> | undefined;
     return {
       repository,
-      apiBudget: readApiBudget(),
+      apiBudget(): ReturnType<typeof readApiBudget> {
+        apiBudget ??= readApiBudget();
+        return apiBudget;
+      },
       facts: readFacts(repository),
       activeRuns(workflow: string): Promise<Reading<number | undefined>> {
         const reading =
@@ -146,7 +150,7 @@ export function createPlacementGate(options: {
   ): Promise<readonly Refusal[]> {
     const { repository } = readings;
     const [apiBudget, facts, activeRuns] = await Promise.all([
-      readings.apiBudget,
+      readings.apiBudget(),
       readings.facts,
       readings.activeRuns(settings.workflow),
     ]);

@@ -7,6 +7,7 @@ import { createHttpConsolePort } from "./console-port.ts";
 import {
   applyBoundedRunMode,
   assertCallerInputKey,
+  assertNoContextWithoutWorkflow,
   type BoundedRunKind,
   buildTaskInputs,
   planContextDispatch,
@@ -312,6 +313,7 @@ function validateDelegateInput(
     input.workflow !== undefined && input.workflow.trim() !== ""
       ? assertWorkflowAllowed(config, input.workflow)
       : undefined;
+  if (workflow === undefined) assertNoContextWithoutWorkflow(input);
   const parentIssueNumber =
     input.parentIssueNumber === undefined
       ? undefined
@@ -322,6 +324,7 @@ function validateDelegateInput(
     labels: sanitizeLabels(input.labels),
     triggerLabels: sanitizeLabels(input.triggerLabels),
     workflow,
+    inputs: sanitizeInputs(input.inputs),
     parentIssueNumber,
   };
 }
@@ -346,6 +349,7 @@ function injectIssueNumberInput(
 function planDelegateDispatch(
   targetRepository: string,
   workflow: string,
+  baseInputs: Readonly<Record<string, string>>,
   input: DelegateCloudIssueInput,
 ) {
   const ref = assertValidRef(input.ref ?? DEFAULT_REF);
@@ -356,7 +360,7 @@ function planDelegateDispatch(
     targetRepository,
     contextRepos: input.contextRepos,
     prefetchUrls: input.prefetchUrls,
-    baseInputs: sanitizeInputs(input.inputs),
+    baseInputs,
   });
   return { workflow, ref, issueKey, context };
 }
@@ -668,7 +672,7 @@ export function createCloudDelegateService(
       const plan =
         validated.workflow === undefined
           ? undefined
-          : planDelegateDispatch(validated.repository, validated.workflow, input);
+          : planDelegateDispatch(validated.repository, validated.workflow, validated.inputs, input);
       if (plan === undefined && validated.triggerLabels.length === 0) {
         await gate.authorizeIssue(validated.repository);
       } else {

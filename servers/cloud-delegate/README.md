@@ -124,10 +124,10 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 | `CHANGE_LIMIT_REACHED` | `changeLimit` is reached | `start-draft-pr`, `dispatch`, `delegate` |
 | `STATE_UNKNOWN` | Something the decision needs could not be read | starts, `dispatch`, `delegate` |
 
-- A `delegate` that names no workflow and adds no trigger label only creates an issue, so only `NOT_ENABLED` and the API reserve apply.
+- For a `delegate` that names no workflow and adds no trigger label, only `NOT_ENABLED` and the API reserve apply. Pass a label that starts a workflow with `--trigger-label`, not `--label`, because only trigger labels are checked.
 - Without `factsCommand`, `dispatch` and `delegate` skip the rules that need facts.
 - `cancel` and `delete` check only their opt-in, so you can stop a run when calls are short.
-- The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`.
+- The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`, which `delegate` accepts only with `--workflow`.
 - The run count covers the newest 30 runs of the workflow, in any mode. Two starts at the same moment can pass the limit together.
 
 ## Waiting

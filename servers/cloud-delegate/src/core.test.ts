@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 
 import { buildGitHubResourceUrl, CloudDelegateError, createCloudDelegateService } from "./core.ts";
 import type { ConsolePort, GitHubPort } from "./port-types.ts";
-import { TEST_CONFIG } from "./test-support/config.ts";
+import { TEST_CONFIG, TEST_REF } from "./test-support/config.ts";
 import { createFakeGitHub } from "./test-support/github-port.ts";
 
 const OPT_INS = { allowDispatch: true, allowDelete: true };
@@ -48,7 +48,7 @@ describe("createCloudDelegateService", () => {
       "gh.createIssue:acme/demo-app:Explore workspace graph",
       "gh.linkSubIssue:12->77",
       "gh.addLabels:77:run-agent",
-      'gh.dispatch:acme/demo-app:on-ad-hoc-agent.yml:{"issue-number":"77"}',
+      `gh.dispatch:acme/demo-app:on-ad-hoc-agent.yml@${TEST_REF}:{"issue-number":"77"}`,
     ]);
   });
 

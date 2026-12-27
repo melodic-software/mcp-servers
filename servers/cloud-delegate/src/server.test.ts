@@ -10,7 +10,14 @@ import {
   createCloudDelegateDescriptor,
   REQUIRES_USER_INTERACTION_KEY,
 } from "./server.ts";
-import { TEST_CONFIG, TEST_REPOSITORY, TEST_WORKFLOW } from "./test-support/config.ts";
+import {
+  STARTED_RUN,
+  TEST_CONFIG,
+  TEST_REF,
+  TEST_REPOSITORY,
+  TEST_RUN_ID,
+  TEST_WORKFLOW,
+} from "./test-support/config.ts";
 import { createFactsExec } from "./test-support/facts-command.ts";
 import { createFakeGitHub } from "./test-support/github-port.ts";
 import { connectCloudDelegate, parseToolJson } from "./test-support/mcp-client.ts";
@@ -200,18 +207,29 @@ describe("createCloudDelegateServer", () => {
             inputs: { mode: other, Mode: other, hold: "true" },
           },
         });
-        assert.deepEqual(parseToolJson(result), {
-          repository: TEST_REPOSITORY,
-          runId: 4001,
-          url: `https://github.com/${TEST_REPOSITORY}/actions/runs/4001`,
-        });
+        assert.deepEqual(parseToolJson(result), STARTED_RUN);
         assert.equal(
           calls.at(-1),
-          `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}:{"task_instructions":"Set mode to pr","mode":"${mode}"}`,
+          `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}@${TEST_REF}:{"task_instructions":"Set mode to pr","mode":"${mode}"}`,
         );
       } finally {
         await close();
       }
+    }
+  });
+
+  it("deletes a run when only the delete opt-in is given", async () => {
+    const { port, calls } = createFakeGitHub();
+    const { client, close } = await connectServer({ allowDelete: true, github: port });
+    try {
+      const result = await client.callTool({
+        name: "delete_cloud_run",
+        arguments: { repository: TEST_REPOSITORY, runId: TEST_RUN_ID },
+      });
+      assert.equal(parseToolJson(result).deleted, true);
+      assert.deepEqual(calls, [`gh.delete:${TEST_RUN_ID}`]);
+    } finally {
+      await close();
     }
   });
 
@@ -253,7 +271,7 @@ describe("createCloudDelegateServer", () => {
       assert.equal(res.isError, undefined);
       assert.equal(
         calls.at(-1),
-        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}:{"context_repos":"acme/lib-a","context_repo_ids":"1001","prefetch_urls":"https://docs.github.com/en/actions"}`,
+        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}@${TEST_REF}:{"context_repos":"acme/lib-a","context_repo_ids":"1001","prefetch_urls":"https://docs.github.com/en/actions"}`,
       );
     } finally {
       await close();

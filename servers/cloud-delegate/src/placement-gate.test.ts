@@ -132,6 +132,30 @@ describe("reading only what a decision needs", () => {
     assert.deepEqual(withFacts.calls, ["gh.apiBudget", `gh.activeRuns:${TEST_WORKFLOW}`]);
   });
 
+  it("refuses a read-only run when neither the facts nor the visibility can be read", async () => {
+    const { port, calls } = createFakeGitHub();
+    const getRepositoryMetadata = () => Promise.reject(new Error("no access"));
+    const { gate } = openGate({
+      github: { port: { ...port, getRepositoryMetadata }, calls },
+      exec: createFactsExec({ exitCode: 1 }).exec,
+    });
+    const refusals = await refusalsOf(gate.authorizeBoundedRun("readonlyRun", TARGET));
+    assert.deepEqual(
+      refusals.map((refusal) => refusal.code),
+      ["STATE_UNKNOWN"],
+    );
+  });
+
+  it("allows runs up to the configured limit", async () => {
+    const readonlyRun = { workflow: TEST_WORKFLOW, maxActivePerRepository: 2 };
+    const config = { ...CONFIG, readonlyRun };
+    const below = openGate({ config, github: createFakeGitHub({ activeRuns: 1 }) });
+    assert.equal(await below.gate.authorizeBoundedRun("readonlyRun", TARGET), readonlyRun);
+    const reached = openGate({ config, github: createFakeGitHub({ activeRuns: 2 }) });
+    const [refusal] = await refusalsOf(reached.gate.authorizeBoundedRun("readonlyRun", TARGET));
+    assert.equal(refusal?.code, "RUN_LIMIT_REACHED");
+  });
+
   it("counts open pull requests only when the facts state a limit", async () => {
     const stdout = JSON.stringify({ ...PUBLIC_FACTS, changeLimit: 1 });
     const { gate, calls } = openGate({
@@ -193,7 +217,9 @@ describe("describing a target", () => {
     assert.deepEqual(allowed.readonlyRun, { allowed: true, reasons: [] });
     assert.deepEqual(allowed.draftPrRun, { allowed: true, reasons: [] });
 
-    const bare = await openGate({ config: TEST_CONFIG }).gate.describe(TEST_REPOSITORY);
+    const { gate, calls } = openGate({ config: { ...TEST_CONFIG, apiReserve: 500 } });
+    const bare = await gate.describe(TEST_REPOSITORY);
+    assert.deepEqual(calls, []);
     assert.equal(bare.contextRepositoriesAllowed, null);
     assert.deepEqual(
       [bare.readonlyRun, bare.draftPrRun].map(({ allowed, reasons }) => [
