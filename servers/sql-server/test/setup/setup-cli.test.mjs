@@ -41,7 +41,7 @@ async function setup(...argv) {
   const status = await runSetup(argv, {
     out: (line) => lines.push(line),
     err: (line) => lines.push(line),
-    env: { CLAUDE_CONFIG_DIR: root },
+    env: { HOME: root, USERPROFILE: root },
     projectDir: project,
   });
   return { status, lines };

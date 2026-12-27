@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -27,75 +26,6 @@ export function spawnRunner(spawn = spawnSync, timeoutMs = SPAWN_TIMEOUT_MS) {
     });
     return { status, stdout, stderr, error };
   };
-}
-
-export const claudeConfigFile = (env = process.env) =>
-  join(env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
-
-const readJsonOrUndefined = (path, readFile) => {
-  let text;
-  try {
-    text = readFile(path, "utf8");
-  } catch (error) {
-    if (error?.code === "ENOENT") return undefined;
-    throw error;
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new ConfigError(`${path} does not parse as JSON`);
-  }
-};
-
-const samePath = (a, b, platform) => {
-  const norm = (path) => resolve(path).replaceAll("\\", "/").replace(/\/+$/, "");
-  return platform === "win32"
-    ? norm(a).toLowerCase() === norm(b).toLowerCase()
-    : norm(a) === norm(b);
-};
-
-export function readRegistrations({
-  name,
-  projectDir,
-  env = process.env,
-  platform = process.platform,
-  readFile = readFileSync,
-}) {
-  const file = claudeConfigFile(env);
-  const state = readJsonOrUndefined(file, readFile) ?? {};
-  const projectKey = Object.keys(state.projects ?? {}).find((key) =>
-    samePath(key, projectDir, platform),
-  );
-  const mcpJson = readJsonOrUndefined(join(projectDir, ".mcp.json"), readFile) ?? {};
-  const pick = (servers) => (servers && Object.hasOwn(servers, name) ? servers[name] : undefined);
-  const found = {
-    user: pick(state.mcpServers),
-    local: projectKey === undefined ? undefined : pick(state.projects[projectKey].mcpServers),
-    project: pick(mcpJson.mcpServers),
-  };
-  return {
-    file,
-    ...Object.fromEntries(Object.entries(found).filter(([, entry]) => entry !== undefined)),
-  };
-}
-
-export function storedEntries({ projectDir, env = process.env, readFile = readFileSync }) {
-  const file = claudeConfigFile(env);
-  const state = readJsonOrUndefined(file, readFile) ?? {};
-  const mcpJson = join(projectDir, ".mcp.json");
-  const listed = (where, servers) =>
-    Object.entries(servers && typeof servers === "object" ? servers : {}).map(([name, entry]) => ({
-      where,
-      name,
-      entry,
-    }));
-  return [
-    ...listed(`user scope in ${file}`, state.mcpServers),
-    ...Object.entries(state.projects ?? {}).flatMap(([project, settings]) =>
-      listed(`local scope for ${project} in ${file}`, settings?.mcpServers),
-    ),
-    ...listed(`project scope in ${mcpJson}`, readJsonOrUndefined(mcpJson, readFile)?.mcpServers),
-  ];
 }
 
 const refsOf = (auth) => (auth?.type === "sql-login" ? [auth.user, auth.password] : []);
@@ -181,11 +111,11 @@ export function descriptorFromConfig({
   };
 }
 
-function assertSafeScope(harness, scope) {
-  if (harness === "claude-code" && scope === "project") {
+function assertSafeScope(scope) {
+  if (scope === "project") {
     throw new RegistrarError(
       "INVALID_OPTIONS",
-      "Refusing project scope for sql-server: project .mcp.json lives inside the repository that agents can edit. Use user or local scope.",
+      "Refusing project scope for sql-server: project configuration lives inside the repository that agents can edit. Use user or local scope.",
     );
   }
 }
@@ -218,7 +148,7 @@ export async function planRegistration({
   registrar = createRegistrar(),
   ...options
 }) {
-  assertSafeScope(harness, options.scope);
+  assertSafeScope(options.scope);
   return registrar.plan(harness, descriptor, buildRegisterOptions(options));
 }
 
@@ -228,7 +158,7 @@ export async function applyRegistration({
   registrar = createRegistrar(),
   ...options
 }) {
-  assertSafeScope(harness, options.scope);
+  assertSafeScope(options.scope);
   return registrar.apply(harness, descriptor, buildRegisterOptions(options));
 }
 

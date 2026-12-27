@@ -134,110 +134,150 @@ export function createHttpDescriptor(options: BuiltinHttpDescriptorOptions): Ser
   return descriptor;
 }
 
-export interface BuiltinDescriptorHelpers {
-  sqlServer(options: {
-    readonly name?: string;
-    readonly command: string;
-    readonly args: readonly string[];
-    readonly env?: Readonly<Record<string, string>>;
-    readonly writeEnabled?: boolean;
-    readonly localWriteOnly?: boolean;
-  }): ServerDescriptor;
-  miro(options: {
-    readonly name?: string;
-    readonly command?: string;
-    readonly args?: readonly string[];
-    readonly env?: Readonly<Record<string, string>>;
-    readonly url?: string;
-    readonly oauth?: boolean;
-  }): ServerDescriptor;
-  cloudDelegate(options?: {
-    readonly name?: string;
-    readonly command?: string;
-    readonly args?: readonly string[];
-    readonly env?: Readonly<Record<string, string>>;
-    readonly allowDispatch?: boolean;
-    readonly allowDelete?: boolean;
-  }): ServerDescriptor;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export const builtinDescriptors: BuiltinDescriptorHelpers = Object.freeze<BuiltinDescriptorHelpers>(
-  {
-    sqlServer({
-      name = "sql-server",
-      command,
-      args,
-      env,
-      writeEnabled = false,
-      localWriteOnly = false,
-    }) {
-      return createStdioDescriptor({
-        name,
-        command,
-        args,
-        ...(env === undefined ? {} : { env }),
-        description: "SQL Server MCP server with read-only principal boundaries and gated writes.",
-        capabilities: {
-          requiresInteractiveApproval: writeEnabled && !localWriteOnly,
-          eagerContextWarning: true,
-        },
-      });
-    },
-    miro({ name = "miro", command, args = [], env, url, oauth }) {
-      const common = {
-        name,
-        description:
-          "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-        capabilities: {
-          requiresInteractiveApproval: true,
-          eagerContextWarning: true,
-        },
-      };
-      if (url !== undefined) {
-        return createHttpDescriptor({
-          ...common,
-          url,
-          ...(oauth === undefined ? {} : { oauth }),
-        });
-      }
-      if (command === undefined) {
-        throw new RegistrarError(
-          "INVALID_DESCRIPTOR",
-          "miro descriptor requires either a stdio command or an HTTP url.",
-        );
-      }
-      return createStdioDescriptor({
-        ...common,
-        command,
-        args,
-        ...(env === undefined ? {} : { env }),
-      });
-    },
-    cloudDelegate(options = {}) {
-      const envDispatch =
-        options.env?.CLOUD_DELEGATE_ALLOW_DISPATCH?.trim().toLowerCase() === "true";
-      const envDelete = options.env?.CLOUD_DELEGATE_ALLOW_DELETE?.trim().toLowerCase() === "true";
-      const argsDispatch = options.args?.includes("--allow-dispatch") ?? false;
-      const argsDelete = options.args?.includes("--allow-delete") ?? false;
-      const allowDispatch = Boolean(options.allowDispatch) || envDispatch || argsDispatch;
-      const allowDelete = Boolean(options.allowDelete) || envDelete || argsDelete;
-      const hasMutations = allowDispatch || allowDelete;
-      const defaultArgs = ["-y", "@melodic-software/cloud-delegate-mcp"];
-      if (allowDispatch) defaultArgs.push("--allow-dispatch");
-      if (allowDelete) defaultArgs.push("--allow-delete");
-      return createStdioDescriptor({
-        name: options.name ?? "cloud-delegate",
-        command: options.command ?? "npx",
-        args: options.args ?? defaultArgs,
-        ...(options.env === undefined ? {} : { env: options.env }),
-        description: hasMutations
-          ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
-          : "Read-only cloud delegation inspection, event-driven await, and artifact reader MCP server.",
-        capabilities: {
-          ...(hasMutations ? { requiresInteractiveApproval: true } : {}),
-          eagerContextWarning: true,
-        },
-      });
-    },
-  },
-);
+function parseStringRecord(
+  value: unknown,
+  fieldName: string,
+): Readonly<Record<string, string>> | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) {
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      `Descriptor field "${fieldName}" must be a JSON object of string values.`,
+    );
+  }
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry !== "string") {
+      throw new RegistrarError(
+        "INVALID_DESCRIPTOR",
+        `Descriptor field "${fieldName}.${key}" must be a string.`,
+      );
+    }
+    out[key] = entry;
+  }
+  return out;
+}
+
+function parseCapabilities(value: unknown): ServerCapabilities | undefined {
+  if (value === undefined) return undefined;
+  if (!isPlainRecord(value)) {
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      'Descriptor field "capabilities" must be a JSON object.',
+    );
+  }
+  if (
+    value.requiresInteractiveApproval !== undefined &&
+    typeof value.requiresInteractiveApproval !== "boolean"
+  ) {
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      'Descriptor field "capabilities.requiresInteractiveApproval" must be a boolean.',
+    );
+  }
+  if (value.eagerContextWarning !== undefined && typeof value.eagerContextWarning !== "boolean") {
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      'Descriptor field "capabilities.eagerContextWarning" must be a boolean.',
+    );
+  }
+  return {
+    ...(value.requiresInteractiveApproval === undefined
+      ? {}
+      : { requiresInteractiveApproval: value.requiresInteractiveApproval }),
+    ...(value.eagerContextWarning === undefined
+      ? {}
+      : { eagerContextWarning: value.eagerContextWarning }),
+  };
+}
+
+interface DescriptorCommonFields {
+  readonly name: string;
+  readonly description?: string;
+  readonly capabilities?: ServerCapabilities;
+}
+
+function parseStdioTransportDescriptor(
+  common: DescriptorCommonFields,
+  transport: Record<string, unknown>,
+): ServerDescriptor {
+  if (typeof transport.command !== "string") {
+    throw new RegistrarError("INVALID_DESCRIPTOR", 'Stdio transport requires a string "command".');
+  }
+  if (
+    transport.args !== undefined &&
+    (!Array.isArray(transport.args) || !transport.args.every((item) => typeof item === "string"))
+  ) {
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      'Stdio transport "args" must be an array of strings.',
+    );
+  }
+  const env = parseStringRecord(transport.env, "transport.env");
+  return createStdioDescriptor({
+    ...common,
+    command: transport.command,
+    args: (transport.args as readonly string[] | undefined) ?? [],
+    ...(env === undefined ? {} : { env }),
+  });
+}
+
+function parseHttpTransportDescriptor(
+  common: DescriptorCommonFields,
+  transport: Record<string, unknown>,
+): ServerDescriptor {
+  if (typeof transport.url !== "string") {
+    throw new RegistrarError("INVALID_DESCRIPTOR", 'HTTP transport requires a string "url".');
+  }
+  if (transport.oauth !== undefined && typeof transport.oauth !== "boolean") {
+    throw new RegistrarError("INVALID_DESCRIPTOR", 'HTTP transport "oauth" must be a boolean.');
+  }
+  const headers = parseStringRecord(transport.headers, "transport.headers");
+  return createHttpDescriptor({
+    ...common,
+    url: transport.url,
+    ...(headers === undefined ? {} : { headers }),
+    ...(transport.oauth === undefined ? {} : { oauth: transport.oauth }),
+  });
+}
+
+export function parseServerDescriptor(raw: unknown): ServerDescriptor {
+  if (!isPlainRecord(raw)) {
+    throw new RegistrarError("INVALID_DESCRIPTOR", "Server descriptor must be a JSON object.");
+  }
+  if (typeof raw.name !== "string") {
+    throw new RegistrarError("INVALID_DESCRIPTOR", 'Server descriptor requires a string "name".');
+  }
+  if (raw.description !== undefined && typeof raw.description !== "string") {
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      'Server descriptor field "description" must be a string.',
+    );
+  }
+  if (!isPlainRecord(raw.transport)) {
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      'Server descriptor requires a "transport" object.',
+    );
+  }
+  const capabilities = parseCapabilities(raw.capabilities);
+  const common: DescriptorCommonFields = {
+    name: raw.name,
+    ...(raw.description === undefined ? {} : { description: raw.description }),
+    ...(capabilities === undefined ? {} : { capabilities }),
+  };
+  if (raw.transport.kind === "stdio") {
+    return parseStdioTransportDescriptor(common, raw.transport);
+  }
+  if (raw.transport.kind === "http") {
+    return parseHttpTransportDescriptor(common, raw.transport);
+  }
+  throw new RegistrarError(
+    "INVALID_DESCRIPTOR",
+    `Unsupported transport kind ${JSON.stringify(raw.transport.kind)}; expected "stdio" or "http".`,
+  );
+}

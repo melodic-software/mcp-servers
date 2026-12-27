@@ -11,11 +11,7 @@ export const ALLOW_DISPATCH_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DISPATCH";
 export const ALLOW_DELETE_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DELETE";
 export const DEFAULT_GH_COMMAND = "gh";
 export const DEFAULT_TIMEOUT_MS = 30_000;
-export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([
-  "on-ad-hoc-agent.yml",
-  "on-issue-triage.yml",
-  "on-command-label.yml",
-]);
+export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([]);
 
 export const VALID_REPO =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?:\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,98}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$/;
@@ -50,7 +46,7 @@ function validateLoopbackConsoleUrl(rawUrl: string): string {
     throw new CloudDelegateError(
       "CONFIG_INVALID",
       `Invalid consoleUrl "${rawUrl}": must be a valid loopback HTTP URL.`,
-      "Use a loopback origin such as http://127.0.0.1:8775.",
+      "Use a loopback origin such as http://127.0.0.1:<port>.",
     );
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -85,7 +81,6 @@ const RawConfigSchema = z.object({
     .min(1, "At least one allowlisted repository is required."),
   allowedWorkflows: z
     .array(z.string().regex(VALID_WORKFLOW, "Workflow must be a .yml or .yaml filename."))
-    .min(1)
     .optional(),
   consoleUrl: z.string().min(1).optional(),
   ghCommand: z.string().min(1).optional(),
@@ -196,12 +191,16 @@ export function assertWorkflowAllowed(
   config: ResolvedCloudDelegateConfig,
   workflow: string,
 ): string {
+  const allowedHint =
+    config.allowedWorkflows.length === 0
+      ? 'No allowedWorkflows configured (fail-closed default). Add workflow filenames to "allowedWorkflows" in your cloud-delegate config and run "cloud-delegate targets" to verify.'
+      : `Allowed workflows: ${config.allowedWorkflows.join(", ")}. Run "cloud-delegate targets" to inspect config.`;
   const trimmed = workflow.trim();
   if (!VALID_WORKFLOW.test(trimmed) || trimmed.includes("..")) {
     throw new CloudDelegateError(
       "USAGE",
       `Invalid workflow "${workflow}": expected a .yml or .yaml filename.`,
-      `Allowed workflows: ${config.allowedWorkflows.join(", ")}.`,
+      allowedHint,
     );
   }
   const match = config.allowedWorkflows.find((w) => w.toLowerCase() === trimmed.toLowerCase());
@@ -209,7 +208,7 @@ export function assertWorkflowAllowed(
     throw new CloudDelegateError(
       "ALLOWLIST_DENIED",
       `Workflow "${trimmed}" is not in the configured workflow allowlist.`,
-      `Allowed workflows: ${config.allowedWorkflows.join(", ")}. Run "cloud-delegate targets" to inspect config.`,
+      allowedHint,
     );
   }
   return match;

@@ -4,26 +4,54 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-import type { AdapterPorts, EnvPort, ExecPort, FsPort } from "./ports.ts";
+import { RegistrarError } from "./descriptor.ts";
+import type { AdapterPorts, EnvPort, ExecOptions, ExecPort, FsPort } from "./ports.ts";
 
-export const nodeExecPort: ExecPort = {
-  exec(command, args) {
-    return new Promise((resolve, reject) => {
-      execFile(command, [...args], { encoding: "utf8" }, (error, stdout, stderr) => {
-        if (error === null) {
-          resolve({ exitCode: 0, stdout, stderr });
-          return;
-        }
-        const withCode = error as NodeJS.ErrnoException & { code?: string | number };
-        if (typeof withCode.code === "number") {
-          resolve({ exitCode: withCode.code, stdout, stderr });
-          return;
-        }
-        reject(error);
+export const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
+export const STDIO_MCP_ADD_TIMEOUT_MS = 60_000;
+export const HTTP_MCP_ADD_TIMEOUT_MS = 120_000;
+
+export function createNodeExecPort(defaultTimeoutMs: number = DEFAULT_EXEC_TIMEOUT_MS): ExecPort {
+  return {
+    exec(command, args, options?: ExecOptions) {
+      const timeoutMs = options?.timeoutMs ?? defaultTimeoutMs;
+      return new Promise((resolve, reject) => {
+        execFile(
+          command,
+          [...args],
+          { encoding: "utf8", timeout: timeoutMs, windowsHide: true },
+          (error, stdout, stderr) => {
+            if (error === null) {
+              resolve({ exitCode: 0, stdout, stderr });
+              return;
+            }
+            const withCode = error as NodeJS.ErrnoException & {
+              code?: string | number;
+              killed?: boolean;
+              signal?: NodeJS.Signals | null;
+            };
+            if (withCode.killed && withCode.signal !== null && withCode.signal !== undefined) {
+              reject(
+                new RegistrarError(
+                  "COMMAND_FAILED",
+                  `Command "${command}" timed out after ${timeoutMs}ms. The registration may already have been written; check existing registrations before retrying.`,
+                ),
+              );
+              return;
+            }
+            if (typeof withCode.code === "number") {
+              resolve({ exitCode: withCode.code, stdout, stderr });
+              return;
+            }
+            reject(error);
+          },
+        );
       });
-    });
-  },
-};
+    },
+  };
+}
+
+export const nodeExecPort: ExecPort = createNodeExecPort();
 
 function isNotFound(error: unknown): boolean {
   return (
@@ -71,9 +99,16 @@ export const nodeEnvPort: EnvPort = {
   homedir: () => homedir(),
 };
 
-export function createNodePorts(): AdapterPorts {
+export interface CreateNodePortsOptions {
+  readonly execTimeoutMs?: number;
+}
+
+export function createNodePorts(options: CreateNodePortsOptions = {}): AdapterPorts {
   return {
-    exec: nodeExecPort,
+    exec:
+      options.execTimeoutMs === undefined
+        ? nodeExecPort
+        : createNodeExecPort(options.execTimeoutMs),
     fs: nodeFsPort,
     env: nodeEnvPort,
   };

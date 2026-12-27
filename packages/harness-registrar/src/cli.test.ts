@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { runCli } from "./cli.ts";
-import type { EnvPort, ExecPort, FsPort } from "./ports.ts";
+import type { EnvPort, ExecPort, FsPort, HarnessAdapter } from "./ports.ts";
 import { createRegistrar } from "./registrar.ts";
 
-function makeIo() {
+function makeIo(
+  options: {
+    readonly adapters?: readonly HarnessAdapter[];
+    readonly descriptorFiles?: Readonly<Record<string, string>>;
+    readonly stdinText?: string;
+  } = {},
+) {
   let stdout = "";
   let stderr = "";
   const execCalls: Array<{ command: string; args: readonly string[] }> = [];
@@ -29,7 +35,10 @@ function makeIo() {
     },
   };
   const env: EnvPort = { homedir: () => "/virtual/user" };
-  const registrar = createRegistrar({ exec, fs, env });
+  const registrar = createRegistrar({
+    ports: { exec, fs, env },
+    ...(options.adapters === undefined ? {} : { adapters: options.adapters }),
+  });
 
   return {
     io: {
@@ -40,6 +49,22 @@ function makeIo() {
         stderr += text;
       },
       registrar,
+      ...(options.descriptorFiles === undefined
+        ? {}
+        : {
+            readFile: async (path: string) => {
+              const found = options.descriptorFiles?.[path];
+              if (found === undefined) {
+                throw new Error(`ENOENT: ${path}`);
+              }
+              return found;
+            },
+          }),
+      ...(options.stdinText === undefined
+        ? {}
+        : {
+            readStdin: async () => options.stdinText ?? "",
+          }),
     },
     getStdout: () => stdout,
     getStderr: () => stderr,
@@ -56,7 +81,7 @@ describe("mcp-register CLI", () => {
     assert.ok(ctx.getStdout().includes("mcp-register register"));
   });
 
-  it("supports --dry-run plans across all four harnesses", async () => {
+  it("supports --dry-run plans across all four harnesses when --read-only is declared", async () => {
     for (const harness of ["claude-code", "codex", "antigravity", "json"] as const) {
       const ctx = makeIo();
       const code = await runCli(
@@ -66,6 +91,7 @@ describe("mcp-register CLI", () => {
           harness,
           "--name",
           "demo",
+          "--read-only",
           "--dry-run",
           "--wrapper",
           "custom-wrap --",
@@ -83,39 +109,106 @@ describe("mcp-register CLI", () => {
     }
   });
 
-  it("refuses --requires-interactive-approval on non-claude harnesses unless overridden", async () => {
-    const args = (...flags: string[]) => [
-      "register",
-      "--harness",
-      "codex",
-      "--name",
-      "sql-write",
-      "--requires-interactive-approval",
-      ...flags,
-      "--",
-      "node",
-      "sql.mjs",
-    ];
-    const blocked = makeIo();
-    const blockedCode = await runCli(args(), blocked.io);
-    assert.equal(blockedCode, 1);
-    assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
-    assert.equal(blocked.execCalls.length, 0);
+  it("fails closed on unverified harnesses for raw CLI commands unless --read-only or --unsafe-allow-unverified-write is set", async () => {
+    for (const rawArgs of [
+      ["--name", "miro", "--", "npx", "-y", "@melodic-software/miro-mcp"],
+      [
+        "--name",
+        "cloud-delegate",
+        "--",
+        "npx",
+        "-y",
+        "@melodic-software/cloud-delegate-mcp",
+        "--allow-dispatch",
+      ],
+    ]) {
+      const blocked = makeIo();
+      const blockedCode = await runCli(["register", "--harness", "codex", ...rawArgs], blocked.io);
+      assert.equal(blockedCode, 1);
+      assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
+      assert.ok(blocked.getStderr().includes("--read-only"));
+      assert.equal(blocked.execCalls.length, 0);
+    }
+
+    const explicitBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--name",
+          "sql-write",
+          "--requires-interactive-approval",
+          "--",
+          "node",
+          "sql.mjs",
+        ],
+        explicitBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(explicitBlocked.getStderr().includes("--unsafe-allow-unverified-write"));
+    assert.equal(explicitBlocked.getStderr().includes("--read-only"), false);
+    assert.equal(explicitBlocked.execCalls.length, 0);
 
     const allowed = makeIo();
-    const allowedCode = await runCli(args("--unsafe-allow-unverified-write"), allowed.io);
+    const allowedCode = await runCli(
+      [
+        "register",
+        "--harness",
+        "codex",
+        "--name",
+        "sql-write",
+        "--requires-interactive-approval",
+        "--unsafe-allow-unverified-write",
+        "--",
+        "node",
+        "sql.mjs",
+      ],
+      allowed.io,
+    );
     assert.equal(allowedCode, 0);
     assert.ok(allowed.getStderr().includes("WARNING: Unsafe override"));
     assert.equal(allowed.execCalls.length, 1);
+
+    const conflictingFlags = makeIo();
+    const conflictCode = await runCli(
+      [
+        "register",
+        "--harness",
+        "codex",
+        "--name",
+        "demo",
+        "--read-only",
+        "--requires-interactive-approval",
+        "--",
+        "node",
+        "srv.js",
+      ],
+      conflictingFlags.io,
+    );
+    assert.equal(conflictCode, 1);
+    assert.match(conflictingFlags.getStderr(), /Cannot combine --read-only/);
   });
 
   it("applies json output directly to stdout and supports remove", async () => {
     const ctx = makeIo();
     const code = await runCli(
-      ["register", "--harness", "json", "--name", "miro", "--url", "https://mcp.example.com/mcp"],
+      [
+        "register",
+        "--harness",
+        "json",
+        "--name",
+        "miro",
+        "--read-only",
+        "--url",
+        "https://mcp.example.com/mcp",
+      ],
       ctx.io,
     );
     assert.equal(code, 0);
+    assert.match(ctx.getStderr(), /Unverified read-only claim/);
     assert.deepEqual(JSON.parse(ctx.getStdout()), {
       mcpServers: {
         miro: {
@@ -138,7 +231,15 @@ describe("mcp-register CLI", () => {
   it("warns about flags that do not apply to the chosen transport", async () => {
     const register = async (...flags: string[]) => {
       const ctx = makeIo();
-      const args = ["register", "--harness", "json", "--name", "demo", ...flags];
+      const args = [
+        "register",
+        "--harness",
+        "claude-code",
+        "--name",
+        "demo",
+        "--read-only",
+        ...flags,
+      ];
       assert.equal(await runCli(args, ctx.io), 0);
       return ctx.getStderr();
     };
@@ -183,214 +284,291 @@ describe("mcp-register CLI", () => {
     assert.ok(badEnv.getStderr().includes("KEY=VALUE"));
   });
 
-  it("supports --preset cloud-delegate and enforces write-safety when --allow-dispatch is present", async () => {
-    const ro = makeIo();
-    assert.equal(
-      await runCli(
-        ["register", "--preset", "cloud-delegate", "--harness", "codex", "--dry-run"],
-        ro.io,
-      ),
-      0,
-    );
-    assert.ok(ro.getStdout().includes("@melodic-software/cloud-delegate-mcp"));
+  it("supports --descriptor from a JSON file and from stdin (-) with ADR 0002 enforcement", async () => {
+    const writeDescriptor = JSON.stringify({
+      name: "demo-write",
+      description: "Example write server",
+      transport: {
+        kind: "stdio",
+        command: "node",
+        args: ["dist/index.js", "--allow-dispatch"],
+      },
+      capabilities: {
+        requiresInteractiveApproval: true,
+      },
+    });
 
-    const rwBlocked = makeIo();
+    const fromFileBlocked = makeIo({
+      descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+    });
     assert.equal(
       await runCli(
-        [
-          "register",
-          "--preset",
-          "cloud-delegate",
-          "--harness",
-          "codex",
-          "--dry-run",
-          "--",
-          "npx",
-          "-y",
-          "@melodic-software/cloud-delegate-mcp",
-          "--allow-dispatch",
-        ],
-        rwBlocked.io,
+        ["register", "--harness", "codex", "--descriptor", "/virtual/descriptor.json", "--dry-run"],
+        fromFileBlocked.io,
       ),
       1,
     );
-    assert.ok(rwBlocked.getStdout().includes("BLOCKED:"));
-
-    const implicitBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "antigravity",
-          "--name",
-          "cloud-delegate",
-          "--dry-run",
-          "--",
-          "npx",
-          "-y",
-          "@melodic-software/cloud-delegate-mcp",
-          "--allow-dispatch",
-        ],
-        implicitBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(implicitBlocked.getStdout().includes("BLOCKED:"));
-
-    const directBinBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "codex",
-          "--name",
-          "cloud-delegate",
-          "--dry-run",
-          "--",
-          "cloud-delegate-mcp",
-          "--allow-dispatch",
-        ],
-        directBinBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(directBinBlocked.getStdout().includes("BLOCKED:"));
-
-    const presetArgBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "codex",
-          "--preset",
-          "cloud-delegate",
-          "--arg=--allow-dispatch",
-          "--dry-run",
-        ],
-        presetArgBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(presetArgBlocked.getStdout().includes("BLOCKED:"));
-    assert.equal(presetArgBlocked.getStderr(), "");
-
-    const presetArgAllowed = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "claude-code",
-          "--preset",
-          "cloud-delegate",
-          "--arg=--allow-dispatch",
-          "--dry-run",
-        ],
-        presetArgAllowed.io,
-      ),
-      0,
-    );
-    assert.ok(presetArgAllowed.getStdout().includes("--allow-dispatch"));
-  });
-
-  it("enforces ADR 0002 interactive approval for miro-mcp and --preset miro on non-claude harnesses", async () => {
-    const claudeCtx = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "claude-code",
-          "--name",
-          "miro",
-          "--",
-          "npx",
-          "-y",
-          "@melodic-software/miro-mcp",
-        ],
-        claudeCtx.io,
-      ),
-      0,
-    );
-    assert.equal(claudeCtx.getStderr(), "");
-    assert.equal(claudeCtx.execCalls.length, 1);
+    assert.ok(fromFileBlocked.getStdout().includes("BLOCKED:"));
+    assert.equal(fromFileBlocked.getStdout().includes("--read-only"), false);
 
     for (const harness of ["codex", "antigravity", "json"] as const) {
-      const blocked = makeIo();
+      const downgrade = makeIo({
+        descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+      });
       assert.equal(
         await runCli(
           [
             "register",
             "--harness",
             harness,
-            "--name",
-            "miro",
-            "--",
-            "npx",
-            "-y",
-            "@melodic-software/miro-mcp",
+            "--descriptor",
+            "/virtual/descriptor.json",
+            "--read-only",
           ],
-          blocked.io,
+          downgrade.io,
         ),
         1,
       );
-      assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
-      assert.equal(blocked.execCalls.length, 0);
-      assert.equal(blocked.files.size, 0);
-
-      const allowed = makeIo();
-      assert.equal(
-        await runCli(
-          [
-            "register",
-            "--harness",
-            harness,
-            "--name",
-            "miro",
-            "--unsafe-allow-unverified-write",
-            "--",
-            "npx",
-            "-y",
-            "@melodic-software/miro-mcp",
-          ],
-          allowed.io,
-        ),
-        0,
-      );
-      assert.ok(allowed.getStderr().includes("WARNING: Unsafe override"));
+      assert.match(downgrade.getStderr(), /Cannot use --read-only to downgrade/);
+      assert.ok(downgrade.getStderr().includes("--unsafe-allow-unverified-write"));
+      assert.equal(downgrade.execCalls.length, 0);
+      assert.equal(downgrade.files.size, 0);
     }
 
-    const directBinBlocked = makeIo();
+    const fromFileClaude = makeIo({
+      descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+    });
     assert.equal(
       await runCli(
-        ["register", "--harness", "codex", "--name", "miro", "--dry-run", "--", "miro-mcp"],
-        directBinBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(directBinBlocked.getStdout().includes("BLOCKED:"));
-
-    const presetBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        ["register", "--preset", "miro", "--harness", "codex", "--dry-run"],
-        presetBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(presetBlocked.getStdout().includes("BLOCKED:"));
-
-    const presetClaude = makeIo();
-    assert.equal(
-      await runCli(
-        ["register", "--preset", "miro", "--harness", "claude-code", "--dry-run"],
-        presetClaude.io,
+        [
+          "register",
+          "--harness",
+          "claude-code",
+          "--descriptor",
+          "/virtual/descriptor.json",
+          "--env",
+          "API_MODE=strict",
+        ],
+        fromFileClaude.io,
       ),
       0,
     );
-    assert.ok(presetClaude.getStdout().includes("@melodic-software/miro-mcp"));
+    assert.equal(fromFileClaude.execCalls.length, 1);
+    assert.ok(fromFileClaude.execCalls[0]?.args.includes("API_MODE=strict"));
+
+    const omittedCapsBlocked = makeIo({
+      stdinText: JSON.stringify({
+        name: "http-demo",
+        transport: { kind: "http", url: "https://mcp.example.com/mcp" },
+      }),
+    });
+    assert.equal(
+      await runCli(
+        ["register", "--harness", "codex", "--descriptor", "-", "--dry-run"],
+        omittedCapsBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(omittedCapsBlocked.getStdout().includes("BLOCKED:"));
+    assert.ok(omittedCapsBlocked.getStdout().includes("--read-only"));
+    assert.match(omittedCapsBlocked.getStdout(), /Confirm this server exposes no mutating/);
+
+    const omittedCapsClaimed = makeIo({
+      stdinText: JSON.stringify({
+        name: "http-demo",
+        transport: { kind: "http", url: "https://mcp.example.com/mcp" },
+      }),
+    });
+    assert.equal(
+      await runCli(
+        ["register", "--harness", "codex", "--descriptor", "-", "--read-only", "--dry-run"],
+        omittedCapsClaimed.io,
+      ),
+      0,
+    );
+    assert.match(omittedCapsClaimed.getStdout(), /WARNING: Unverified read-only claim/);
+
+    const readOnlyDescriptor = JSON.stringify({
+      name: "ro-stdio",
+      transport: { kind: "stdio", command: "node", args: ["srv.js"] },
+      capabilities: { requiresInteractiveApproval: false },
+    });
+    const roAllowed = makeIo({
+      descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
+    });
+    assert.equal(
+      await runCli(
+        ["register", "--harness", "codex", "--descriptor", "/virtual/ro.json"],
+        roAllowed.io,
+      ),
+      0,
+    );
+    assert.equal(roAllowed.getStderr(), "");
+
+    const roEnvOverrideBlocked = makeIo({
+      descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
+    });
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--descriptor",
+          "/virtual/ro.json",
+          "--env",
+          "CLOUD_DELEGATE_ALLOW_DISPATCH=true",
+        ],
+        roEnvOverrideBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(roEnvOverrideBlocked.getStderr().includes("--unsafe-allow-unverified-write"));
+    assert.equal(roEnvOverrideBlocked.getStderr().includes("--read-only"), false);
+
+    const roEnvOverrideReadOnlyRefused = makeIo({
+      descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
+    });
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--descriptor",
+          "/virtual/ro.json",
+          "--env",
+          "LOG_LEVEL=debug",
+          "--read-only",
+        ],
+        roEnvOverrideReadOnlyRefused.io,
+      ),
+      1,
+    );
+    assert.match(
+      roEnvOverrideReadOnlyRefused.getStderr(),
+      /Cannot use --read-only when overriding stdio --env/,
+    );
+
+    const roEnvOverrideUnsafeAllowed = makeIo({
+      descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
+    });
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--descriptor",
+          "/virtual/ro.json",
+          "--env",
+          "LOG_LEVEL=debug",
+          "--unsafe-allow-unverified-write",
+        ],
+        roEnvOverrideUnsafeAllowed.io,
+      ),
+      0,
+    );
+    assert.match(roEnvOverrideUnsafeAllowed.getStderr(), /WARNING: Unsafe override/);
+
+    const fromStdin = makeIo({
+      stdinText: JSON.stringify({
+        name: "http-demo",
+        transport: { kind: "http", url: "https://mcp.example.com/mcp" },
+        capabilities: { requiresInteractiveApproval: false },
+      }),
+    });
+    assert.equal(
+      await runCli(["register", "--harness", "json", "--descriptor", "-"], fromStdin.io),
+      0,
+    );
+    assert.deepEqual(JSON.parse(fromStdin.getStdout()), {
+      mcpServers: {
+        "http-demo": { url: "https://mcp.example.com/mcp" },
+      },
+    });
+
+    const malformedWithSecret = makeIo({
+      descriptorFiles: { "/virtual/secret.json": '{"env":{"API_KEY":"top-secret-999"' },
+    });
+    assert.equal(
+      await runCli(
+        ["register", "--harness", "json", "--descriptor", "/virtual/secret.json"],
+        malformedWithSecret.io,
+      ),
+      1,
+    );
+    assert.match(malformedWithSecret.getStderr(), /does not parse as JSON/);
+    assert.equal(malformedWithSecret.getStderr().includes("top-secret-999"), false);
+
+    const conflicting = makeIo({
+      descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+    });
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "json",
+          "--descriptor",
+          "/virtual/descriptor.json",
+          "--command",
+          "node",
+        ],
+        conflicting.io,
+      ),
+      1,
+    );
+    assert.match(conflicting.getStderr(), /Cannot combine --descriptor/);
+
+    const unknownPreset = makeIo();
+    assert.equal(
+      await runCli(["register", "--preset", "miro", "--harness", "codex"], unknownPreset.io),
+      1,
+    );
+    assert.match(unknownPreset.getStderr(), /Unknown option '--preset'/);
+  });
+
+  it("supports custom registered adapters via CLI --harness", async () => {
+    const customAdapter: HarnessAdapter = {
+      id: "acme-harness",
+      supportsInteractiveApproval: true,
+      async plan(descriptor) {
+        return {
+          harness: "acme-harness",
+          serverName: descriptor.name,
+          actions: [{ kind: "stdout", content: `acme:${descriptor.name}\n` }],
+          warnings: [],
+          notes: [],
+        };
+      },
+      async apply(descriptor) {
+        const plan = await this.plan(descriptor);
+        return { plan, applied: true, output: `acme:${descriptor.name}\n` };
+      },
+      async planRemove(name) {
+        return { harness: "acme-harness", serverName: name, actions: [], warnings: [], notes: [] };
+      },
+      async remove(name) {
+        return { plan: await this.planRemove(name), applied: true };
+      },
+    };
+    const ctx = makeIo({ adapters: [customAdapter] });
+    const code = await runCli(
+      [
+        "register",
+        "--harness",
+        "acme-harness",
+        "--name",
+        "demo",
+        "--requires-interactive-approval",
+        "--",
+        "node",
+        "srv.js",
+      ],
+      ctx.io,
+    );
+    assert.equal(code, 0, ctx.getStderr());
+    assert.equal(ctx.getStdout(), "acme:demo\n");
   });
 });

@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { builtinDescriptors } from "@melodic-software/harness-registrar";
+import { createStdioDescriptor } from "@melodic-software/harness-registrar";
 
 export const DEFAULT_SERVER_NAME = "sql-server";
 export const DEFAULT_ENTRY_PATH = fileURLToPath(new URL("./main.mjs", import.meta.url));
@@ -71,12 +71,15 @@ export function createSqlServerDescriptor(options) {
 
   const resolvedEnv = env ?? forwardedEnvMap(envNames);
 
-  return builtinDescriptors.sqlServer({
+  return createStdioDescriptor({
     name,
     command,
     args,
     ...(resolvedEnv === undefined ? {} : { env: resolvedEnv }),
-    writeEnabled,
-    localWriteOnly,
+    description: "SQL Server MCP server with read-only principal boundaries and gated writes.",
+    capabilities: {
+      requiresInteractiveApproval: writeEnabled && !localWriteOnly,
+      eagerContextWarning: true,
+    },
   });
 }

@@ -27,6 +27,8 @@ const VALID_REF = /^[A-Za-z0-9._/-]{1,256}$/;
 const VALID_INPUT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
 const UNSAFE_CHARS = /[\0\r\n]/;
 
+export const DEFAULT_ARTIFACT_MAX_CHARS = 50_000;
+
 export const DEFAULT_PR_EVENTS: readonly string[] = Object.freeze([
   "com.github.pull_request.review.submitted.v1",
   "com.github.pull_request.comment.created.v1",
@@ -110,6 +112,20 @@ export interface FetchCloudArtifactInput {
   readonly id: number;
   readonly artifactId: number;
   readonly entry?: string | undefined;
+  readonly maxChars?: number | undefined;
+}
+
+export interface FetchCloudArtifactResult {
+  readonly repository: string;
+  readonly kind: CloudTargetKind;
+  readonly id: number;
+  readonly artifactId: number;
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly totalChars: number;
+  readonly totalBytes: number;
+  readonly maxChars: number;
+  readonly guidance?: string | undefined;
 }
 
 export interface CloudRunActionInput {
@@ -132,13 +148,7 @@ export interface CloudDelegateService {
   getStatus(input: GetCloudStatusInput): Promise<CloudStatusResult>;
   awaitEvent(input: AwaitCloudEventInput): Promise<AwaitCloudEventResult>;
   listArtifacts(input: ListCloudArtifactsInput): Promise<readonly ArtifactSummary[]>;
-  fetchArtifact(input: FetchCloudArtifactInput): Promise<{
-    readonly repository: string;
-    readonly kind: CloudTargetKind;
-    readonly id: number;
-    readonly artifactId: number;
-    readonly content: string;
-  }>;
+  fetchArtifact(input: FetchCloudArtifactInput): Promise<FetchCloudArtifactResult>;
   cancelRun(input: CloudRunActionInput): Promise<{
     readonly repository: string;
     readonly runId: number;
@@ -376,6 +386,59 @@ export function buildGitHubResourceUrl(
   }
 }
 
+function formatArtifactTruncationGuidance(options: {
+  readonly repository: string;
+  readonly kind: CloudTargetKind;
+  readonly id: number;
+  readonly maxChars: number;
+  readonly totalChars: number;
+  readonly totalBytes: number;
+}): string {
+  const prefix = `Artifact output was truncated to ${options.maxChars} of ${options.totalChars} characters (${options.totalBytes} bytes).`;
+  if (options.kind === "run") {
+    return `${prefix} Pass a narrower zip entry via "entry", raise "maxChars", or download locally with "gh run download ${options.id} -R ${options.repository}".`;
+  }
+  return `${prefix} Raise "maxChars" or inspect the full artifact with the GitHub CLI.`;
+}
+
+async function readRawArtifactContent(options: {
+  readonly repository: string;
+  readonly kind: CloudTargetKind;
+  readonly id: number;
+  readonly artifactId: number;
+  readonly entry: string | undefined;
+  readonly github: GitHubPort;
+  readonly consolePort: ConsolePort | undefined;
+}): Promise<string> {
+  if (options.kind === "issue") {
+    return options.github.viewIssueArtifact({
+      repository: options.repository,
+      issueNumber: options.id,
+      artifactNumber: options.artifactId,
+    });
+  }
+  if (options.kind === "pr") {
+    return options.github.viewPrArtifact({
+      repository: options.repository,
+      prNumber: options.id,
+      artifactNumber: options.artifactId,
+    });
+  }
+  if (options.consolePort === undefined) {
+    throw new CloudDelegateError(
+      "PRECONDITION_FAILED",
+      "Fetching Actions run artifact content requires consoleUrl in cloud-delegate config.",
+      `Download directly via "gh run download ${options.id} -R ${options.repository}", configure loopback consoleUrl, or read issue/pr artifacts.`,
+    );
+  }
+  return options.consolePort.fetchRunArtifactText({
+    repository: options.repository,
+    runId: options.id,
+    artifactId: options.artifactId,
+    entry: options.entry,
+  });
+}
+
 export function createCloudDelegateService(
   options: CreateCloudDelegateServiceOptions,
 ): CloudDelegateService {
@@ -391,7 +454,11 @@ export function createCloudDelegateService(
     options.console ??
     (config.consoleUrl === undefined
       ? undefined
-      : createHttpConsolePort({ baseUrl: config.consoleUrl, fetchImpl: options.fetchImpl }));
+      : createHttpConsolePort({
+          baseUrl: config.consoleUrl,
+          fetchImpl: options.fetchImpl,
+          defaultTimeoutMs: config.defaultTimeoutMs,
+        }));
 
   async function dispatchResolvedWorkflow(request: {
     readonly repository: string;
@@ -601,39 +668,45 @@ export function createCloudDelegateService(
       const repository = assertRepositoryAllowed(config, input.repository);
       const id = assertPositiveInt(input.id, `${input.kind} id`);
       const artifactId = assertPositiveInt(input.artifactId, "artifactId");
-      let content: string;
-      switch (input.kind) {
-        case "issue":
-          content = await github.viewIssueArtifact({
+      const maxChars =
+        input.maxChars === undefined
+          ? DEFAULT_ARTIFACT_MAX_CHARS
+          : assertPositiveInt(input.maxChars, "maxChars");
+      const rawContent = await readRawArtifactContent({
+        repository,
+        kind: input.kind,
+        id,
+        artifactId,
+        entry: input.entry,
+        github,
+        consolePort,
+      });
+      const totalChars = rawContent.length;
+      const totalBytes = Buffer.byteLength(rawContent, "utf8");
+      const truncated = totalChars > maxChars;
+      const content = truncated ? rawContent.slice(0, maxChars) : rawContent;
+      const guidance = truncated
+        ? formatArtifactTruncationGuidance({
             repository,
-            issueNumber: id,
-            artifactNumber: artifactId,
-          });
-          break;
-        case "pr":
-          content = await github.viewPrArtifact({
-            repository,
-            prNumber: id,
-            artifactNumber: artifactId,
-          });
-          break;
-        case "run":
-          if (consolePort === undefined) {
-            throw new CloudDelegateError(
-              "PRECONDITION_FAILED",
-              "Fetching Actions run artifact content requires consoleUrl in cloud-delegate config.",
-              `Download directly via "gh run download ${id} -R ${repository}", configure loopback consoleUrl, or read issue/pr artifacts.`,
-            );
-          }
-          content = await consolePort.fetchRunArtifactText({
-            repository,
-            runId: id,
-            artifactId,
-            entry: input.entry,
-          });
-          break;
-      }
-      return { repository, kind: input.kind, id, artifactId, content };
+            kind: input.kind,
+            id,
+            maxChars,
+            totalChars,
+            totalBytes,
+          })
+        : undefined;
+      return {
+        repository,
+        kind: input.kind,
+        id,
+        artifactId,
+        content,
+        truncated,
+        totalChars,
+        totalBytes,
+        maxChars,
+        ...(guidance === undefined ? {} : { guidance }),
+      };
     },
 
     async cancelRun(input) {

@@ -1,3 +1,4 @@
+import { DEFAULT_TIMEOUT_MS } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { ConsolePort, FetchPort } from "./port-types.ts";
 import { readFirstMatchingSseEvent } from "./sse-client.ts";
@@ -8,6 +9,70 @@ function asString(value: unknown, fallback = ""): string {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function isTimeoutOrAbortError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("name" in error)) return false;
+  const name = String((error as { name?: unknown }).name);
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+function createConsoleTimeoutError(
+  endpoint: string,
+  timeoutMs: number,
+  mutating: boolean,
+): CloudDelegateError {
+  const hint = mutating
+    ? "This mutating request may already have taken effect; check run status before retrying."
+    : "Verify the local console is responsive or raise defaultTimeoutMs in config.";
+  return new CloudDelegateError(
+    "UPSTREAM_FAILED",
+    `Console request to ${endpoint} timed out after ${timeoutMs}ms.`,
+    hint,
+  );
+}
+
+async function parseResponseJson(
+  res: Response,
+  endpoint: string,
+  timeoutMs: number,
+  mutating: boolean,
+): Promise<Record<string, unknown>> {
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch (error) {
+    if (isTimeoutOrAbortError(error)) {
+      throw createConsoleTimeoutError(endpoint, timeoutMs, mutating);
+    }
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      `Console ${endpoint} response does not parse as JSON.`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      `Expected JSON object from console ${endpoint}.`,
+    );
+  }
+  return parsed as Record<string, unknown>;
+}
+
+async function readResponseText(
+  res: Response,
+  endpoint: string,
+  timeoutMs: number,
+  mutating: boolean,
+): Promise<string> {
+  try {
+    return await res.text();
+  } catch (error) {
+    if (isTimeoutOrAbortError(error)) {
+      throw createConsoleTimeoutError(endpoint, timeoutMs, mutating);
+    }
+    throw error;
+  }
 }
 
 function combineAbortSignals(
@@ -44,15 +109,41 @@ function combineAbortSignals(
   };
 }
 
+/**
+ * Optional loopback HTTP/SSE adapter implementing {@link ConsolePort}.
+ * Uses `/api/session` CSRF negotiation for `/api/hil/*` and `/api/runs/*` requests,
+ * and `/api/events` (`text/event-stream`) for event-driven waits.
+ */
 export function createHttpConsolePort(options: {
   readonly baseUrl: string;
   readonly fetchImpl?: FetchPort | undefined;
+  readonly defaultTimeoutMs?: number | undefined;
 }): ConsolePort {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
   const fetchFn: FetchPort = options.fetchImpl ?? fetch;
+  const requestTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  async function fetchWithTimeout(
+    endpoint: string,
+    init: RequestInit = {},
+    mutating = false,
+  ): Promise<Response> {
+    try {
+      return await fetchFn(`${baseUrl}${endpoint}`, {
+        ...init,
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+    } catch (error) {
+      if (isTimeoutOrAbortError(error)) {
+        throw createConsoleTimeoutError(endpoint, requestTimeoutMs, mutating);
+      }
+      throw error;
+    }
+  }
 
   async function fetchCsrfToken(): Promise<string> {
-    const res = await fetchFn(`${baseUrl}/api/session`);
+    const endpoint = "/api/session";
+    const res = await fetchWithTimeout(endpoint);
     if (!res.ok) {
       throw new CloudDelegateError(
         "UPSTREAM_FAILED",
@@ -60,7 +151,7 @@ export function createHttpConsolePort(options: {
         `Verify the local console is running at ${baseUrl}.`,
       );
     }
-    const doc = (await res.json()) as Record<string, unknown>;
+    const doc = await parseResponseJson(res, endpoint, requestTimeoutMs, false);
     const token = asString(doc.csrfToken);
     if (token === "") {
       throw new CloudDelegateError(
@@ -75,27 +166,33 @@ export function createHttpConsolePort(options: {
   return {
     async dispatchWorkflow(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(`${baseUrl}/api/hil/dispatch`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin: baseUrl,
-          "x-console-token": token,
+      const endpoint = "/api/hil/dispatch";
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: baseUrl,
+            "x-console-token": token,
+          },
+          body: JSON.stringify({
+            repository: request.repository,
+            workflow: request.workflow,
+            ref: request.ref,
+            inputs: request.inputs,
+          }),
         },
-        body: JSON.stringify({
-          repository: request.repository,
-          workflow: request.workflow,
-          ref: request.ref,
-          inputs: request.inputs,
-        }),
-      });
+        true,
+      );
       if (!res.ok) {
+        const body = await readResponseText(res, endpoint, requestTimeoutMs, true);
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
-          `Console dispatch failed with HTTP ${res.status}: ${await res.text()}`,
+          `Console dispatch failed with HTTP ${res.status}: ${body}`,
         );
       }
-      const doc = (await res.json()) as Record<string, unknown>;
+      const doc = await parseResponseJson(res, endpoint, requestTimeoutMs, true);
       return {
         workflowRunId: asNumber(doc.workflowRunId),
         runUrl: asString(doc.runUrl) || undefined,
@@ -106,52 +203,62 @@ export function createHttpConsolePort(options: {
 
     async cancelRun(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(`${baseUrl}/api/hil/cancel-run`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          origin: baseUrl,
-          "x-console-token": token,
+      const endpoint = "/api/hil/cancel-run";
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: baseUrl,
+            "x-console-token": token,
+          },
+          body: JSON.stringify({ repository: request.repository, runId: request.runId }),
         },
-        body: JSON.stringify({ repository: request.repository, runId: request.runId }),
-      });
+        true,
+      );
       if (!res.ok) {
+        const body = await readResponseText(res, endpoint, requestTimeoutMs, true);
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
-          `Console cancel-run failed with HTTP ${res.status}: ${await res.text()}`,
+          `Console cancel-run failed with HTTP ${res.status}: ${body}`,
         );
       }
     },
 
     async deleteRun(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(`${baseUrl}/api/hil/runs/${request.repository}/${request.runId}`, {
-        method: "DELETE",
-        headers: { origin: baseUrl, "x-console-token": token },
-      });
+      const endpoint = `/api/hil/runs/${request.repository}/${request.runId}`;
+      const res = await fetchWithTimeout(
+        endpoint,
+        {
+          method: "DELETE",
+          headers: { origin: baseUrl, "x-console-token": token },
+        },
+        true,
+      );
       if (!res.ok) {
+        const body = await readResponseText(res, endpoint, requestTimeoutMs, true);
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
-          `Console delete run failed with HTTP ${res.status}: ${await res.text()}`,
+          `Console delete run failed with HTTP ${res.status}: ${body}`,
         );
       }
     },
 
     async listRunArtifacts(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(
-        `${baseUrl}/api/runs/${request.repository}/${request.runId}/artifacts`,
-        {
-          headers: { "x-console-token": token },
-        },
-      );
+      const endpoint = `/api/runs/${request.repository}/${request.runId}/artifacts`;
+      const res = await fetchWithTimeout(endpoint, {
+        headers: { "x-console-token": token },
+      });
       if (!res.ok) {
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
           `Console list artifacts failed with HTTP ${res.status}.`,
         );
       }
-      const doc = (await res.json()) as Record<string, unknown>;
+      const doc = await parseResponseJson(res, endpoint, requestTimeoutMs, false);
       const raw = Array.isArray(doc.artifacts)
         ? (doc.artifacts as readonly Record<string, unknown>[])
         : [];
@@ -170,19 +277,17 @@ export function createHttpConsolePort(options: {
         request.entry !== undefined && request.entry !== ""
           ? `?entry=${encodeURIComponent(request.entry)}`
           : "";
-      const res = await fetchFn(
-        `${baseUrl}/api/runs/${request.repository}/${request.runId}/artifacts/${request.artifactId}/media${query}`,
-        {
-          headers: { "x-console-token": token },
-        },
-      );
+      const endpoint = `/api/runs/${request.repository}/${request.runId}/artifacts/${request.artifactId}/media${query}`;
+      const res = await fetchWithTimeout(endpoint, {
+        headers: { "x-console-token": token },
+      });
       if (!res.ok) {
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
           `Console artifact media failed with HTTP ${res.status}.`,
         );
       }
-      return res.text();
+      return readResponseText(res, endpoint, requestTimeoutMs, false);
     },
 
     async awaitConsoleEvent(request) {

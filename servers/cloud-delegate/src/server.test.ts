@@ -281,14 +281,37 @@ describe("createCloudDelegateServer", () => {
       await close();
     }
   });
+
+  it("caps fetch_cloud_artifact responses via maxChars and exposes truncation metadata", async () => {
+    const { client, close } = await connectServer({});
+    try {
+      const res = await client.callTool({
+        name: "fetch_cloud_artifact",
+        arguments: {
+          repository: "acme/demo-app",
+          kind: "issue",
+          id: 42,
+          artifactId: 1,
+          maxChars: 4,
+        },
+      });
+      assert.equal(res.isError, undefined);
+      const payload = parseToolJson(res);
+      assert.equal(payload.content, "# Su");
+      assert.equal(payload.truncated, true);
+      assert.equal(payload.totalChars, 9);
+      assert.equal(payload.totalBytes, 9);
+      assert.equal(payload.maxChars, 4);
+      assert.match(String(payload.guidance), /truncated/i);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe("createCloudDelegateDescriptor", () => {
   it("enforces requiresInteractiveApproval for allowDispatch, allowDelete, env, and custom args", () => {
-    assert.equal(
-      createCloudDelegateDescriptor().capabilities?.requiresInteractiveApproval,
-      undefined,
-    );
+    assert.equal(createCloudDelegateDescriptor().capabilities?.requiresInteractiveApproval, false);
     assert.equal(
       createCloudDelegateDescriptor({ allowDispatch: true }).capabilities
         ?.requiresInteractiveApproval,

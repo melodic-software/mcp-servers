@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 
-import { builtinDescriptors } from "./descriptor.ts";
-import { nodeFsPort } from "./node-ports.ts";
+import { RegistrarError } from "./descriptor.ts";
+import { createNodeExecPort, nodeExecPort, nodeFsPort } from "./node-ports.ts";
 
 it("nodeFsPort treats only a missing path as absent", async () => {
   const root = await mkdtemp(join(tmpdir(), "node-ports-test-"));
@@ -39,18 +39,21 @@ it("nodeFsPort leaves no temporary file behind when the write fails", async () =
   }
 });
 
-it("the miro descriptor describes both transports the same way", () => {
-  const shared = {
-    name: "miro",
-    description: "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-    capabilities: { requiresInteractiveApproval: true, eagerContextWarning: true },
-  };
-  assert.deepEqual(builtinDescriptors.miro({ url: "https://mcp.example.com/mcp" }), {
-    ...shared,
-    transport: { kind: "http", url: "https://mcp.example.com/mcp" },
-  });
-  assert.deepEqual(builtinDescriptors.miro({ command: "node" }), {
-    ...shared,
-    transport: { kind: "stdio", command: "node", args: [] },
-  });
+it("nodeExecPort enforces configurable timeoutMs and resolves normal exit codes", async () => {
+  const ok = await nodeExecPort.exec(process.execPath, ["-e", "process.stdout.write('ok')"]);
+  assert.equal(ok.exitCode, 0);
+  assert.equal(ok.stdout, "ok");
+
+  const nonZero = await nodeExecPort.exec(process.execPath, ["-e", "process.exit(3)"]);
+  assert.equal(nonZero.exitCode, 3);
+
+  const shortTimeoutPort = createNodeExecPort(100);
+  await assert.rejects(
+    () => shortTimeoutPort.exec(process.execPath, ["-e", "setTimeout(() => {}, 10_000)"]),
+    (error: unknown) =>
+      error instanceof RegistrarError &&
+      error.code === "COMMAND_FAILED" &&
+      /timed out after 100ms/i.test(error.message) &&
+      /check existing registrations before retrying/i.test(error.message),
+  );
 });
