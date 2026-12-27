@@ -1,5 +1,5 @@
 import { detectLocalOs, type TargetConfig, type TargetOs } from "../config.ts";
-import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
+import { type ExecPort, formatExecError, nodeExecPort, runRemotePosixProbe } from "../exec.ts";
 import { checkLocalCrossUserRepoSafety, withPrivateCrossUserGitDir } from "./git-safety.ts";
 import {
   checkLocalRepoConfig,
@@ -721,7 +721,7 @@ export async function probeHostHygiene(
       return await probeLocalPosixHygiene(target, exec, startedAt);
     }
 
-    const res = await runSshProbe(exec, target, buildPosixHygieneCommand(target));
+    const res = await runRemotePosixProbe(exec, target, buildPosixHygieneCommand(target));
     const durationMs = Date.now() - startedAt;
     if (execFailed(res)) {
       return offlineHygiene(target, durationMs, formatExecError(res));

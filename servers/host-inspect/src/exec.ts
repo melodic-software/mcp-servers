@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import os from "node:os";
 
-import type { TargetConfig } from "./config.ts";
+import { DEFAULT_WSL_COMMAND, type TargetConfig } from "./config.ts";
 
 interface ExecOptions {
   readonly timeoutMs: number;
@@ -152,6 +152,33 @@ export async function runSshProbe(
 ): Promise<ExecResult> {
   const args = buildSshArgs(target, remoteCommand);
   return await exec.execFile(target.sshCommand, args, { timeoutMs: target.timeoutMs });
+}
+
+async function runWslExecProbe(
+  exec: ExecPort,
+  target: TargetConfig,
+  remoteCommand: string,
+): Promise<ExecResult> {
+  if (target.wslDistro === undefined) {
+    throw new Error(`Target "${target.name}" is missing wslDistro.`);
+  }
+  const wslCommand = target.wslCommand ?? DEFAULT_WSL_COMMAND;
+  return await exec.execFile(
+    wslCommand,
+    ["-d", target.wslDistro, "--exec", "sh", "-lc", remoteCommand],
+    { timeoutMs: target.timeoutMs },
+  );
+}
+
+export async function runRemotePosixProbe(
+  exec: ExecPort,
+  target: TargetConfig,
+  remoteCommand: string,
+): Promise<ExecResult> {
+  if (target.transport === "wsl-exec") {
+    return await runWslExecProbe(exec, target, remoteCommand);
+  }
+  return await runSshProbe(exec, target, remoteCommand);
 }
 
 export function formatExecError(result: ExecResult): string {

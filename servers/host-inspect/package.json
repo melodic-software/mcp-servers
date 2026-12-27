@@ -13,6 +13,7 @@
     "README.md"
   ],
   "bin": {
+    "host-inspect-cli": "./dist/cli-bin.js",
     "host-inspect-mcp": "./dist/index.js"
   },
   "exports": {

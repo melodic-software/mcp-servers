@@ -1,5 +1,5 @@
 import type { TargetConfig } from "../config.ts";
-import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
+import { type ExecPort, formatExecError, nodeExecPort, runRemotePosixProbe } from "../exec.ts";
 import {
   checkLocalCrossUserRepoSafety,
   readTrustedGitLineEndingDefaults,
@@ -768,7 +768,7 @@ export async function probeGitWorkspaces(
           target,
           buildWindowsWorkspaceScript(roots, maxRepos, allowCrossUser),
         )
-      : await runSshProbe(
+      : await runRemotePosixProbe(
           exec,
           target,
           buildPosixWorkspaceCommand(roots, maxRepos, target.os, allowCrossUser),
