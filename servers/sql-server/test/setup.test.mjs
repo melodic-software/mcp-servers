@@ -32,7 +32,8 @@ const setup = (...args) =>
     env: {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
-      CLAUDE_CONFIG_DIR: claudeDir,
+      HOME: claudeDir,
+      USERPROFILE: claudeDir,
       SQL_READER_USER: "reader",
     },
   });

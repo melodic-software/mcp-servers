@@ -14,7 +14,11 @@ import {
   loadCloudDelegateConfig,
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
-import { type CloudDelegateService, createCloudDelegateService } from "./core.ts";
+import {
+  type CloudDelegateService,
+  createCloudDelegateService,
+  DEFAULT_ARTIFACT_MAX_CHARS,
+} from "./core.ts";
 import { formatDiagnosticError } from "./errors.ts";
 import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./port-types.ts";
 import { errorResponse, jsonResponse } from "./response.ts";
@@ -224,11 +228,21 @@ export function createCloudDelegateServer(
           .string()
           .optional()
           .describe("Optional zip entry path when reading a console-backed run artifact."),
+        maxChars: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            `Maximum characters to return before truncating with metadata and steering guidance (default: ${DEFAULT_ARTIFACT_MAX_CHARS}).`,
+          ),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    ({ repository, kind, id, artifactId, entry }) =>
-      runTool((service) => service.fetchArtifact({ repository, kind, id, artifactId, entry })),
+    ({ repository, kind, id, artifactId, entry, maxChars }) =>
+      runTool((service) =>
+        service.fetchArtifact({ repository, kind, id, artifactId, entry, maxChars }),
+      ),
   );
 
   if (allowDispatch) {
@@ -413,7 +427,7 @@ export function createCloudDelegateDescriptor(
       ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
       : "Read-only cloud delegation inspection, event-driven await, and artifact reader MCP server.",
     capabilities: {
-      ...(hasMutations ? { requiresInteractiveApproval: true } : {}),
+      requiresInteractiveApproval: hasMutations,
       eagerContextWarning: true,
     },
   });
@@ -442,11 +456,13 @@ export {
   type CloudTargetKind,
   type CloudTargetsSummary,
   createCloudDelegateService,
+  DEFAULT_ARTIFACT_MAX_CHARS,
   DEFAULT_PR_EVENTS,
   type DelegateCloudIssueInput,
   type DelegateCloudIssueResult,
   type DispatchCloudWorkflowInput,
   type FetchCloudArtifactInput,
+  type FetchCloudArtifactResult,
   type GetCloudStatusInput,
   type ListCloudArtifactsInput,
 } from "./core.ts";

@@ -1,6 +1,10 @@
 import { fileURLToPath } from "node:url";
 
-import { builtinDescriptors, type ServerDescriptor } from "@melodic-software/harness-registrar";
+import {
+  createHttpDescriptor,
+  createStdioDescriptor,
+  type ServerDescriptor,
+} from "@melodic-software/harness-registrar";
 import { loadSkillCatalog, type SkillCatalog } from "@melodic-software/mcp-skills";
 import { registerSkillCatalog } from "@melodic-software/mcp-skills/sdk";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -90,15 +94,23 @@ export interface CreateMiroDescriptorOptions {
  * Creates a `@melodic-software/harness-registrar` descriptor for this Miro MCP server.
  */
 export function createMiroDescriptor(options: CreateMiroDescriptorOptions = {}): ServerDescriptor {
+  const common = {
+    name: options.name ?? "miro",
+    description: "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
+    capabilities: {
+      requiresInteractiveApproval: true,
+      eagerContextWarning: true,
+    },
+  };
   if (options.url !== undefined) {
-    return builtinDescriptors.miro({
-      ...(options.name === undefined ? {} : { name: options.name }),
+    return createHttpDescriptor({
+      ...common,
       url: options.url,
       ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
     });
   }
-  return builtinDescriptors.miro({
-    ...(options.name === undefined ? {} : { name: options.name }),
+  return createStdioDescriptor({
+    ...common,
     command: options.command ?? "npx",
     args: options.args ?? ["-y", "@melodic-software/miro-mcp"],
     ...(options.env === undefined ? {} : { env: options.env }),

@@ -93,5 +93,6 @@ mcp-register register \
   --harness antigravity \
   --mode plugin \
   --name host-inspect \
+  --read-only \
   -- npx -y @melodic-software/host-inspect-mcp
 ```

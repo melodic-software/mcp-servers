@@ -240,6 +240,52 @@ describe("createGhGitHubPort", () => {
     const prArts = await port.listPrArtifacts({ repository: "acme/demo-app", prNumber: 7 });
     assert.equal(prArts[0]?.name, "verify.json");
   });
+
+  it("wraps malformed external JSON into structured UPSTREAM_FAILED errors without echoing raw payload fragments", async () => {
+    const secretFragment = "ghp_secret_payload_leak_check";
+    const isUpstreamJsonFailure = (err: unknown): boolean =>
+      err instanceof CloudDelegateError &&
+      err.code === "UPSTREAM_FAILED" &&
+      /Malformed JSON/i.test(err.message) &&
+      !err.message.includes(secretFragment);
+
+    const malformedPort = createGhGitHubPort({
+      exec: {
+        async execFile(_cmd, args) {
+          if (args[0] === "event") {
+            return { stdout: `{"token":"${secretFragment}" invalid}\n`, stderr: "", exitCode: 0 };
+          }
+          return { stdout: `{"token":"${secretFragment}"`, stderr: "", exitCode: 0 };
+        },
+      },
+    });
+
+    await assert.rejects(
+      () => malformedPort.getPrStatus({ repository: "acme/demo-app", prNumber: 1 }),
+      isUpstreamJsonFailure,
+    );
+    await assert.rejects(
+      () => malformedPort.listRunArtifacts({ repository: "acme/demo-app", runId: 1 }),
+      isUpstreamJsonFailure,
+    );
+    await assert.rejects(
+      () => malformedPort.listIssueArtifacts({ repository: "acme/demo-app", issueNumber: 1 }),
+      isUpstreamJsonFailure,
+    );
+    await assert.rejects(
+      () => malformedPort.listPrArtifacts({ repository: "acme/demo-app", prNumber: 1 }),
+      isUpstreamJsonFailure,
+    );
+    await assert.rejects(
+      () =>
+        malformedPort.awaitEvent({
+          resourceUrl: "https://github.com/acme/demo-app/pull/1",
+          events: ["com.github.pull_request.review.submitted.v1"],
+          timeoutSeconds: 5,
+        }),
+      isUpstreamJsonFailure,
+    );
+  });
 });
 
 describe("createHttpConsolePort", () => {
@@ -322,5 +368,123 @@ describe("createHttpConsolePort", () => {
       timeoutSeconds: 5,
     });
     assert.equal(wrongKind.timedOut, true);
+  });
+
+  it("attaches AbortSignal.timeout to all 6 non-streaming console requests and aborts hung calls", async () => {
+    const seenSignals: Array<{ readonly url: string; readonly hasSignal: boolean }> = [];
+    const fetchImpl: FetchPort = async (url, init) => {
+      seenSignals.push({ url, hasSignal: init?.signal instanceof AbortSignal });
+      if (url.endsWith("/api/session")) {
+        return new Response(JSON.stringify({ csrfToken: "tok" }), { status: 200 });
+      }
+      if (url.endsWith("/api/hil/dispatch")) {
+        return new Response(JSON.stringify({ workflowRunId: 1 }), { status: 200 });
+      }
+      if (url.endsWith("/artifacts")) {
+        return new Response(JSON.stringify({ artifacts: [] }), { status: 200 });
+      }
+      if (url.includes("/media")) {
+        return new Response("hello", { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const consolePort = createHttpConsolePort({
+      baseUrl: "http://127.0.0.1:43110",
+      fetchImpl,
+      defaultTimeoutMs: 5_000,
+    });
+    await consolePort.dispatchWorkflow({
+      repository: "acme/demo-app",
+      workflow: "ci.yml",
+      ref: "main",
+      inputs: {},
+    });
+    await consolePort.cancelRun({ repository: "acme/demo-app", runId: 1 });
+    await consolePort.deleteRun({ repository: "acme/demo-app", runId: 1 });
+    await consolePort.listRunArtifacts({ repository: "acme/demo-app", runId: 1 });
+    await consolePort.fetchRunArtifactText({
+      repository: "acme/demo-app",
+      runId: 1,
+      artifactId: 2,
+    });
+
+    assert.equal(seenSignals.length, 10);
+    for (const entry of seenSignals) {
+      assert.equal(entry.hasSignal, true, `Missing timeout signal on ${entry.url}`);
+    }
+
+    const hungPort = createHttpConsolePort({
+      baseUrl: "http://127.0.0.1:43110",
+      defaultTimeoutMs: 40,
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/api/session")) {
+          return new Response(JSON.stringify({ csrfToken: "tok" }), { status: 200 });
+        }
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(init.signal?.reason ?? new DOMException("Timed out", "TimeoutError")),
+            { once: true },
+          );
+        });
+      },
+    });
+    await assert.rejects(
+      () => hungPort.cancelRun({ repository: "acme/demo-app", runId: 1 }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        err.message.includes("/api/hil/cancel-run") &&
+        err.message.includes("40ms") &&
+        /already have taken effect/i.test(err.hint ?? ""),
+    );
+
+    const bodyTimeoutPort = createHttpConsolePort({
+      baseUrl: "http://127.0.0.1:43110",
+      defaultTimeoutMs: 40,
+      fetchImpl: async (url) => {
+        if (url.endsWith("/api/session")) {
+          return new Response(JSON.stringify({ csrfToken: "tok" }), { status: 200 });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new DOMException("Body read timed out", "TimeoutError");
+          },
+          text: async () => "",
+        } as unknown as Response;
+      },
+    });
+    await assert.rejects(
+      () =>
+        bodyTimeoutPort.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "ci.yml",
+          ref: "main",
+          inputs: {},
+        }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        err.message.includes("/api/hil/dispatch") &&
+        err.message.includes("40ms") &&
+        !err.message.includes("does not parse as JSON") &&
+        /already have taken effect/i.test(err.hint ?? ""),
+    );
+
+    const malformedConsolePort = createHttpConsolePort({
+      baseUrl: "http://127.0.0.1:43110",
+      fetchImpl: async () => new Response('{"csrfToken":"secret-csrf-xyz"', { status: 200 }),
+    });
+    await assert.rejects(
+      () => malformedConsolePort.listRunArtifacts({ repository: "acme/demo-app", runId: 1 }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        err.message.includes("does not parse as JSON") &&
+        !err.message.includes("secret-csrf-xyz"),
+    );
   });
 });

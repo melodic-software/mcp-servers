@@ -103,31 +103,6 @@ export const DEFAULT_ALLOWLIST = Object.freeze([
     reason: "Harness registration adapters may reference harness config environment variables.",
   }),
   Object.freeze({
-    path: "servers/sql-server/skills/setup/scripts/deny-set.mjs",
-    rules: Object.freeze(["harness-claude-config-env"]),
-    reason: "SQL Server setup inspects user harness settings via CLAUDE_CONFIG_DIR.",
-  }),
-  Object.freeze({
-    path: "servers/sql-server/skills/setup/scripts/register.mjs",
-    rules: Object.freeze(["harness-claude-config-env"]),
-    reason: "SQL Server setup locates user harness registrations via CLAUDE_CONFIG_DIR.",
-  }),
-  Object.freeze({
-    path: "servers/sql-server/integration/setup-connect.mjs",
-    rules: Object.freeze(["harness-claude-config-env"]),
-    reason: "SQL Server setup integration test isolates harness config via CLAUDE_CONFIG_DIR.",
-  }),
-  Object.freeze({
-    path: "servers/sql-server/test/setup.test.mjs",
-    rules: Object.freeze(["harness-claude-config-env"]),
-    reason: "SQL Server setup tests isolate harness config via CLAUDE_CONFIG_DIR.",
-  }),
-  Object.freeze({
-    pathPrefix: "servers/sql-server/test/setup/",
-    rules: Object.freeze(["harness-claude-config-env"]),
-    reason: "SQL Server setup tests isolate harness config via CLAUDE_CONFIG_DIR.",
-  }),
-  Object.freeze({
     path: "scripts/check-agnostic.mjs",
     rules: BUILTIN_RULE_IDS,
     reason: "Scanner defines built-in rules and messages; external extra patterns still apply.",

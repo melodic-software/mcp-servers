@@ -4,10 +4,12 @@ import {
   validateDescriptor,
   validateServerName,
 } from "../descriptor.ts";
+import { HTTP_MCP_ADD_TIMEOUT_MS, STDIO_MCP_ADD_TIMEOUT_MS } from "../node-ports.ts";
 import type {
   ApplyResult,
   ExecPort,
   HarnessAdapter,
+  HarnessId,
   PlannedCommand,
   RegisterOptions,
   RegistrationPlan,
@@ -56,7 +58,14 @@ function isAlreadyExistsFailure(stderr: string, stdout: string): boolean {
   return /already exists/i.test(`${stderr}\n${stdout}`);
 }
 
-export function createCodexAdapter(exec: ExecPort): HarnessAdapter {
+export interface AdapterSafetyContext {
+  readonly getVerifiedHarnesses?: () => readonly HarnessId[];
+}
+
+export function createCodexAdapter(
+  exec: ExecPort,
+  context: AdapterSafetyContext = {},
+): HarnessAdapter {
   const adapter: HarnessAdapter = {
     id: "codex",
     supportsInteractiveApproval: false,
@@ -64,7 +73,12 @@ export function createCodexAdapter(exec: ExecPort): HarnessAdapter {
     async plan(descriptor, options = {}): Promise<RegistrationPlan> {
       validateDescriptor(descriptor);
       const { args, warnings, notes } = buildAddPlan(descriptor, options);
-      const safety = evaluateInteractiveApprovalSafety(descriptor, adapter, options);
+      const safety = evaluateInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        options,
+        context.getVerifiedHarnesses?.(),
+      );
       const action: PlannedCommand = { kind: "command", command: "codex", args };
       return {
         harness: "codex",
@@ -78,7 +92,12 @@ export function createCodexAdapter(exec: ExecPort): HarnessAdapter {
 
     async apply(descriptor, options = {}): Promise<ApplyResult> {
       validateDescriptor(descriptor);
-      assertInteractiveApprovalSafety(descriptor, adapter, options);
+      assertInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        options,
+        context.getVerifiedHarnesses?.(),
+      );
       const plan = await adapter.plan(descriptor, options);
       if (options.dryRun) {
         return { plan, applied: false };
@@ -88,10 +107,16 @@ export function createCodexAdapter(exec: ExecPort): HarnessAdapter {
         throw new RegistrarError("COMMAND_FAILED", "Missing planned codex command.");
       }
 
-      let result = await exec.exec(commandAction.command, commandAction.args);
+      const addTimeoutMs =
+        descriptor.transport.kind === "http" ? HTTP_MCP_ADD_TIMEOUT_MS : STDIO_MCP_ADD_TIMEOUT_MS;
+      let result = await exec.exec(commandAction.command, commandAction.args, {
+        timeoutMs: addTimeoutMs,
+      });
       if (result.exitCode !== 0 && isAlreadyExistsFailure(result.stderr, result.stdout)) {
         await exec.exec("codex", ["mcp", "remove", descriptor.name]);
-        result = await exec.exec(commandAction.command, commandAction.args);
+        result = await exec.exec(commandAction.command, commandAction.args, {
+          timeoutMs: addTimeoutMs,
+        });
       }
 
       if (result.exitCode !== 0) {

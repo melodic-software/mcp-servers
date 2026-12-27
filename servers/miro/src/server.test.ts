@@ -200,6 +200,23 @@ describe("createMiroDescriptor", () => {
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
   });
 
+  it("describes HTTP and stdio transports with the same metadata and ADR 0002 capabilities", () => {
+    const shared = {
+      name: "miro",
+      description:
+        "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
+      capabilities: { requiresInteractiveApproval: true, eagerContextWarning: true },
+    };
+    assert.deepEqual(createMiroDescriptor({ url: "https://mcp.example.com/mcp" }), {
+      ...shared,
+      transport: { kind: "http", url: "https://mcp.example.com/mcp" },
+    });
+    assert.deepEqual(createMiroDescriptor({ command: "node", args: [] }), {
+      ...shared,
+      transport: { kind: "stdio", command: "node", args: [] },
+    });
+  });
+
   it("supports custom stdio command and env options", () => {
     const descriptor = createMiroDescriptor({
       name: "miro-custom",

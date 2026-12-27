@@ -12,7 +12,7 @@ import {
 import { CloudDelegateError } from "./errors.ts";
 
 describe("parseCloudDelegateConfig", () => {
-  it("parses allowlisted repositories, default workflows, and loopback consoleUrl", () => {
+  it("parses allowlisted repositories, fail-closed empty default workflows, and loopback consoleUrl", () => {
     const parsed = parseCloudDelegateConfig(
       JSON.stringify({
         repositories: ["acme/demo-app", "acme/platform-infra"],
@@ -20,9 +20,51 @@ describe("parseCloudDelegateConfig", () => {
       }),
     );
     assert.deepEqual(parsed.repositories, ["acme/demo-app", "acme/platform-infra"]);
-    assert.deepEqual(parsed.allowedWorkflows, [...DEFAULT_ALLOWED_WORKFLOWS]);
+    assert.deepEqual(DEFAULT_ALLOWED_WORKFLOWS, []);
+    assert.deepEqual(parsed.allowedWorkflows, []);
     assert.equal(parsed.consoleUrl, "http://127.0.0.1:43110");
     assert.equal(parsed.ghCommand, "gh");
+
+    const resolved = { ...parsed, source: "file" as const };
+    assert.throws(
+      () => assertWorkflowAllowed(resolved, "deploy.yml"),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "ALLOWLIST_DENIED" &&
+        /No allowedWorkflows configured/i.test(err.hint ?? ""),
+    );
+  });
+
+  it("accepts explicit empty allowedWorkflows array identically to omitting it", () => {
+    const parsed = parseCloudDelegateConfig(
+      JSON.stringify({
+        repositories: ["acme/demo-app"],
+        allowedWorkflows: [],
+      }),
+    );
+    assert.deepEqual(parsed.allowedWorkflows, []);
+    const resolved = { ...parsed, source: "file" as const };
+    assert.throws(
+      () => assertWorkflowAllowed(resolved, "deploy.yml"),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ALLOWLIST_DENIED",
+    );
+  });
+
+  it("uses a generic loopback placeholder without org-specific ports on invalid consoleUrl", () => {
+    assert.throws(
+      () =>
+        parseCloudDelegateConfig(
+          JSON.stringify({
+            repositories: ["acme/demo-app"],
+            consoleUrl: "not-a-url",
+          }),
+        ),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "CONFIG_INVALID" &&
+        !(err.hint ?? "").includes("8775") &&
+        (err.hint ?? "").includes("http://127.0.0.1:<port>"),
+    );
   });
 
   it("aggregates all Zod validation issues with field paths", () => {

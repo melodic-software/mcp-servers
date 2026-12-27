@@ -306,11 +306,11 @@ describe("createHostInspectServer", () => {
 });
 
 describe("createHostInspectDescriptor", () => {
-  it("builds a read-only stdio descriptor without requiresInteractiveApproval", () => {
+  it("builds a read-only stdio descriptor with requiresInteractiveApproval false", () => {
     const descriptor = createHostInspectDescriptor();
     assert.equal(descriptor.name, "host-inspect");
     assert.equal(descriptor.transport.kind, "stdio");
-    assert.equal(descriptor.capabilities?.requiresInteractiveApproval, undefined);
+    assert.equal(descriptor.capabilities?.requiresInteractiveApproval, false);
     assert.equal(descriptor.capabilities?.eagerContextWarning, true);
   });
 });

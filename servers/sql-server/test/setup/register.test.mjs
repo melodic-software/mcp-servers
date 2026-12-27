@@ -10,7 +10,6 @@ import {
   applyRegistration,
   descriptorFromConfig,
   planRegistration,
-  readRegistrations,
   removeRegistration,
   runRegisterCli,
   spawnRunner,
@@ -282,7 +281,7 @@ describe("multi-harness registration delegation via @melodic-software/harness-re
   });
 });
 
-describe("spawnRunner and readRegistrations", () => {
+describe("spawnRunner", () => {
   it("runs a file with an argv array and no shell", () => {
     const seen = [];
     const spawn = (file, args, options) => {
@@ -293,35 +292,5 @@ describe("spawnRunner and readRegistrations", () => {
     assert.deepEqual(result, { status: 0, stdout: "out", stderr: "err", error: undefined });
     assert.equal(seen[0].options.shell, false);
     assert.equal(seen[0].options.windowsHide, true);
-  });
-
-  it("reads stored entries from .claude.json and .mcp.json without spawning", () => {
-    const configDir = join(root, "claude-config");
-    const projectDir = join(root, "project-read");
-    mkdirSync(configDir, { recursive: true });
-    mkdirSync(projectDir, { recursive: true });
-    const entry = (tag) => ({ type: "stdio", command: `/n/${tag}`, args: [] });
-    writeFileSync(
-      join(configDir, ".claude.json"),
-      JSON.stringify({
-        mcpServers: { "sql-server": entry("user") },
-        projects: {
-          [projectDir.replaceAll("\\", "/")]: { mcpServers: { "sql-server": entry("local") } },
-        },
-      }),
-    );
-    writeFileSync(
-      join(projectDir, ".mcp.json"),
-      JSON.stringify({ mcpServers: { "sql-server": entry("project") } }),
-    );
-    const found = readRegistrations({
-      name: "sql-server",
-      projectDir,
-      env: { CLAUDE_CONFIG_DIR: configDir },
-    });
-    assert.deepEqual(
-      [found.user.command, found.local.command, found.project.command],
-      ["/n/user", "/n/local", "/n/project"],
-    );
   });
 });

@@ -4,7 +4,13 @@ import {
   validateDescriptor,
   validateServerName,
 } from "../descriptor.ts";
-import type { ApplyResult, HarnessAdapter, RegisterOptions, RegistrationPlan } from "../ports.ts";
+import type {
+  ApplyResult,
+  HarnessAdapter,
+  HarnessId,
+  RegisterOptions,
+  RegistrationPlan,
+} from "../ports.ts";
 import { assertInteractiveApprovalSafety, evaluateInteractiveApprovalSafety } from "../safety.ts";
 import { composeWrapper } from "../wrapper.ts";
 
@@ -26,7 +32,9 @@ function toGenericEntry(transport: ServerTransport): Record<string, unknown> {
   };
 }
 
-export function createGenericJsonAdapter(): HarnessAdapter {
+export function createGenericJsonAdapter(
+  context: { readonly getVerifiedHarnesses?: () => readonly HarnessId[] } = {},
+): HarnessAdapter {
   const adapter: HarnessAdapter = {
     id: "json",
     supportsInteractiveApproval: false,
@@ -37,7 +45,12 @@ export function createGenericJsonAdapter(): HarnessAdapter {
     ): Promise<RegistrationPlan> {
       validateDescriptor(descriptor);
       const transport = composeWrapper(descriptor.transport, options.wrapper);
-      const safety = evaluateInteractiveApprovalSafety(descriptor, adapter, options);
+      const safety = evaluateInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        options,
+        context.getVerifiedHarnesses?.(),
+      );
       const payload = {
         mcpServers: {
           [descriptor.name]: toGenericEntry(transport),
@@ -56,7 +69,12 @@ export function createGenericJsonAdapter(): HarnessAdapter {
 
     async apply(descriptor: ServerDescriptor, options: RegisterOptions = {}): Promise<ApplyResult> {
       validateDescriptor(descriptor);
-      assertInteractiveApprovalSafety(descriptor, adapter, options);
+      assertInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        options,
+        context.getVerifiedHarnesses?.(),
+      );
       const plan = await adapter.plan(descriptor, options);
       const action = plan.actions[0];
       const output = action?.kind === "stdout" ? action.content : "";

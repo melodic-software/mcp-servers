@@ -110,4 +110,4 @@ from `apply_config`.
 
 - Never prints a credential value; the scripts name variables and helper commands only.
 - Never creates or alters a database principal or grant; those remain with the database owner.
-- Never hand-edits `~/.claude.json` or `~/.codex/config.toml`; native harness CLIs own them.
+- Never hand-edits native harness configuration files; native harness CLIs own them.

@@ -50,8 +50,20 @@ function splitRepo(repository: string): { readonly owner: string; readonly name:
   return { owner: repository.slice(0, slash), name: repository.slice(slash + 1) };
 }
 
+function parseExternalJson(raw: string, label: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      `Malformed JSON from ${label}: response does not parse as JSON.`,
+      "Check GitHub CLI output and authentication status.",
+    );
+  }
+}
+
 function parseJsonObject(raw: string, label: string): Record<string, unknown> {
-  const parsed: unknown = JSON.parse(raw);
+  const parsed = parseExternalJson(raw, label);
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new CloudDelegateError("UPSTREAM_FAILED", `Expected JSON object from ${label}.`);
   }
@@ -59,7 +71,7 @@ function parseJsonObject(raw: string, label: string): Record<string, unknown> {
 }
 
 function parsePaginatedArray(raw: string, field: string): readonly Record<string, unknown>[] {
-  const parsed: unknown = JSON.parse(raw);
+  const parsed = parseExternalJson(raw, `paginated ${field}`);
   const pages = Array.isArray(parsed) ? parsed : [parsed];
   const out: Record<string, unknown>[] = [];
   for (const page of pages) {
@@ -397,7 +409,7 @@ export function createGhGitHubPort(options: {
         "--json",
         "number,name,type,updatedAt",
       ]);
-      const arr: unknown = JSON.parse(out);
+      const arr = parseExternalJson(out, "gh issue artifact list");
       if (!Array.isArray(arr)) return [];
       return arr.map((item) => {
         const rec = item as Record<string, unknown>;
@@ -435,7 +447,7 @@ export function createGhGitHubPort(options: {
         "--json",
         "number,name,type",
       ]);
-      const arr: unknown = JSON.parse(out);
+      const arr = parseExternalJson(out, "gh pr-artifact list");
       if (!Array.isArray(arr)) return [];
       return arr.map((item) => {
         const rec = item as Record<string, unknown>;
@@ -508,7 +520,7 @@ export function createGhGitHubPort(options: {
         .find((line) => line.startsWith("{") && line.endsWith("}"));
       return {
         timedOut: false,
-        event: jsonLine === undefined ? null : JSON.parse(jsonLine),
+        event: jsonLine === undefined ? null : parseExternalJson(jsonLine, "gh event listen"),
       };
     },
 

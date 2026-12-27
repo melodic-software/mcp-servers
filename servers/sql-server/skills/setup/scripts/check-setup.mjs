@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -19,6 +19,7 @@ import { createWindowsAcl } from "#src/adapters/secret/windows-acl.mjs";
 import { STATS_HOME } from "#src/adapters/stats/jsonl.mjs";
 import { SECRET_CACHE_ACL_TIMEOUT_MS } from "#src/kernel/config/defaults.mjs";
 import { describeEnvironment } from "#src/kernel/config/describe.mjs";
+import { mergeDefaults } from "#src/kernel/config/merge.mjs";
 import { ConfigError } from "#src/kernel/config/model.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { resolveFences } from "#src/kernel/policy/project-fence.mjs";
@@ -36,19 +37,16 @@ import {
   writeConfig,
 } from "./config-actions.mjs";
 import { connectRows } from "./connect.mjs";
-import { controllingPaths, denySetRows, readSettings, settingsFiles } from "./deny-set.mjs";
 import { formatRegistrationPlan } from "./launch-command.mjs";
 import { nodeRow, nodeVersionOf } from "./node-row.mjs";
 import {
   applyRegistration,
-  claudeConfigFile,
   descriptorFromConfig,
   isDirectEntry,
   parseWrapperTokens,
   planRegistration,
-  readRegistrations,
+  secretRefsOf,
   spawnRunner,
-  storedEntries,
 } from "./register.mjs";
 
 const USAGE = [
@@ -157,47 +155,35 @@ function pendingWideningRow(stateDir) {
   }
 }
 
-function registrationRows({ name, configPath, projectDir, env, platform, run }) {
+const isFile = (path) =>
+  isAbsolute(path) && Boolean(statSync(path, { throwIfNoEntry: false })?.isFile());
+
+function collectCommandRefPaths(entry, add) {
+  for (const ref of secretRefsOf(entry)) {
+    if (!Array.isArray(ref?.command)) continue;
+    add("command argv[0]", ref.command[0]);
+    for (const argument of ref.command.slice(1)) {
+      if (isFile(argument)) add("command argument", argument);
+    }
+  }
+}
+
+export function domainProtectedPaths({ configFile, config }) {
+  const paths = [{ kind: "config", path: configFile }];
+  const add = (kind, path) => {
+    if (!paths.some((known) => known.path === path)) paths.push({ kind, path });
+  };
+  for (const entry of Object.values(config?.environments ?? {})) {
+    collectCommandRefPaths(entry, add);
+    const caFile = mergeDefaults(config.defaults, entry).connection?.caFile;
+    if (typeof caFile === "string") add("connection.caFile", caFile);
+  }
+  if (typeof config?.audit?.dir === "string") add("audit.dir and its contents", config.audit.dir);
+  return paths;
+}
+
+function registeredRuntimeRows({ name, entry, run }) {
   const rows = [];
-  let found;
-  try {
-    found = readRegistrations({ name, projectDir, env, platform });
-  } catch (error) {
-    if (!(error instanceof ConfigError)) throw error;
-    return [{ status: "FAIL", item: `registration ${name}`, detail: error.message }];
-  }
-  for (const scope of ["local", "project"].filter((s) => found[s])) {
-    rows.push({
-      status: "WARN",
-      item: `registration ${name}`,
-      detail: `an entry at ${scope} scope in ${projectDir} shadows the user entry there`,
-    });
-  }
-  const entry = found.user;
-  if (entry === undefined) {
-    rows.push(
-      {
-        status: "INFO",
-        item: `registration ${name}`,
-        detail: `no user entry in ${found.file}; run register --harness <harness> to create one`,
-      },
-      nodeRow(),
-    );
-    return rows;
-  }
-  rows.push(
-    namesConfig(entry, configPath, platform)
-      ? {
-          status: "PASS",
-          item: `registration ${name}`,
-          detail: `user entry in ${found.file} names this config`,
-        }
-      : {
-          status: "INFO",
-          item: `registration ${name}`,
-          detail: `user entry in ${found.file} names another config`,
-        },
-  );
   const nodePath = entry.command;
   if (typeof nodePath === "string" && !isAbsolute(nodePath)) {
     rows.push({
@@ -234,6 +220,56 @@ function registrationRows({ name, configPath, projectDir, env, platform, run }) 
       detail: `${entryScript} is missing; re-register the server`,
     });
   }
+  return rows;
+}
+
+async function registrationRows({ name, configPath, projectDir, env, platform, run, adapter }) {
+  if (typeof adapter?.inspectRegistrations !== "function") {
+    return [nodeRow()];
+  }
+  const rows = [];
+  let found;
+  try {
+    found = await adapter.inspectRegistrations({ name, projectDir, env, platform });
+  } catch (error) {
+    if (error instanceof RegistrarError && error.code === "INVALID_CONFIG_FILE") {
+      return [{ status: "FAIL", item: `registration ${name}`, detail: error.message }];
+    }
+    throw error;
+  }
+  for (const scope of ["local", "project"].filter((s) => found.byScope[s])) {
+    rows.push({
+      status: "WARN",
+      item: `registration ${name}`,
+      detail: `an entry at ${scope} scope in ${projectDir} shadows the user entry there`,
+    });
+  }
+  const entry = found.byScope.user;
+  if (entry === undefined) {
+    rows.push(
+      {
+        status: "INFO",
+        item: `registration ${name}`,
+        detail: `no user entry in ${found.configFile}; run register --harness <harness> to create one`,
+      },
+      nodeRow(),
+    );
+    return rows;
+  }
+  rows.push(
+    namesConfig(entry, configPath, platform)
+      ? {
+          status: "PASS",
+          item: `registration ${name}`,
+          detail: `user entry in ${found.configFile} names this config`,
+        }
+      : {
+          status: "INFO",
+          item: `registration ${name}`,
+          detail: `user entry in ${found.configFile} names another config`,
+        },
+    ...registeredRuntimeRows({ name, entry, run }),
+  );
   return rows;
 }
 
@@ -327,14 +363,14 @@ export async function checkSetup({
   projectDir = projectDirOf(),
   platform = process.platform,
   run = spawnRunner(),
+  registrar = createRegistrar(),
   connectRows: connectWith = connectRows,
 }) {
+  const adapter = registrar.getAdapter(harness);
   const rows = [];
-  if (harness === "claude-code") {
-    rows.push(...registrationRows({ name, configPath, projectDir, env, platform, run }));
-  } else {
-    rows.push(nodeRow());
-  }
+  rows.push(
+    ...(await registrationRows({ name, configPath, projectDir, env, platform, run, adapter })),
+  );
   let config;
   try {
     config = loadConfig(configPath, { projectDir });
@@ -353,15 +389,17 @@ export async function checkSetup({
     rows.push(...environmentRows(config, names, env), ...(await auditRows(config)));
     if (connect) rows.push(...(await connectWith({ config, environments: names, env })));
   }
-  if (harness === "claude-code") {
-    const scopes = readSettings(settingsFiles({ env, projectDir, platform }));
-    const paths = controllingPaths({
-      configFile: resolve(configPath),
-      claudeJson: claudeConfigFile(env),
-      config,
-    });
-    rows.push(...denySetRows({ paths, scopes, configFile: configPath, platform }));
-    rows.push({ status: "INFO", item: "claude config", detail: claudeConfigFile(env) });
+  if (typeof adapter.auditHardening === "function") {
+    const paths = domainProtectedPaths({ configFile: resolve(configPath), config });
+    rows.push(
+      ...(await adapter.auditHardening({
+        paths,
+        configFile: configPath,
+        projectDir,
+        env,
+        platform,
+      })),
+    );
   }
   return rows;
 }
@@ -409,7 +447,35 @@ export function effectiveLines({ configPath, environments, projectDir }) {
   });
 }
 
-function statusLines({ configPath, stateDir, name, projectDir, env, platform }) {
+async function registrationStatusLine({ adapter, name, configPath, projectDir, env, platform }) {
+  if (typeof adapter.inspectRegistrations !== "function") return undefined;
+  try {
+    const entry = (await adapter.inspectRegistrations({ name, projectDir, env, platform })).byScope
+      .user;
+    return {
+      kind: "registration",
+      name,
+      present: entry !== undefined,
+      namesConfig: namesConfig(entry, configPath, platform),
+    };
+  } catch (error) {
+    if (error instanceof RegistrarError && error.code === "INVALID_CONFIG_FILE") {
+      return { kind: "registration", name, error: error.message };
+    }
+    throw error;
+  }
+}
+
+async function statusLines({
+  configPath,
+  stateDir,
+  name,
+  harness = "claude-code",
+  projectDir,
+  env,
+  platform,
+  registrar = createRegistrar(),
+}) {
   const lines = [];
   const config = (() => {
     try {
@@ -433,18 +499,15 @@ function statusLines({ configPath, stateDir, name, projectDir, env, platform }) 
       lines.push({ kind: "pending-widening", error: `${reload} does not parse` });
     }
   }
-  try {
-    const entry = readRegistrations({ name, projectDir, env, platform }).user;
-    lines.push({
-      kind: "registration",
-      name,
-      present: entry !== undefined,
-      namesConfig: namesConfig(entry, configPath, platform),
-    });
-  } catch (error) {
-    if (!(error instanceof ConfigError)) throw error;
-    lines.push({ kind: "registration", name, error: error.message });
-  }
+  const regLine = await registrationStatusLine({
+    adapter: registrar.getAdapter(harness),
+    name,
+    configPath,
+    projectDir,
+    env,
+    platform,
+  });
+  if (regLine !== undefined) lines.push(regLine);
   const count = (home, pattern, key) => {
     const counts = {};
     for (const file of existsSync(home) ? readdirSync(home).filter((n) => pattern.test(n)) : []) {
@@ -485,7 +548,21 @@ const readText = (path, label) => {
   }
 };
 
-function changeConfig(ctx, text) {
+async function collectStoredEntries(ctx) {
+  const entries = [];
+  for (const adapter of ctx.deps.registrar.listAdapters()) {
+    if (typeof adapter.inspectRegistrations !== "function") continue;
+    const inspected = await adapter.inspectRegistrations({
+      projectDir: ctx.projectDir,
+      env: ctx.env,
+      platform: ctx.platform,
+    });
+    entries.push(...inspected.entries);
+  }
+  return entries;
+}
+
+async function changeConfig(ctx, text) {
   const { configPath, out } = ctx;
   const next = parseText(text, "the proposed config");
   const previous = existsSync(configPath)
@@ -493,7 +570,7 @@ function changeConfig(ctx, text) {
     : undefined;
   const lines = diffLines(previous, next);
   out(lines.length ? lines.join("\n") : "no change");
-  const naming = storedEntries({ projectDir: ctx.projectDir, env: ctx.env }).filter(({ entry }) =>
+  const naming = (await collectStoredEntries(ctx)).filter(({ entry }) =>
     namesConfig(entry, configPath, ctx.platform),
   );
   if (naming.length > 0) {
@@ -571,14 +648,20 @@ async function offerRegistration(ctx, config, { allowApply = false } = {}) {
 
 const ACTION = {
   async check(ctx) {
-    const rows = await checkSetup({ ...ctx, connectRows: ctx.deps.connectRows });
+    const rows = await checkSetup({
+      ...ctx,
+      registrar: ctx.deps.registrar,
+      connectRows: ctx.deps.connectRows,
+    });
     for (const row of rows) ctx.out(formatRow(row));
     if (ctx.effective) for (const line of effectiveLines(ctx)) ctx.out(line);
     if (rows.some((r) => r.status === "FAIL")) return 1;
     return ctx.strict && rows.some((r) => r.status === "WARN") ? 1 : 0;
   },
-  status(ctx) {
-    for (const line of statusLines(ctx)) ctx.out(JSON.stringify(line));
+  async status(ctx) {
+    for (const line of await statusLines({ ...ctx, registrar: ctx.deps.registrar })) {
+      ctx.out(JSON.stringify(line));
+    }
     return 0;
   },
   diff(ctx) {
@@ -612,7 +695,9 @@ const ACTION = {
           `${ctx.configPath} does not exist; pass --proposed <file> with the first config`,
         );
       }
-      if (!changeConfig(ctx, readText(ctx.proposed, "the proposed config")).written) return 0;
+      if (!(await changeConfig(ctx, readText(ctx.proposed, "the proposed config"))).written) {
+        return 0;
+      }
     }
     const config = loadConfig(ctx.configPath, { projectDir: ctx.projectDir });
     return offerRegistration(ctx, config);
@@ -626,7 +711,7 @@ const ACTION = {
   "remove-environment": (ctx) => environmentChange(ctx, "remove-environment"),
   async rollback(ctx) {
     const previous = previousConfigPath(ctx.configPath);
-    changeConfig(ctx, readText(previous, "the previous config"));
+    await changeConfig(ctx, readText(previous, "the previous config"));
     return 0;
   },
   async "resolve-pending"(ctx) {
@@ -684,7 +769,7 @@ async function environmentChange(ctx, action) {
   }
   const current = parseText(readText(ctx.configPath, "--config"), `--config ${ctx.configPath}`);
   const text = configText(nextConfig(current, { action, environment, entry }));
-  changeConfig(ctx, text);
+  await changeConfig(ctx, text);
   const next = parseText(text, "the proposed config");
   const environments = ctx.environments?.length
     ? ctx.environments.filter((name) => name !== environment || action !== "remove-environment")
