@@ -215,15 +215,16 @@ describe("createHostInspectServer", () => {
       assert.deepEqual(
         listed.tools.map((t) => t.name).sort((a, b) => a.localeCompare(b)),
         [
-          "get_active_processes",
-          "get_git_workspaces",
-          "get_host_health",
-          "get_host_hygiene",
-          "list_targets",
+          "host_inspect_get_active_processes",
+          "host_inspect_get_git_workspaces",
+          "host_inspect_get_health",
+          "host_inspect_get_hygiene",
+          "host_inspect_list_targets",
         ],
       );
       for (const tool of listed.tools) {
         assert.equal(tool.annotations?.readOnlyHint, true);
+        assert.ok(tool.outputSchema !== undefined, `expected outputSchema on ${tool.name}`);
       }
 
       const resources = await client.listResources();
@@ -243,10 +244,11 @@ describe("createHostInspectServer", () => {
     const { client, close } = await connectTestServer();
     try {
       const targetsResult = await client.callTool({
-        name: "list_targets",
+        name: "host_inspect_list_targets",
         arguments: { checkReachability: true },
       });
       assert.equal(targetsResult.isError ?? false, false);
+      assert.ok(targetsResult.structuredContent !== undefined);
       const targetsJson = parseToolJson(targetsResult) as {
         targets: Array<{ name: string; reachable?: boolean }>;
       };
@@ -256,7 +258,7 @@ describe("createHostInspectServer", () => {
 
       const healthJson = await callToolJson<{
         results: Array<{ target: string; online: boolean }>;
-      }>(client, "get_host_health", {});
+      }>(client, "host_inspect_get_health", {});
       assert.equal(healthJson.results.length, 3);
       assert.equal(healthJson.results[0]?.online, true);
       assert.equal(healthJson.results[1]?.online, false);
@@ -264,12 +266,12 @@ describe("createHostInspectServer", () => {
 
       const procJson = await callToolJson<{
         results: Array<{ processes: Array<{ name: string }> }>;
-      }>(client, "get_active_processes", { target: "box-online" });
+      }>(client, "host_inspect_get_active_processes", { target: "box-online" });
       assert.equal(procJson.results[0]?.processes[0]?.name, "node");
 
       const wsJson = await callToolJson<{
         results: Array<{ workspaces: Array<{ branch: string; goneBranchCount?: number }> }>;
-      }>(client, "get_git_workspaces", { target: "box-online" });
+      }>(client, "host_inspect_get_git_workspaces", { target: "box-online" });
       assert.equal(wsJson.results[0]?.workspaces[0]?.branch, "feat/test");
       assert.equal(wsJson.results[0]?.workspaces[0]?.goneBranchCount, 1);
 
@@ -281,7 +283,7 @@ describe("createHostInspectServer", () => {
           vhdx?: { totalCount: number };
           goneBranches?: { totalGoneBranches: number };
         }>;
-      }>(client, "get_host_hygiene", {});
+      }>(client, "host_inspect_get_hygiene", {});
       assert.equal(hygieneJson.results.length, 3);
       assert.equal(hygieneJson.results[0]?.systemdUser?.totalTimers, 3);
       assert.deepEqual(hygieneJson.results[0]?.systemdUser?.unitTypes, ["service", "timer"]);
@@ -295,7 +297,7 @@ describe("createHostInspectServer", () => {
           target: string;
           systemdUser?: { unitTypes?: readonly string[] };
         }>;
-      }>(client, "get_host_hygiene", {
+      }>(client, "host_inspect_get_hygiene", {
         target: "box-online",
         systemdUnitTypes: ["scope", "service", "timer"],
       });
@@ -306,13 +308,13 @@ describe("createHostInspectServer", () => {
       ]);
 
       const invalidUnitTypeResult = await client.callTool({
-        name: "get_host_hygiene",
+        name: "host_inspect_get_hygiene",
         arguments: { target: "box-online", systemdUnitTypes: ["invalid-type"] },
       });
       assert.equal(invalidUnitTypeResult.isError, true);
 
       const emptyUnitTypesResult = await client.callTool({
-        name: "get_host_hygiene",
+        name: "host_inspect_get_hygiene",
         arguments: { target: "box-online", systemdUnitTypes: [] },
       });
       assert.equal(emptyUnitTypesResult.isError, true);
@@ -325,7 +327,7 @@ describe("createHostInspectServer", () => {
     const { client, close } = await connectTestServer();
     try {
       const result = await client.callTool({
-        name: "get_host_health",
+        name: "host_inspect_get_health",
         arguments: { target: "unknown-host" },
       });
       assert.equal(result.isError, true);

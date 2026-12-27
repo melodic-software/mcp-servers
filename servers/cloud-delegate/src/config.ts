@@ -2,10 +2,10 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { writeStderr } from "@melodic-software/mcp-skills/sdk";
 import { z } from "zod";
 
 import { CloudDelegateError } from "./errors.ts";
-import { writeStderr } from "./stderr.ts";
 
 export const CONFIG_ENV_VAR = "CLOUD_DELEGATE_CONFIG";
 export const DISPATCH_ENABLED_ENV_VAR = "CLOUD_DELEGATE_DISPATCH_ENABLED";

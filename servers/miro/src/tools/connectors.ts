@@ -1,8 +1,8 @@
+import { jsonResponse } from "@melodic-software/mcp-skills/sdk";
 import type { MiroLowlevelApi } from "@mirohq/miro-api";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { jsonResponse } from "../response.ts";
 import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 
 export const strokeColorSchema = z

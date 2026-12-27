@@ -10,7 +10,7 @@ import {
   nodeExecPort,
   runRemotePosixProbe,
 } from "../exec.ts";
-import { execFailed, runPowerShellProbe, shellSingleQuote } from "./support.ts";
+import { execFailed, runPowerShellProbe, shellSingleQuote } from "./shell-exec.ts";
 
 interface MemoryHealth {
   readonly totalMb: number;

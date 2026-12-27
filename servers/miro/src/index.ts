@@ -1,8 +1,8 @@
 #!/usr/bin/env node
+import { writeStderr } from "@melodic-software/mcp-skills/sdk";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import { createMiroServer } from "./server.ts";
-import { writeStderr } from "./stderr.ts";
 
 async function main(): Promise<void> {
   const server = createMiroServer();

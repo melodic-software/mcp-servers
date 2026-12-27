@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { type ExecPort, formatExecError } from "../exec.ts";
 import { extractOriginSlugFromGitConfigList } from "./repo-slug.ts";
-import { execFailed } from "./support.ts";
+import { execFailed } from "./shell-exec.ts";
 
 export const MAX_SCAN_DEPTH = 4;
 export const LOCAL_GIT_CONCURRENCY = 8;

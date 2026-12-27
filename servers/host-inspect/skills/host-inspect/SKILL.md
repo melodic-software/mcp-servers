@@ -21,20 +21,20 @@ with `host-inspect-mcp`.
 
 ## Recommended Sequence
 
-1. **Discover targets first**: Call `list_targets` to see configured target
+1. **Discover targets first**: Call `host_inspect_list_targets` to see configured target
    names, transports (`local`, `ssh`, `wsl-interop`), and operating systems.
    Pass `checkReachability: true` only when you need a live reachability probe.
-2. **Check fleet health**: Call `get_host_health` with no `target` to query all
+2. **Check fleet health**: Call `host_inspect_get_health` with no `target` to query all
    configured hosts concurrently; offline or sleeping machines fail soft with
    `{ online: false, error }` without blocking reachable hosts.
 3. **Inspect active work and hygiene**:
-   - Call `get_active_processes` (optionally with `filter`, `sortBy`, and
+   - Call `host_inspect_get_active_processes` (optionally with `filter`, `sortBy`, and
      `limit`) to see top CPU or memory consumers.
-   - Call `get_git_workspaces` (default `includeClean: false`) to find dirty
+   - Call `host_inspect_get_git_workspaces` (default `includeClean: false`) to find dirty
      repositories, non-default branches, unpushed commits, stale `[gone]`
      branches (`goneBranchCount`), and active linked worktrees without
      performing any Git network fetch.
-   - Call `get_host_hygiene` (optionally with `target`, `systemdUnitTypes`,
+   - Call `host_inspect_get_hygiene` (optionally with `target`, `systemdUnitTypes`,
      `taskAuthor`, and `includeHealthyTasks`) to check Linux systemd user
      timers/failed units/journal errors (defaulting to `["service", "timer"]`),
      Windows WSL/Docker VHDX sizes and sparse status, Windows Scheduled Tasks,

@@ -1,5 +1,6 @@
-import type { McpServer, ResourceMetadata } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type ResourceMetadata } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  type CallToolResult,
   ErrorCode,
   ListResourcesRequestSchema,
   ListResourceTemplatesRequestSchema,
@@ -8,10 +9,80 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 
-import { SKILLS_EXTENSION_ID, type SkillCatalog } from "./catalog.ts";
+import { loadSkillCatalog, SKILLS_EXTENSION_ID, type SkillCatalog } from "./catalog.ts";
 
 export interface RegisterSkillCatalogOptions {
   readonly enableSkillsExtension?: boolean;
+}
+
+export interface SkillServerMetadata {
+  readonly name: string;
+  readonly version: string;
+  readonly instructions: string;
+  readonly defaultSkillsDir: string;
+}
+
+export interface SkillServerOptions {
+  readonly skillsDir?: string | undefined;
+  readonly skillCatalog?: SkillCatalog | undefined;
+  readonly enableSkillsExtension?: boolean | undefined;
+  readonly log?: ((line: string) => void) | undefined;
+}
+
+export function writeStderr(message: string): void {
+  process.stderr.write(`${message}\n`);
+}
+
+export function jsonResponse(data: unknown): CallToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(data) }],
+  };
+}
+
+export function structuredJsonResponse(data: Record<string, unknown>): CallToolResult {
+  return {
+    content: [{ type: "text", text: JSON.stringify(data) }],
+    structuredContent: data,
+  };
+}
+
+export function errorResponse(payload: string | object): CallToolResult {
+  return {
+    content: [
+      { type: "text", text: typeof payload === "string" ? payload : JSON.stringify(payload) },
+    ],
+    isError: true,
+  };
+}
+
+export function createMcpServerWithSkills(
+  meta: SkillServerMetadata,
+  options: SkillServerOptions,
+  registerTools: (server: McpServer) => void,
+): McpServer {
+  const server = new McpServer(
+    { name: meta.name, version: meta.version },
+    { instructions: meta.instructions },
+  );
+
+  registerTools(server);
+
+  const catalog =
+    options.skillCatalog ??
+    loadSkillCatalog(options.skillsDir ?? meta.defaultSkillsDir, {
+      log: options.log ?? writeStderr,
+      logPrefix: meta.name,
+    });
+
+  registerSkillCatalog(
+    server,
+    catalog,
+    options.enableSkillsExtension === undefined
+      ? {}
+      : { enableSkillsExtension: options.enableSkillsExtension },
+  );
+
+  return server;
 }
 
 const SkillsListRequestSchema = z.object({

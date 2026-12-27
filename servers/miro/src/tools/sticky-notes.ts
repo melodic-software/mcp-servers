@@ -1,8 +1,8 @@
+import { jsonResponse } from "@melodic-software/mcp-skills/sdk";
 import type { MiroApi, MiroLowlevelApi } from "@mirohq/miro-api";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { jsonResponse } from "../response.ts";
 import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { collectUpTo, MAX_PAGE_SIZE, type PaginatedItems } from "./pagination.ts";
 
@@ -194,25 +194,28 @@ export function registerStickyNoteTools(
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_list_board_items",
-    "List items on a Miro board. Use this to see what is on a board, and to get item IDs, before changing or deleting items. Returns { items, hasMore }, where items are { id, type, data, position } (with data and position only when Miro sends them) and hasMore is true when additional matching items exist past limit (default 20, max 1000). Connectors are listed only when type is 'connector'; each then carries startItemId and endItemId, the IDs of the items it joins.",
     {
-      board_id: z.string().describe("The board ID"),
-      type: z
-        .enum(BOARD_ITEM_TYPES)
-        .optional()
-        .describe(
-          "Optional item type to list. Omit to list every type except connectors; pass 'connector' to list connectors",
-        ),
-      limit: z
-        .number()
-        .min(1)
-        .max(1000)
-        .default(20)
-        .describe("Max items to return (default 20, max 1000)"),
+      description:
+        "List items on a Miro board. Use this to see what is on a board, and to get item IDs, before changing or deleting items. Returns { items, hasMore }, where items are { id, type, data, position } (with data and position only when Miro sends them) and hasMore is true when additional matching items exist past limit (default 20, max 1000). Connectors are listed only when type is 'connector'; each then carries startItemId and endItemId, the IDs of the items it joins.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        type: z
+          .enum(BOARD_ITEM_TYPES)
+          .optional()
+          .describe(
+            "Optional item type to list. Omit to list every type except connectors; pass 'connector' to list connectors",
+          ),
+        limit: z
+          .number()
+          .min(1)
+          .max(1000)
+          .default(20)
+          .describe("Max items to return (default 20, max 1000)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    { readOnlyHint: true, openWorldHint: true },
     async ({ board_id, type, limit }) => {
       const board = await api.getBoard(board_id);
       const page =

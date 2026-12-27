@@ -1,8 +1,8 @@
+import { errorResponse, jsonResponse } from "@melodic-software/mcp-skills/sdk";
 import type { MiroApi } from "@mirohq/miro-api";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { errorResponse, jsonResponse } from "../response.ts";
 import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { hasCapability } from "./capability.ts";
 

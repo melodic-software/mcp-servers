@@ -1,8 +1,8 @@
+import { errorResponse, jsonResponse } from "@melodic-software/mcp-skills/sdk";
 import type { MiroApi } from "@mirohq/miro-api";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { errorResponse, jsonResponse } from "../response.ts";
 import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { hasCapability } from "./capability.ts";
 import { collectUpTo, MAX_PAGE_SIZE } from "./pagination.ts";
@@ -47,20 +47,23 @@ export function registerFrameTools(server: McpServer, api: MiroApi): void {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_get_frame_items",
-    "List the items inside one frame. Use this to see what a frame groups, for example to check a zone before adding notes to it. Returns { items, hasMore }, where items are { id, type, position } with positions relative to the frame's top-left corner (item content is omitted; use miro_list_board_items for that) and hasMore is true when additional items exist past limit (default 50, max 1000). Returns an error if frame_id is not a frame.",
     {
-      board_id: z.string().describe("The board ID"),
-      frame_id: z.string().describe("The frame item ID"),
-      limit: z
-        .number()
-        .min(1)
-        .max(1000)
-        .default(50)
-        .describe("Max items to return (default 50, max 1000)"),
+      description:
+        "List the items inside one frame. Use this to see what a frame groups, for example to check a zone before adding notes to it. Returns { items, hasMore }, where items are { id, type, position } with positions relative to the frame's top-left corner (item content is omitted; use miro_list_board_items for that) and hasMore is true when additional items exist past limit (default 50, max 1000). Returns an error if frame_id is not a frame.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        frame_id: z.string().describe("The frame item ID"),
+        limit: z
+          .number()
+          .min(1)
+          .max(1000)
+          .default(50)
+          .describe("Max items to return (default 50, max 1000)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    { readOnlyHint: true, openWorldHint: true },
     async ({ board_id, frame_id, limit }) => {
       const board = await api.getBoard(board_id);
       const frame = await board.getItem(frame_id);

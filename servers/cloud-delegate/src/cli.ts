@@ -12,9 +12,9 @@ import {
 } from "./config.ts";
 import {
   type AwaitableTargetKind,
-  type CloudDelegateService,
+  type CloudDelegator,
   type CloudTargetKind,
-  createCloudDelegateService,
+  createCloudDelegator,
 } from "./core.ts";
 import type { BoundedRunKind } from "./dispatch-context.ts";
 import { CloudDelegateError, exitCodeForError, formatDiagnosticError } from "./errors.ts";
@@ -369,7 +369,7 @@ async function resolveDelegateBody(
   return readBodyFileFromPort(bodyFile, io, fs);
 }
 
-function startBoundedRun(service: CloudDelegateService, kind: BoundedRunKind, flags: ParsedFlags) {
+function startBoundedRun(service: CloudDelegator, kind: BoundedRunKind, flags: ParsedFlags) {
   return service.startBoundedRun(kind, {
     repository: requireString(flags, "repo"),
     task: requireString(flags, "task"),
@@ -378,7 +378,7 @@ function startBoundedRun(service: CloudDelegateService, kind: BoundedRunKind, fl
 }
 
 async function executeCommand(
-  service: CloudDelegateService,
+  service: CloudDelegator,
   command: string,
   flags: ParsedFlags,
   context: {
@@ -576,7 +576,7 @@ export async function runCli(
         warn: (message) => io.stderr(`${message}\n`),
       }));
 
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config,
       allowDispatch: options.allowDispatch || flags.booleans.has(ALLOW_DISPATCH_OPTION),
       allowDelete: options.allowDelete || flags.booleans.has(ALLOW_DELETE_OPTION),

@@ -50,7 +50,7 @@ describe("host-inspect CLI and MCP parity", () => {
     assert.equal(pkg.bin?.["host-inspect-mcp"], "./dist/index.js");
     assert.equal(WORKSPACE_PROBE_SCHEMA_VERSION, "preflight.workspace-probe.v1");
 
-    assert.ok(serverSource.includes("get_git_workspaces"));
+    assert.ok(serverSource.includes("host_inspect_get_git_workspaces"));
     assert.ok(serverSource.includes("includeClean"));
     assert.ok(serverSource.includes("maxRepos"));
 
@@ -69,7 +69,7 @@ describe("host-inspect CLI and MCP parity", () => {
     }
   });
 
-  it("produces identical workspace results between CLI --format json and MCP get_git_workspaces, and supports wsl-exec reachability", async () => {
+  it("produces identical workspace results between CLI --format json and MCP host_inspect_get_git_workspaces, and supports wsl-exec reachability", async () => {
     const calls: {
       file: string;
       args: readonly string[];
@@ -115,7 +115,10 @@ describe("host-inspect CLI and MCP parity", () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     try {
-      const mcpWs = await client.callTool({ name: "get_git_workspaces", arguments: {} });
+      const mcpWs = await client.callTool({
+        name: "host_inspect_get_git_workspaces",
+        arguments: {},
+      });
       const mcpWsText = (mcpWs.content as { type: string; text: string }[])[0]?.text ?? "";
       const mcpPayload = JSON.parse(mcpWsText) as {
         results: { target: string; durationMs: number; workspaces: unknown[] }[];
@@ -126,7 +129,7 @@ describe("host-inspect CLI and MCP parity", () => {
       assert.deepEqual(normalize(cliPayload.results), normalize(mcpPayload.results));
 
       const mcpTargets = await client.callTool({
-        name: "list_targets",
+        name: "host_inspect_list_targets",
         arguments: { checkReachability: true },
       });
       const mcpTargetsText =
