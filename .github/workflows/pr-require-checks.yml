@@ -53,11 +53,11 @@ jobs:
       contents: read
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Set up Node
-        uses: actions/setup-node@v7.2.0
+        uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: npm

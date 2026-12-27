@@ -12,7 +12,7 @@ Public MIT monorepo of vendor-agnostic Model Context Protocol (MCP) servers, sha
 
 ## Verification
 
-Run the full local gate before opening or updating any pull request:
+Source of truth: `checks.affectedTestCommand` in [`automation.json`](automation.json) (exposed here for onboarding alongside `npm run lint`). Run the full local gate before opening or updating any pull request:
 
 ```bash
 npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic
