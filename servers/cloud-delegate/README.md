@@ -67,6 +67,7 @@ mcp-register register \
   --harness antigravity \
   --mode plugin \
   --name cloud-delegate \
+  --read-only \
   --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json \
   -- npx -y @melodic-software/cloud-delegate-mcp
 
@@ -79,10 +80,11 @@ mcp-register register \
   --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json \
   -- npx -y @melodic-software/cloud-delegate-mcp --allow-dispatch
 
-# Codex (read-only default; add --requires-interactive-approval --unsafe-allow-unverified-write if enabling --allow-dispatch)
+# Codex (read-only default; replace --read-only with --requires-interactive-approval --unsafe-allow-unverified-write if enabling --allow-dispatch)
 mcp-register register \
   --harness codex \
   --name cloud-delegate \
+  --read-only \
   --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json \
   -- npx -y @melodic-software/cloud-delegate-mcp
 ```

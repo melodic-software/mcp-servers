@@ -44,6 +44,20 @@ export interface Registrar {
   remove(harness: HarnessId, name: string, options?: RemoveOptions): Promise<ApplyResult>;
 }
 
+function mergeUniqueWarnings(
+  existing: readonly string[],
+  extra: readonly string[],
+): readonly string[] {
+  if (extra.length === 0) return existing;
+  const merged = [...existing];
+  for (const warning of extra) {
+    if (!merged.includes(warning)) {
+      merged.push(warning);
+    }
+  }
+  return merged;
+}
+
 export function createRegistrar(options: CreateRegistrarOptions = {}): Registrar {
   const defaults = createNodePorts();
   const resolved: AdapterPorts = {
@@ -94,10 +108,7 @@ export function createRegistrar(options: CreateRegistrarOptions = {}): Registrar
         getVerifiedHarnesses(),
       );
       const blockedReason = plan.blockedReason ?? safety.blockedReason;
-      const warnings =
-        plan.warnings.length === 0 && safety.warnings.length > 0
-          ? [...safety.warnings]
-          : plan.warnings;
+      const warnings = mergeUniqueWarnings(plan.warnings, safety.warnings);
       return {
         ...plan,
         warnings,
@@ -107,8 +118,20 @@ export function createRegistrar(options: CreateRegistrarOptions = {}): Registrar
     async apply(harness, descriptor, applyOptions) {
       const adapter = getAdapter(harness);
       validateDescriptor(descriptor);
-      assertInteractiveApprovalSafety(descriptor, adapter, applyOptions, getVerifiedHarnesses());
-      return adapter.apply(descriptor, applyOptions);
+      const safetyWarnings = assertInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        applyOptions,
+        getVerifiedHarnesses(),
+      );
+      const result = await adapter.apply(descriptor, applyOptions);
+      return {
+        ...result,
+        plan: {
+          ...result.plan,
+          warnings: mergeUniqueWarnings(result.plan.warnings, safetyWarnings),
+        },
+      };
     },
     planRemove: (harness, name, removeOptions) =>
       getAdapter(harness).planRemove(name, removeOptions),

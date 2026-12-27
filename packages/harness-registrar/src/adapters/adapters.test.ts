@@ -481,7 +481,7 @@ describe("extensible adapter registry and dynamic safety reporting", () => {
           harness: "custom-unverified",
           serverName: descriptor.name,
           actions: [{ kind: "stdout", content: `register ${descriptor.name}\n` }],
-          warnings: [],
+          warnings: ["adapter-specific warning"],
           notes: [],
         };
       },
@@ -531,10 +531,21 @@ describe("extensible adapter registry and dynamic safety reporting", () => {
       hasCode("UNVERIFIED_WRITE_HARNESS"),
     );
 
+    const customOverriddenPlan = await registrar.plan("custom-unverified", writeDescriptor, {
+      unsafeAllowUnverifiedWrite: true,
+    });
+    assert.equal(customOverriddenPlan.blockedReason, undefined);
+    assert.ok(customOverriddenPlan.warnings.includes("adapter-specific warning"));
+    assert.ok(customOverriddenPlan.warnings.some((warning) => warning.includes("Unsafe override")));
+
     const customOverridden = await registrar.apply("custom-unverified", writeDescriptor, {
       unsafeAllowUnverifiedWrite: true,
     });
     assert.equal(customOverridden.applied, true);
+    assert.ok(customOverridden.plan.warnings.includes("adapter-specific warning"));
+    assert.ok(
+      customOverridden.plan.warnings.some((warning) => warning.includes("Unsafe override")),
+    );
   });
 
   it("enforces cross-harness write safety for both stdio and http descriptors", async () => {

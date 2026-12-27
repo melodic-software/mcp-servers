@@ -33,7 +33,7 @@ const HELP_TEXT = `Usage:
     [--env KEY=VALUE...] [--header KEY=VALUE...] [--description <text>]
     [--scope <user|project|local>] [--mode <global|plugin>]
     [--wrapper <cmd...>] [--config-path <path>] [--plugin-dir <dir>]
-    [--disabled] [--requires-interactive-approval]
+    [--disabled] [--read-only | --requires-interactive-approval]
     [--dry-run] [--unsafe-allow-unverified-write]
 
   mcp-register remove --harness <claude-code|codex|antigravity|json|...> --name <name>
@@ -131,6 +131,7 @@ interface RegisterFlagValues {
   readonly arg?: string[];
   readonly env?: string[];
   readonly header?: string[];
+  readonly "read-only"?: boolean;
   readonly "requires-interactive-approval"?: boolean;
 }
 
@@ -181,6 +182,29 @@ function mergeTransportFlagOverrides(
     : { ...parsed.transport, headers: { ...parsed.transport.headers, ...headerOverrides } };
 }
 
+function assertSafetyFlagsConsistent(values: RegisterFlagValues): void {
+  if (values["read-only"] && values["requires-interactive-approval"]) {
+    throw new RegistrarError(
+      "INVALID_OPTIONS",
+      "Cannot combine --read-only with --requires-interactive-approval.",
+    );
+  }
+}
+
+function resolveDescriptorApprovalRequirement(
+  parsed: ServerDescriptor,
+  values: RegisterFlagValues,
+): boolean {
+  if (values["requires-interactive-approval"]) return true;
+  if (values["read-only"]) return false;
+  const declared = parsed.capabilities?.requiresInteractiveApproval;
+  if (declared === undefined) return true;
+  const hasStdioEnvOverride =
+    parsed.transport.kind === "stdio" && values.env !== undefined && values.env.length > 0;
+  if (!declared && hasStdioEnvOverride) return true;
+  return declared;
+}
+
 async function loadDescriptorFromInput(
   values: RegisterFlagValues,
   passthrough: readonly string[],
@@ -202,22 +226,20 @@ async function loadDescriptorFromInput(
   let decoded: unknown;
   try {
     decoded = JSON.parse(rawText);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+  } catch {
     throw new RegistrarError(
       "INVALID_DESCRIPTOR",
-      `Failed to parse --descriptor JSON (${source}): ${detail}`,
+      `Descriptor input (${source}) does not parse as JSON.`,
     );
   }
   const parsed = parseServerDescriptor(decoded);
+  const requiresInteractiveApproval = resolveDescriptorApprovalRequirement(parsed, values);
   const merged: ServerDescriptor = {
     ...parsed,
     ...(values.name === undefined ? {} : { name: values.name }),
     ...(values.description === undefined ? {} : { description: values.description }),
     transport: mergeTransportFlagOverrides(parsed, values),
-    ...(values["requires-interactive-approval"]
-      ? { capabilities: { ...parsed.capabilities, requiresInteractiveApproval: true } }
-      : {}),
+    capabilities: { ...parsed.capabilities, requiresInteractiveApproval },
   };
   validateDescriptor(merged);
   return merged;
@@ -228,15 +250,15 @@ async function buildDescriptorFromFlags(
   passthrough: readonly string[],
   io: CliIo,
 ): Promise<ServerDescriptor> {
+  assertSafetyFlagsConsistent(values);
   if (values.descriptor !== undefined) {
     return loadDescriptorFromInput(values, passthrough, io);
   }
   const name = values.name ?? "";
+  const requiresInteractiveApproval = !values["read-only"];
   const optionalCommon = {
     ...(values.description === undefined ? {} : { description: values.description }),
-    ...(values["requires-interactive-approval"]
-      ? { capabilities: { requiresInteractiveApproval: true } }
-      : {}),
+    capabilities: { requiresInteractiveApproval },
   };
 
   if (values.url !== undefined) {
@@ -317,6 +339,7 @@ async function handleRegister(
       "plugin-dir": { type: "string" },
       disabled: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      "read-only": { type: "boolean" },
       "requires-interactive-approval": { type: "boolean" },
       "unsafe-allow-unverified-write": { type: "boolean" },
     },

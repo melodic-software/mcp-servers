@@ -53,11 +53,10 @@ function splitRepo(repository: string): { readonly owner: string; readonly name:
 function parseExternalJson(raw: string, label: string): unknown {
   try {
     return JSON.parse(raw);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+  } catch {
     throw new CloudDelegateError(
       "UPSTREAM_FAILED",
-      `Malformed JSON from ${label}: ${detail}`,
+      `Malformed JSON from ${label}: response does not parse as JSON.`,
       "Check GitHub CLI output and authentication status.",
     );
   }

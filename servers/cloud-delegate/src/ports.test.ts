@@ -241,19 +241,21 @@ describe("createGhGitHubPort", () => {
     assert.equal(prArts[0]?.name, "verify.json");
   });
 
-  it("wraps malformed external JSON into structured UPSTREAM_FAILED errors across all parse paths", async () => {
+  it("wraps malformed external JSON into structured UPSTREAM_FAILED errors without echoing raw payload fragments", async () => {
+    const secretFragment = "ghp_secret_payload_leak_check";
     const isUpstreamJsonFailure = (err: unknown): boolean =>
       err instanceof CloudDelegateError &&
       err.code === "UPSTREAM_FAILED" &&
-      /Malformed JSON/i.test(err.message);
+      /Malformed JSON/i.test(err.message) &&
+      !err.message.includes(secretFragment);
 
     const malformedPort = createGhGitHubPort({
       exec: {
         async execFile(_cmd, args) {
           if (args[0] === "event") {
-            return { stdout: "{not valid json}\n", stderr: "", exitCode: 0 };
+            return { stdout: `{"token":"${secretFragment}" invalid}\n`, stderr: "", exitCode: 0 };
           }
-          return { stdout: "{not valid json", stderr: "", exitCode: 0 };
+          return { stdout: `{"token":"${secretFragment}"`, stderr: "", exitCode: 0 };
         },
       },
     });
@@ -415,18 +417,74 @@ describe("createHttpConsolePort", () => {
     const hungPort = createHttpConsolePort({
       baseUrl: "http://127.0.0.1:43110",
       defaultTimeoutMs: 40,
-      fetchImpl: (_url, init) =>
-        new Promise((_resolve, reject) => {
+      fetchImpl: async (url, init) => {
+        if (url.endsWith("/api/session")) {
+          return new Response(JSON.stringify({ csrfToken: "tok" }), { status: 200 });
+        }
+        return new Promise((_resolve, reject) => {
           init?.signal?.addEventListener(
             "abort",
-            () => reject(init.signal?.reason ?? new Error("aborted")),
+            () => reject(init.signal?.reason ?? new DOMException("Timed out", "TimeoutError")),
             { once: true },
           );
-        }),
+        });
+      },
     });
     await assert.rejects(
       () => hungPort.cancelRun({ repository: "acme/demo-app", runId: 1 }),
-      (err: unknown) => err instanceof Error && /timeout|abort/i.test(`${err.name} ${err.message}`),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        err.message.includes("/api/hil/cancel-run") &&
+        err.message.includes("40ms") &&
+        /already have taken effect/i.test(err.hint ?? ""),
+    );
+
+    const bodyTimeoutPort = createHttpConsolePort({
+      baseUrl: "http://127.0.0.1:43110",
+      defaultTimeoutMs: 40,
+      fetchImpl: async (url) => {
+        if (url.endsWith("/api/session")) {
+          return new Response(JSON.stringify({ csrfToken: "tok" }), { status: 200 });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new DOMException("Body read timed out", "TimeoutError");
+          },
+          text: async () => "",
+        } as unknown as Response;
+      },
+    });
+    await assert.rejects(
+      () =>
+        bodyTimeoutPort.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "ci.yml",
+          ref: "main",
+          inputs: {},
+        }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        err.message.includes("/api/hil/dispatch") &&
+        err.message.includes("40ms") &&
+        !err.message.includes("does not parse as JSON") &&
+        /already have taken effect/i.test(err.hint ?? ""),
+    );
+
+    const malformedConsolePort = createHttpConsolePort({
+      baseUrl: "http://127.0.0.1:43110",
+      fetchImpl: async () => new Response('{"csrfToken":"secret-csrf-xyz"', { status: 200 }),
+    });
+    await assert.rejects(
+      () => malformedConsolePort.listRunArtifacts({ repository: "acme/demo-app", runId: 1 }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        err.message.includes("does not parse as JSON") &&
+        !err.message.includes("secret-csrf-xyz"),
     );
   });
 });

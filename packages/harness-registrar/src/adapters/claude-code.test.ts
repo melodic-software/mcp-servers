@@ -70,22 +70,26 @@ describe("claude-code inspection and hardening audit", () => {
     assert.equal(found.entries.length, 3);
   });
 
-  it("throws INVALID_CONFIG_FILE when .claude.json or .mcp.json is corrupt JSON", async () => {
+  it("throws INVALID_CONFIG_FILE naming the file when .claude.json or .mcp.json is corrupt JSON", async () => {
     const projectDir = "/virtual/project";
-    const fs = createMemoryFs({
-      [join("/virtual/user", ".claude.json")]: "{",
-    });
-    const adapter = createClaudeCodeAdapter(noopExec, fs, fakeEnv);
-    const inspect = adapter.inspectRegistrations;
-    assert.ok(inspect !== undefined);
+    for (const corruptFile of [
+      join("/virtual/user", ".claude.json"),
+      join(projectDir, ".mcp.json"),
+    ]) {
+      const fs = createMemoryFs({ [corruptFile]: "{" });
+      const adapter = createClaudeCodeAdapter(noopExec, fs, fakeEnv);
+      const inspect = adapter.inspectRegistrations;
+      assert.ok(inspect !== undefined);
 
-    await assert.rejects(
-      () => inspect({ name: "demo", projectDir, env: {} }),
-      (error: unknown) =>
-        error instanceof RegistrarError &&
-        error.code === "INVALID_CONFIG_FILE" &&
-        error.message.includes("does not parse as JSON"),
-    );
+      await assert.rejects(
+        () => inspect({ name: "demo", projectDir, env: {} }),
+        (error: unknown) =>
+          error instanceof RegistrarError &&
+          error.code === "INVALID_CONFIG_FILE" &&
+          error.message.includes(corruptFile) &&
+          error.message.includes("does not parse as JSON"),
+      );
+    }
   });
 
   it("audits Edit and Bash deny-set coverage, managed settings path, and sandbox info", async () => {
