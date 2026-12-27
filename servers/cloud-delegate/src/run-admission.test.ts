@@ -149,7 +149,7 @@ describe("refused starts and delegations", () => {
     }
     assert.deepEqual(
       new Set(githubCalls),
-      new Set(["gh.activeRuns:fixed.yml", "gh.openPullRequests"]),
+      new Set(["gh.recentRuns:fixed.yml", "gh.openPullRequests"]),
     );
     assert.deepEqual(consoleCalls, []);
   });
@@ -178,7 +178,7 @@ describe("refused starts and delegations", () => {
     ]) {
       await assert.rejects(attempt, rejectsWith("POLICY_DENIED", ["CONTEXT_REPOSITORIES_OFF"]));
     }
-    assert.deepEqual(new Set(githubCalls), new Set(["gh.activeRuns:fixed.yml"]));
+    assert.deepEqual(new Set(githubCalls), new Set(["gh.recentRuns:fixed.yml"]));
     assert.deepEqual(consoleCalls, []);
   });
 

@@ -37,9 +37,11 @@ export function createFakeGitHub(
       calls.push("gh.apiBudget");
       return { remaining: remainingApiCalls, resetsAt: API_RESET };
     },
-    async countActiveRuns(req) {
-      calls.push(`gh.activeRuns:${req.workflow}`);
-      return activeRuns;
+    async listRecentRuns(req) {
+      calls.push(`gh.recentRuns:${req.workflow}`);
+      return activeRuns === undefined
+        ? undefined
+        : Array.from({ length: activeRuns }, (_, index) => ({ id: index, status: "queued" }));
     },
     async countOpenPullRequests() {
       calls.push("gh.openPullRequests");

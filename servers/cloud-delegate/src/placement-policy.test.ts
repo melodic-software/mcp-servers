@@ -28,7 +28,7 @@ const READONLY = {
   activeRuns: known(0),
   maxActiveRuns: 1,
 };
-const DRAFT_PR = { ...READONLY, openChanges: known(0) };
+const DRAFT_PR = { ...READONLY, openChanges: known(0), startedDrafts: 0 };
 const OTHER = {
   usesContextRepositories: false,
   apiReserve: 500,

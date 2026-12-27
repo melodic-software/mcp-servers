@@ -53,7 +53,7 @@ describe("reading repository facts", () => {
     const settings = await gate.authorizeBoundedRun("draftPrRun", TARGET);
     assert.equal(settings, CONFIG.draftPrRun);
     assert.deepEqual(facts.calls, [{ file: "facts", args: ["--repo", TEST_REPOSITORY] }]);
-    assert.deepEqual(calls, ["gh.apiBudget", `gh.activeRuns:${TEST_WORKFLOW}`]);
+    assert.deepEqual(calls, ["gh.apiBudget", `gh.recentRuns:${TEST_WORKFLOW}`]);
   });
 
   it("accepts extra fields and another letter case", async () => {
@@ -127,7 +127,7 @@ describe("failed reads", () => {
       }).exec,
     },
     { name: "the API budget cannot be read", port: { getApiBudget: reject } },
-    { name: "the active runs cannot be counted", port: { countActiveRuns: reject } },
+    { name: "the active runs cannot be counted", port: { listRecentRuns: reject } },
     { name: "the pull requests cannot be counted", port: { countOpenPullRequests: reject } },
   ];
   for (const { name, exec, port } of failures) {
@@ -168,7 +168,7 @@ describe("reading only what a decision needs", () => {
 
     const withFacts = openGate({});
     await withFacts.gate.authorizeBoundedRun("readonlyRun", TARGET);
-    assert.deepEqual(withFacts.calls, ["gh.apiBudget", `gh.activeRuns:${TEST_WORKFLOW}`]);
+    assert.deepEqual(withFacts.calls, ["gh.apiBudget", `gh.recentRuns:${TEST_WORKFLOW}`]);
   });
 
   it("refuses a read-only run when neither the facts nor the visibility can be read", async () => {
@@ -232,7 +232,7 @@ describe("describing a target", () => {
     });
     const description = await gate.describe(TEST_REPOSITORY);
     assert.equal(facts.calls.length, 1);
-    assert.deepEqual(calls, ["gh.apiBudget", `gh.activeRuns:${TEST_WORKFLOW}`]);
+    assert.deepEqual(calls, ["gh.apiBudget", `gh.recentRuns:${TEST_WORKFLOW}`]);
     assert.deepEqual(
       description.draftPrRun.reasons.map((reason) => reason.code),
       ["CHANGES_NOT_ALLOWED", "RUN_LIMIT_REACHED"],

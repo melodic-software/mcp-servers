@@ -92,6 +92,11 @@ export interface RunSummary {
   readonly htmlUrl: string;
 }
 
+export interface ListedRun {
+  readonly id: number | undefined;
+  readonly status: string;
+}
+
 export interface RunJobSummary {
   readonly name: string;
   readonly status: string;
@@ -158,10 +163,10 @@ export interface GitHubPort {
   getRepositoryMetadata(request: { readonly repository: string }): Promise<RepositoryMetadata>;
   getApiBudget(): Promise<ApiBudget>;
   /** Resolves to undefined when the repository has no such workflow. */
-  countActiveRuns(request: {
+  listRecentRuns(request: {
     readonly repository: string;
     readonly workflow: string;
-  }): Promise<number | undefined>;
+  }): Promise<readonly ListedRun[] | undefined>;
   countOpenPullRequests(request: { readonly repository: string }): Promise<number>;
   dispatchWorkflow(request: DispatchWorkflowRequest): Promise<DispatchWorkflowResult>;
   createIssue(request: CreateIssueRequest): Promise<CreatedIssue>;

@@ -13,7 +13,7 @@ import {
   parsePaginatedArray,
   splitRepo,
 } from "./gh-cli-transport.ts";
-import { isRunCompleted, toRunSummary } from "./gh-run-status.ts";
+import { toRunSummary } from "./gh-run-status.ts";
 import type { ClockPort, ExecPort, GitHubPort, RunJobSummary } from "./port-types.ts";
 import { REPOSITORY_VISIBILITY } from "./repository-facts.ts";
 import { MS_PER_SECOND } from "./time-units.ts";
@@ -132,7 +132,7 @@ export function createGhGitHubPort(options: {
       return { remaining, resetsAt: new Date(resetSec * MS_PER_SECOND).toISOString() };
     },
 
-    async countActiveRuns(request) {
+    async listRecentRuns(request) {
       const workflow = encodeURIComponent(request.workflow);
       try {
         const out = await runner.runGh([
@@ -146,7 +146,7 @@ export function createGhGitHubPort(options: {
             "GitHub workflow runs response is missing its list of runs.",
           );
         }
-        return runs.filter((run) => !isRunCompleted({ status: asString(run?.status) })).length;
+        return runs.map((run) => ({ id: asNumber(run?.id), status: asString(run?.status) }));
       } catch (error) {
         if (isNotFoundFailure(error)) return undefined;
         throw error;

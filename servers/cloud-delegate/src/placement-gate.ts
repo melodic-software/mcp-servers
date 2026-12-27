@@ -1,6 +1,7 @@
 import type { BoundedRunSettings, ResolvedCloudDelegateConfig, WarningPort } from "./config.ts";
 import type { BoundedRunKind } from "./dispatch-context.ts";
 import { CloudDelegateError, formatDiagnosticError } from "./errors.ts";
+import { isRunCompleted } from "./gh-run-status.ts";
 import {
   findDraftPrRunRefusals,
   findOtherRunRefusals,
@@ -10,8 +11,9 @@ import {
   type Reading,
   type Refusal,
 } from "./placement-policy.ts";
-import type { ApiBudget, ExecPort, GitHubPort } from "./port-types.ts";
+import type { ApiBudget, ClockPort, ExecPort, GitHubPort, ListedRun } from "./port-types.ts";
 import { type RepositoryFacts, readRepositoryFacts } from "./repository-facts.ts";
+import { createStartedRuns, type RunLocation } from "./started-runs.ts";
 
 type GatedAction = BoundedRunKind | "otherRun" | "issue" | "cancelRun" | "deleteRun";
 
@@ -42,6 +44,8 @@ export interface CloudTargetDescription extends Readonly<Record<BoundedRunKind, 
 export interface PlacementGate {
   describe(repository: string): Promise<CloudTargetDescription>;
   authorizeBoundedRun(kind: BoundedRunKind, target: RunTarget): Promise<BoundedRunSettings>;
+  /** Counts a started run against the limits until GitHub lists it as completed. */
+  recordBoundedRun(kind: BoundedRunKind, location: RunLocation, runId: number | undefined): void;
   authorizeOtherRun(target: RunTarget): Promise<void>;
   authorizeIssue(repository: string): Promise<void>;
   authorizeCancel(repository: string): void;
@@ -83,12 +87,14 @@ export function createPlacementGate(options: {
   readonly allowDelete: boolean;
   readonly github: Pick<
     GitHubPort,
-    "getRepositoryMetadata" | "getApiBudget" | "countActiveRuns" | "countOpenPullRequests"
+    "getRepositoryMetadata" | "getApiBudget" | "listRecentRuns" | "countOpenPullRequests"
   >;
   readonly exec: ExecPort;
   readonly log?: WarningPort | undefined;
+  readonly clock?: Pick<ClockPort, "now"> | undefined;
 }): PlacementGate {
   const { config, github, exec, allowDispatch, allowDelete, log } = options;
+  const startedRuns = createStartedRuns(options.clock ?? { now: Date.now });
 
   async function toReading<T>(
     read: () => Promise<T>,
@@ -140,7 +146,7 @@ export function createPlacementGate(options: {
   }
 
   function startReading(repository: string) {
-    const activeRuns = new Map<string, Promise<Reading<number | undefined>>>();
+    const recentRuns = new Map<string, Promise<Reading<readonly ListedRun[] | undefined>>>();
     let apiBudget: ReturnType<typeof readApiBudget> | undefined;
     return {
       repository,
@@ -149,13 +155,30 @@ export function createPlacementGate(options: {
         return apiBudget;
       },
       facts: readFacts(repository),
-      activeRuns(workflow: string): Promise<Reading<number | undefined>> {
+      recentRuns(workflow: string): Promise<Reading<readonly ListedRun[] | undefined>> {
         const reading =
-          activeRuns.get(workflow) ??
-          toReading(() => github.countActiveRuns({ repository, workflow }));
-        activeRuns.set(workflow, reading);
+          recentRuns.get(workflow) ??
+          toReading(() => github.listRecentRuns({ repository, workflow }));
+        recentRuns.set(workflow, reading);
         return reading;
       },
+    };
+  }
+
+  function countRuns(
+    location: RunLocation,
+    recentRuns: Reading<readonly ListedRun[] | undefined>,
+  ): { readonly activeRuns: Reading<number | undefined>; readonly startedDrafts: number } {
+    if (!recentRuns.known) return { activeRuns: recentRuns, startedDrafts: 0 };
+    const listed = recentRuns.value;
+    if (listed === undefined) {
+      return { activeRuns: { known: true, value: undefined }, startedDrafts: 0 };
+    }
+    const started = startedRuns.countUnfinished(location, listed);
+    const active = listed.filter((run) => !isRunCompleted(run)).length;
+    return {
+      activeRuns: { known: true, value: active + started.unlisted },
+      startedDrafts: started.drafts,
     };
   }
 
@@ -166,11 +189,13 @@ export function createPlacementGate(options: {
     usesContextRepositories: boolean,
   ): Promise<readonly Refusal[]> {
     const { repository } = readings;
-    const [apiBudget, facts, activeRuns] = await Promise.all([
+    const { workflow } = settings;
+    const [apiBudget, facts, recentRuns] = await Promise.all([
       readings.apiBudget(),
       readings.facts,
-      readings.activeRuns(settings.workflow),
+      readings.recentRuns(workflow),
     ]);
+    const { activeRuns, startedDrafts } = countRuns({ repository, workflow }, recentRuns);
     const request = {
       usesContextRepositories,
       apiReserve: config.apiReserve,
@@ -189,6 +214,7 @@ export function createPlacementGate(options: {
         return findDraftPrRunRefusals({
           ...request,
           openChanges: await readOpenChanges(repository, facts),
+          startedDrafts,
         });
     }
   }
@@ -233,6 +259,10 @@ export function createPlacementGate(options: {
         await findBoundedRunRefusals(kind, settings, readings, usesContextRepositories),
       );
       return settings;
+    },
+
+    recordBoundedRun(kind, location, runId) {
+      startedRuns.record(location, { kind, runId });
     },
 
     async authorizeOtherRun({ repository, usesContextRepositories }) {

@@ -89,12 +89,14 @@ describe("createGhGitHubPort", () => {
       repository: "acme/demo-app",
       workflow: "on-ad-hoc-agent.yml",
       ref: "main",
-      inputs: { prompt: "Audit build" },
+      inputs: { prompt: "@/srv/notes.txt" },
     });
     assert.equal(res.workflowRunId, 551234);
     assert.equal(res.via, "github");
     assert.ok(calls[0]?.args.includes("return_run_details=true"));
-    assert.ok(calls[0]?.args.includes("inputs[prompt]=Audit build"));
+    const args = calls[0]?.args ?? [];
+    const rawFieldFlag = "-f";
+    assert.equal(args[args.indexOf("inputs[prompt]=@/srv/notes.txt") - 1], rawFieldFlag);
   });
 
   it("resolves repository metadata via gh api and fails closed on missing id or mismatched full_name", async () => {
@@ -170,12 +172,14 @@ describe("createGhGitHubPort", () => {
       await assert.rejects(() => portReturning({ stdout: "{}" }).port.getApiBudget());
     });
 
-    it("counts every run that is not completed", async () => {
-      const statuses = ["queued", "in_progress", "waiting", "pending", "completed", undefined];
+    it("lists the ID and status of recent runs", async () => {
       const { port, calls } = portReturning({
-        stdout: JSON.stringify({ workflow_runs: statuses.map((status) => ({ status })) }),
+        stdout: JSON.stringify({ workflow_runs: [{ id: 7, status: "queued", name: "Agent" }, {}] }),
       });
-      assert.equal(await port.countActiveRuns(workflow), 5);
+      assert.deepEqual(await port.listRecentRuns(workflow), [
+        { id: 7, status: "queued" },
+        { id: undefined, status: "" },
+      ]);
       assert.deepEqual(calls, [
         [
           "api",
@@ -186,9 +190,9 @@ describe("createGhGitHubPort", () => {
 
     it("tells a missing workflow from a failed read", async () => {
       const failing = (stderr: string) => portReturning({ stderr, exitCode: 1 }).port;
-      assert.equal(await failing("gh: Not Found (HTTP 404)").countActiveRuns(workflow), undefined);
-      await assert.rejects(() => failing("gh: HTTP 502").countActiveRuns(workflow), /HTTP 502/);
-      await assert.rejects(() => portReturning({ stdout: "{}" }).port.countActiveRuns(workflow));
+      assert.equal(await failing("gh: Not Found (HTTP 404)").listRecentRuns(workflow), undefined);
+      await assert.rejects(() => failing("gh: HTTP 502").listRecentRuns(workflow), /HTTP 502/);
+      await assert.rejects(() => portReturning({ stdout: "{}" }).port.listRecentRuns(workflow));
     });
 
     it("counts open pull requests", async () => {
@@ -198,6 +202,7 @@ describe("createGhGitHubPort", () => {
       assert.equal(await port.countOpenPullRequests(workflow), 3);
       assert.ok(calls[0]?.includes("owner=acme"));
       assert.ok(calls[0]?.includes("name=demo-app"));
+      assert.ok(calls[0]?.some((arg) => arg.includes("pullRequests(states:OPEN)")));
       const empty = portReturning({ stdout: JSON.stringify({ data: { repository: null } }) });
       await assert.rejects(() => empty.port.countOpenPullRequests(workflow));
     });

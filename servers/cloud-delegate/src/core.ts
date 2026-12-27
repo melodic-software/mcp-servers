@@ -22,9 +22,11 @@ import {
 import { PR_CHECK_SUITE_EVENT } from "./gh-change-waiter.ts";
 import { nodeExecPort } from "./gh-cli-transport.ts";
 import { createGhGitHubPort } from "./github-port.ts";
+import { createKeyedQueue } from "./keyed-queue.ts";
 import { type CloudTargetDescription, createPlacementGate } from "./placement-gate.ts";
 import type {
   ArtifactSummary,
+  ClockPort,
   CloudDelegateTransport,
   ConsolePort,
   CreatedIssue,
@@ -229,6 +231,7 @@ export interface CreateCloudDelegateServiceOptions {
   readonly fetchImpl?: FetchPort | undefined;
   /** Receives the raw cause of a failed read, which the caller never sees. */
   readonly log?: WarningPort | undefined;
+  readonly clock?: Pick<ClockPort, "now"> | undefined;
 }
 
 function assertPositiveInt(value: number, label: string): number {
@@ -567,7 +570,9 @@ export function createCloudDelegateService(
     github,
     exec: options.exec ?? nodeExecPort,
     log: options.log,
+    clock: options.clock,
   });
+  const runInTurn = createKeyedQueue();
 
   async function dispatchResolvedWorkflow(request: {
     readonly repository: string;
@@ -638,16 +643,20 @@ export function createCloudDelegateService(
       for (const contextRepository of context.contextRepositories) {
         assertRepositoryAllowed(config, contextRepository);
       }
-      const { workflow, capability } = await gate.authorizeBoundedRun(kind, {
-        repository,
-        usesContextRepositories: context.contextRepositories.length > 0,
-      });
-      const inputs = await resolveContextDispatchInputs(context, github);
-      const { workflowRunId: runId } = await dispatchResolvedWorkflow({
-        repository,
-        workflow,
-        ref: DEFAULT_REF,
-        inputs: applyBoundedRunMode({ kind, capability, inputs }),
+      const runId = await runInTurn(repository, async () => {
+        const { workflow, capability } = await gate.authorizeBoundedRun(kind, {
+          repository,
+          usesContextRepositories: context.contextRepositories.length > 0,
+        });
+        const inputs = await resolveContextDispatchInputs(context, github);
+        const { workflowRunId } = await dispatchResolvedWorkflow({
+          repository,
+          workflow,
+          ref: DEFAULT_REF,
+          inputs: applyBoundedRunMode({ kind, capability, inputs }),
+        });
+        gate.recordBoundedRun(kind, { repository, workflow }, workflowRunId);
+        return workflowRunId;
       });
       return runId === undefined
         ? { repository, note: UNKNOWN_RUN_NOTE }

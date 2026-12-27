@@ -130,7 +130,10 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 - A `STATE_UNKNOWN` message gives only a generic cause. The MCP server writes the raw cause to its own stderr. The CLI does not, because its stderr goes to the caller: run `factsCommand` or `gh` yourself to see it.
 - The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`.
 - `delegate` refuses `--ref`, `--input`, `--context-repo`, `--prefetch-url` and `--issue-number-key` without `--workflow`, because nothing would receive them.
-- The run count covers the newest 30 runs of the workflow, in any mode. Two starts at the same moment can pass the limit together.
+- The run count covers the newest 30 runs of the workflow, in any mode.
+- One MCP server makes the starts on a repository one at a time. It also counts a run it started until GitHub lists it, for up to two minutes: GitHub does not say how late its list can be, and a run that never appears must not hold its place for long.
+- For `start-draft-pr`, `changeLimit` also counts the unfinished draft pull request runs that this server started. Such a run takes two places from when it opens its pull request until it ends.
+- These limits hold only within one server process. Starts from other processes and machines, including separate CLI calls, can still pass them together, in any number. The limit across them is a `concurrency` group in your workflow.
 
 ## Waiting
 

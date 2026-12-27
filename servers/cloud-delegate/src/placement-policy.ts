@@ -49,6 +49,7 @@ interface ReadonlyRunRequest extends BoundedRunRequest {
 
 interface DraftPrRunRequest extends BoundedRunRequest {
   readonly openChanges: Reading<number>;
+  readonly startedDrafts: number;
 }
 
 interface OtherRunRequest extends RunRequest {
@@ -153,14 +154,17 @@ function findActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
 function findChangeLimitRefusals(
   facts: RepositoryFacts,
   openChanges: Reading<number>,
+  startedDrafts = 0,
 ): readonly Refusal[] {
   if (facts.changeLimit === null) return [];
   if (!openChanges.known) return [stateUnknown("the open pull requests", openChanges.detail)];
-  if (openChanges.value < facts.changeLimit) return [];
+  if (openChanges.value + startedDrafts < facts.changeLimit) return [];
+  const expected =
+    startedDrafts === 0 ? "" : `, and ${startedDrafts} unfinished runs may open more`;
   return [
     {
       code: REFUSAL_CODE.changeLimitReached,
-      message: `${openChanges.value} of ${facts.changeLimit} pull requests are open on this repository. Finish or close one first.`,
+      message: `${openChanges.value} of ${facts.changeLimit} pull requests are open on this repository${expected}. Finish or close one first.`,
     },
   ];
 }
@@ -183,12 +187,12 @@ function findReadonlyFactsRefusals(request: ReadonlyRunRequest): readonly Refusa
 }
 
 function findDraftPrFactsRefusals(request: DraftPrRunRequest): readonly Refusal[] {
-  const { facts, openChanges } = request;
+  const { facts, openChanges, startedDrafts } = request;
   if (!facts.known) return [factsUnknown(facts.detail)];
   return [
     ...findRepositoryRefusals(facts.value, request),
     ...findChangePermissionRefusals(facts.value),
-    ...findChangeLimitRefusals(facts.value, openChanges),
+    ...findChangeLimitRefusals(facts.value, openChanges, startedDrafts),
   ];
 }
 
