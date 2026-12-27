@@ -245,16 +245,27 @@ describe("miro_detect_overlaps tool", () => {
       assert.ok(!result.isError);
       const body = parseTextContent<{
         total_items: number;
+        hasMore: boolean;
         overlap_count: number;
         overlaps: Array<{ a: { id: string }; b: { id: string }; dx: number; dy: number }>;
       }>(result);
       assert.equal(body.total_items, 3);
+      assert.equal(body.hasMore, false);
       assert.equal(body.overlap_count, 1);
       const pair = soleElement(body.overlaps);
       assert.equal(pair.a.id, "s1");
       assert.equal(pair.b.id, "s3");
       assert.equal(pair.dx, 0);
       assert.equal(pair.dy, 0);
+
+      const cappedResult = await client.callTool({
+        name: "miro_detect_overlaps",
+        arguments: { board_id: "b1", max_items: 2 },
+      });
+      assert.ok(!cappedResult.isError);
+      const cappedBody = parseTextContent<{ total_items: number; hasMore: boolean }>(cappedResult);
+      assert.equal(cappedBody.total_items, 2);
+      assert.equal(cappedBody.hasMore, true);
     } finally {
       await close();
     }

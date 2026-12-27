@@ -118,12 +118,16 @@ npx mcp-register register \
 
 - **Boards**: `miro_create_board`, `miro_list_boards`, `miro_get_board`,
   `miro_update_board`, `miro_delete_board`
-- **Sticky Notes & Items**: `miro_create_sticky_note`,
+- **Sticky Notes & Items**: `miro_create_sticky_notes` (1–20 notes),
   `miro_update_sticky_note`, `miro_list_board_items`, `miro_delete_item`
 - **Frames**: `miro_create_frame`, `miro_get_frame_items`
 - **Tags**: `miro_create_tag`, `miro_attach_tag`
 - **Connectors**: `miro_create_connector`
-- **Bulk & Layout**: `miro_bulk_create_sticky_notes`, `miro_detect_overlaps`
+- **Layout**: `miro_detect_overlaps`
+
+List and scan tools (`miro_list_boards`, `miro_list_board_items`,
+`miro_get_frame_items`, `miro_detect_overlaps`) report `hasMore` when more
+entries exist beyond the requested limit.
 
 Read-only tools carry `readOnlyHint: true`; mutating tools carry
 `_meta["anthropic/requiresUserInteraction"]: true`; destructive tools

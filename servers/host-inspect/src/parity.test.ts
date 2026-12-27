@@ -176,6 +176,37 @@ describe("host-inspect CLI and MCP parity", () => {
       };
       const wslFailRes = await runSshProbe(wslFailExec, wslTarget, "echo host-inspect-ok");
       assert.equal(formatExecError(wslFailRes), "There is no distribution with the supplied name.");
+
+      assert.equal(
+        formatExecError({
+          stdout: "",
+          stderr: "",
+          exitCode: null,
+          timedOut: true,
+          elapsedMs: 20_005,
+          timeoutMs: 20_000,
+        }),
+        "Probe timed out before target responded (elapsedMs=20005, timeoutMs=20000).",
+      );
+      assert.equal(
+        formatExecError(
+          { stdout: "", stderr: "", exitCode: null, timedOut: true },
+          { timeoutMs: 15_000 },
+        ),
+        "Probe timed out before target responded (timeoutMs=15000).",
+      );
+      const wslTimeoutExec: ExecPort = {
+        async execFile() {
+          return { stdout: "", stderr: "", exitCode: null, timedOut: true };
+        },
+      };
+      const wslTimeoutRes = await runSshProbe(wslTimeoutExec, wslTarget, "sleep 30");
+      assert.equal(wslTimeoutRes.timeoutMs, wslTarget.timeoutMs);
+      assert.equal(typeof wslTimeoutRes.elapsedMs, "number");
+      assert.match(
+        formatExecError(wslTimeoutRes),
+        new RegExp(`elapsedMs=\\d+, timeoutMs=${wslTarget.timeoutMs}`),
+      );
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

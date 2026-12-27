@@ -41,7 +41,7 @@ describe("miro-mcp stdio entrypoint without MIRO_API_TOKEN", () => {
   for (const [label, envOverrides] of cases) {
     it(`starts, lists tools and skill:// resources, and returns setup guidance: ${label}`, async () => {
       const { tools, resources, callResult } = await probeStdioServer(envOverrides);
-      assert.equal(tools.tools.length, 16);
+      assert.equal(tools.tools.length, 15);
       assert.equal(
         resources.resources.some((r) => r.uri === "skill://miro-boards/SKILL.md"),
         true,

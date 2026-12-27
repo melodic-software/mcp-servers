@@ -22,6 +22,9 @@ import { composeWrapper } from "../wrapper.ts";
 const EAGER_CONTEXT_WARNING =
   "Antigravity eagerly injects tools from global ~/.gemini/config/mcp_config.json servers into every conversation's system prompt. Prefer `--mode plugin` to generate a toggleable local plugin with zero idle prompt bloat.";
 
+const DISABLED_GLOBAL_WARNING =
+  "The `--disabled` option applies only to Antigravity `--mode plugin` (`plugin.json`) and is ignored in `--mode global`.";
+
 function resolveMode(mode?: AntigravityMode): AntigravityMode {
   const effective = mode ?? "plugin";
   if (effective !== "global" && effective !== "plugin") {
@@ -185,11 +188,16 @@ export function createAntigravityAdapter(
 
       if (mode === "global") {
         const write = await planGlobalInstall(fs, env, descriptor, transport, options.configPath);
+        const globalWarnings = [
+          ...warnings,
+          EAGER_CONTEXT_WARNING,
+          ...(options.disabled ? [DISABLED_GLOBAL_WARNING] : []),
+        ];
         return {
           harness: "antigravity",
           serverName: descriptor.name,
           actions: [{ kind: "write-file", path: write.path, content: write.content }],
-          warnings: [...warnings, EAGER_CONTEXT_WARNING],
+          warnings: globalWarnings,
           notes: [],
           ...blocked,
         };

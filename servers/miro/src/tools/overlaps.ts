@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
-import { MAX_PAGE_SIZE } from "./pagination.ts";
+import { collectUpTo, MAX_PAGE_SIZE, type PaginatedItems } from "./pagination.ts";
 
 const DEFAULT_OVERLAP_THRESHOLD = 195;
 const TRUNCATE_LENGTH = 60;
@@ -125,19 +125,20 @@ function toRawOverlapItem(item: {
   };
 }
 
-async function collectRawStickyItems(
-  board: MiroBoard,
-  maxItems: number,
-): Promise<RawOverlapItem[]> {
-  const items: RawOverlapItem[] = [];
+async function* rawStickyItems(board: MiroBoard): AsyncGenerator<RawOverlapItem> {
   for await (const item of board.getAllItems({ type: "sticky_note", limit: MAX_PAGE_SIZE })) {
     const raw = toRawOverlapItem(item);
     if (raw !== undefined) {
-      items.push(raw);
+      yield raw;
     }
-    if (items.length >= maxItems) break;
   }
-  return items;
+}
+
+async function collectRawStickyItems(
+  board: MiroBoard,
+  maxItems: number,
+): Promise<PaginatedItems<RawOverlapItem>> {
+  return await collectUpTo(rawStickyItems(board), maxItems, (item) => item);
 }
 
 async function collectFrameTransforms(
@@ -168,7 +169,7 @@ async function collectFrameTransforms(
 export function registerOverlapTools(server: McpServer, api: MiroApi): void {
   server.tool(
     "miro_detect_overlaps",
-    "Find sticky notes that cover each other on a Miro board. Use this after placing many notes, for example after miro_bulk_create_sticky_notes, then move the overlapping ones with miro_update_sticky_note. Parent-relative coordinates inside frames are normalized to board coordinates before comparing. Returns { total_items, overlap_count, overlaps }, each overlap a pair a/b of { id, content, x, y } (content cut to 60 characters) with their center distances dx and dy. A pair overlaps when its centers are closer than threshold on both axes. Scans at most max_items notes (default 500, max 2000) and does not say whether more exist: if total_items equals max_items, raise max_items if it is below 2000; at 2000, notes past the cap are not checked, so overlaps among them go unreported. The default threshold of 195px fits square notes (~199px wide); raise it on boards with many rectangle notes (~350px wide).",
+    "Find sticky notes that cover each other on a Miro board. Use this after placing multiple notes with miro_create_sticky_notes, then move the overlapping ones with miro_update_sticky_note. Parent-relative coordinates inside frames are normalized to board coordinates before comparing. Returns { total_items, hasMore, overlap_count, overlaps }, where hasMore is true when additional sticky notes exist past max_items (default 500, max 2000) and each overlap is a pair a/b of { id, content, x, y } (content cut to 60 characters) with center distances dx and dy. A pair overlaps when its centers are closer than threshold on both axes. The default threshold of 195px fits square notes (~199px wide); raise it on boards with many rectangle notes (~350px wide).",
     {
       board_id: z.string().describe("The board ID"),
       threshold: z
@@ -187,7 +188,7 @@ export function registerOverlapTools(server: McpServer, api: MiroApi): void {
     { readOnlyHint: true, openWorldHint: true },
     async ({ board_id, threshold, max_items }) => {
       const board = await api.getBoard(board_id);
-      const rawItems = await collectRawStickyItems(board, max_items);
+      const { items: rawItems, hasMore } = await collectRawStickyItems(board, max_items);
       const neededParentIds = new Set<string>();
       for (const item of rawItems) {
         const parentId = relativeParentId(item);
@@ -201,6 +202,7 @@ export function registerOverlapTools(server: McpServer, api: MiroApi): void {
 
       return jsonResponse({
         total_items: items.length,
+        hasMore,
         overlap_count: overlaps.length,
         overlaps: overlaps.map((o) => ({
           a: formatItem(o.a),

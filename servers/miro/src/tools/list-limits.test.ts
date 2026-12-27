@@ -43,7 +43,10 @@ async function callListTool(name: string, args: Record<string, unknown>) {
   try {
     const result = await client.callTool({ name, arguments: args });
     const [content] = result.content as Array<{ text: string }>;
-    return { items: JSON.parse(content?.text ?? "null") as unknown, state };
+    return {
+      page: JSON.parse(content?.text ?? "null") as { items: unknown[]; hasMore: boolean },
+      state,
+    };
   } finally {
     await Promise.all([client.close(), server.close()]);
   }
@@ -57,19 +60,29 @@ describe("list tool limits", () => {
     ["miro_get_frame_items", { board_id: "b", frame_id: "f" }, { type: "text" }],
   ];
   for (const [name, args, fields] of cases) {
-    it(`${name} ${JSON.stringify(args)} stops pulling at the limit and returns all below it`, async () => {
+    it(`${name} ${JSON.stringify(args)} fetches limit+1 and reports { items, hasMore } accurately`, async () => {
       const capped = await callListTool(name, { ...args, limit: 2 });
-      assert.deepEqual(capped.items, [
-        { id: "i1", ...fields },
-        { id: "i2", ...fields },
-      ]);
-      assert.deepEqual(capped.state, { pulled: 2, closed: 1 });
+      assert.deepEqual(capped.page, {
+        items: [
+          { id: "i1", ...fields },
+          { id: "i2", ...fields },
+        ],
+        hasMore: true,
+      });
+      assert.deepEqual(capped.state, { pulled: 3, closed: 1 });
+
+      const exact = await callListTool(name, { ...args, limit: 5 });
+      assert.deepEqual(exact.page, {
+        items: ["i1", "i2", "i3", "i4", "i5"].map((id) => ({ id, ...fields })),
+        hasMore: false,
+      });
+      assert.deepEqual(exact.state, { pulled: 5, closed: 1 });
 
       const all = await callListTool(name, { ...args, limit: 50 });
-      assert.deepEqual(
-        all.items,
-        ["i1", "i2", "i3", "i4", "i5"].map((id) => ({ id, ...fields })),
-      );
+      assert.deepEqual(all.page, {
+        items: ["i1", "i2", "i3", "i4", "i5"].map((id) => ({ id, ...fields })),
+        hasMore: false,
+      });
     });
   }
 });

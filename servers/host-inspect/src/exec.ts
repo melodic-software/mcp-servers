@@ -16,6 +16,8 @@ export interface ExecResult {
   readonly exitCode: number | null;
   readonly timedOut: boolean;
   readonly truncated?: boolean | undefined;
+  readonly elapsedMs?: number | undefined;
+  readonly timeoutMs?: number | undefined;
 }
 
 export interface ExecPort {
@@ -52,6 +54,7 @@ export const nodeExecPort: ExecPort = {
         stdio: ["ignore", "pipe", "pipe"],
       });
 
+      const startedAt = Date.now();
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let stdoutSize = 0;
@@ -72,6 +75,8 @@ export const nodeExecPort: ExecPort = {
           stderr: extraError ? `${stderrText}\n${extraError}`.trim() : stderrText,
           exitCode,
           timedOut,
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+          timeoutMs: options.timeoutMs,
           ...(truncated ? { truncated: true } : {}),
         });
       };
@@ -145,6 +150,19 @@ function buildSshArgs(target: TargetConfig, remoteCommand: string): readonly str
   ];
 }
 
+function withTiming(result: ExecResult, startedAt: number, timeoutMs: number): ExecResult {
+  const elapsedMs = result.elapsedMs ?? Math.max(0, Date.now() - startedAt);
+  const resolvedTimeoutMs = result.timeoutMs ?? timeoutMs;
+  if (result.elapsedMs === elapsedMs && result.timeoutMs === resolvedTimeoutMs) {
+    return result;
+  }
+  return {
+    ...result,
+    elapsedMs,
+    timeoutMs: resolvedTimeoutMs,
+  };
+}
+
 export async function runSshProbe(
   exec: ExecPort,
   target: TargetConfig,
@@ -153,8 +171,10 @@ export async function runSshProbe(
   if (target.transport === "wsl-exec") {
     return await runWslExecProbe(exec, target, remoteCommand);
   }
+  const startedAt = Date.now();
   const args = buildSshArgs(target, remoteCommand);
-  return await exec.execFile(target.sshCommand, args, { timeoutMs: target.timeoutMs });
+  const result = await exec.execFile(target.sshCommand, args, { timeoutMs: target.timeoutMs });
+  return withTiming(result, startedAt, target.timeoutMs);
 }
 
 async function runWslExecProbe(
@@ -165,12 +185,14 @@ async function runWslExecProbe(
   if (target.wslDistro === undefined) {
     throw new Error(`Target "${target.name}" is missing wslDistro.`);
   }
+  const startedAt = Date.now();
   const wslCommand = target.wslCommand ?? DEFAULT_WSL_COMMAND;
-  const result = await exec.execFile(
+  const raw = await exec.execFile(
     wslCommand,
     ["-d", target.wslDistro, "--exec", "sh", "-lc", remoteCommand],
     { timeoutMs: target.timeoutMs, env: { WSL_UTF8: "1" } },
   );
+  const result = withTiming(raw, startedAt, target.timeoutMs);
   if (result.exitCode !== 0 && !result.timedOut && result.stderr.trim() === "") {
     const stdoutDetail = firstNonEmptyLine(result.stdout);
     if (stdoutDetail !== undefined) {
@@ -197,11 +219,22 @@ function firstNonEmptyLine(text: string): string | undefined {
 
 export interface FormatExecErrorOptions {
   readonly includeStdoutFallback?: boolean | undefined;
+  readonly timeoutMs?: number | undefined;
 }
 
 export function formatExecError(result: ExecResult, options: FormatExecErrorOptions = {}): string {
   if (result.timedOut) {
-    return "Probe timed out before target responded.";
+    const timeoutMs = result.timeoutMs ?? options.timeoutMs;
+    const details: string[] = [];
+    if (result.elapsedMs !== undefined) {
+      details.push(`elapsedMs=${result.elapsedMs}`);
+    }
+    if (timeoutMs !== undefined) {
+      details.push(`timeoutMs=${timeoutMs}`);
+    }
+    return details.length > 0
+      ? `Probe timed out before target responded (${details.join(", ")}).`
+      : "Probe timed out before target responded.";
   }
   if (result.truncated) {
     return "Probe output exceeded maximum buffer limit and was truncated.";
