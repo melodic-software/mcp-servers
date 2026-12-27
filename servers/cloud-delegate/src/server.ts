@@ -427,7 +427,7 @@ export function createCloudDelegateDescriptor(
       ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
       : "Read-only cloud delegation inspection, event-driven await, and artifact reader MCP server.",
     capabilities: {
-      ...(hasMutations ? { requiresInteractiveApproval: true } : {}),
+      requiresInteractiveApproval: hasMutations,
       eagerContextWarning: true,
     },
   });

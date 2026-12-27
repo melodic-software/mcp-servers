@@ -1,4 +1,4 @@
-import { join, resolve } from "node:path";
+import { join, posix as posixPath, win32 as win32Path } from "node:path";
 
 import {
   RegistrarError,
@@ -110,6 +110,10 @@ export function claudeSettingsFiles(options: {
   ];
 }
 
+function resolveForPlatform(filePath: string, platform: NodeJS.Platform): string {
+  return platform === "win32" ? win32Path.resolve(filePath) : posixPath.resolve(filePath);
+}
+
 function toPosixPath(filePath: string, platform: NodeJS.Platform): string {
   const forward = filePath.replaceAll("\\", "/");
   return platform === "win32"
@@ -149,7 +153,9 @@ function buildRuleMatcher(
   const fold = (text: string) => (options.platform === "win32" ? text.toLowerCase() : text);
   const matcher = globToRegExp(fold(anchored.replace(/\/+$/, "")));
   return (targetPath: string) => {
-    const parts = fold(toPosixPath(resolve(targetPath), options.platform)).split("/");
+    const parts = fold(
+      toPosixPath(resolveForPlatform(targetPath, options.platform), options.platform),
+    ).split("/");
     for (let end = parts.length; end > 1; end -= 1) {
       if (matcher.test(parts.slice(0, end).join("/"))) return true;
     }
@@ -341,7 +347,7 @@ export function claudeDenySetRows(options: {
     rows.push({
       status: "INFO",
       item: "edit-deny rule to keep",
-      detail: `keep Edit(/${toPosixPath(resolve(options.configFile), platform)}) in a deny list (user or managed settings); this row does not check it`,
+      detail: `keep Edit(/${toPosixPath(resolveForPlatform(options.configFile, platform), platform)}) in a deny list (user or managed settings); this row does not check it`,
     });
   }
   return rows;
@@ -402,7 +408,8 @@ async function readJsonFileOrEmpty(fs: FsPort, filePath: string): Promise<Record
 }
 
 function sameNormalizedPath(a: string, b: string, platform: NodeJS.Platform): boolean {
-  const norm = (filePath: string) => resolve(filePath).replaceAll("\\", "/").replace(/\/+$/, "");
+  const norm = (filePath: string) =>
+    resolveForPlatform(filePath, platform).replaceAll("\\", "/").replace(/\/+$/, "");
   return platform === "win32"
     ? norm(a).toLowerCase() === norm(b).toLowerCase()
     : norm(a) === norm(b);

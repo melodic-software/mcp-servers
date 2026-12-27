@@ -121,14 +121,36 @@ describe("mcp-register CLI", () => {
         "@melodic-software/cloud-delegate-mcp",
         "--allow-dispatch",
       ],
-      ["--name", "sql-write", "--requires-interactive-approval", "--", "node", "sql.mjs"],
     ]) {
       const blocked = makeIo();
       const blockedCode = await runCli(["register", "--harness", "codex", ...rawArgs], blocked.io);
       assert.equal(blockedCode, 1);
       assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
+      assert.ok(blocked.getStderr().includes("--read-only"));
       assert.equal(blocked.execCalls.length, 0);
     }
+
+    const explicitBlocked = makeIo();
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--name",
+          "sql-write",
+          "--requires-interactive-approval",
+          "--",
+          "node",
+          "sql.mjs",
+        ],
+        explicitBlocked.io,
+      ),
+      1,
+    );
+    assert.ok(explicitBlocked.getStderr().includes("--unsafe-allow-unverified-write"));
+    assert.equal(explicitBlocked.getStderr().includes("--read-only"), false);
+    assert.equal(explicitBlocked.execCalls.length, 0);
 
     const allowed = makeIo();
     const allowedCode = await runCli(
@@ -278,6 +300,31 @@ describe("mcp-register CLI", () => {
       1,
     );
     assert.ok(fromFileBlocked.getStdout().includes("BLOCKED:"));
+    assert.equal(fromFileBlocked.getStdout().includes("--read-only"), false);
+
+    for (const harness of ["codex", "antigravity", "json"] as const) {
+      const downgrade = makeIo({
+        descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+      });
+      assert.equal(
+        await runCli(
+          [
+            "register",
+            "--harness",
+            harness,
+            "--descriptor",
+            "/virtual/descriptor.json",
+            "--read-only",
+          ],
+          downgrade.io,
+        ),
+        1,
+      );
+      assert.match(downgrade.getStderr(), /Cannot use --read-only to downgrade/);
+      assert.ok(downgrade.getStderr().includes("--unsafe-allow-unverified-write"));
+      assert.equal(downgrade.execCalls.length, 0);
+      assert.equal(downgrade.files.size, 0);
+    }
 
     const fromFileClaude = makeIo({
       descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
@@ -314,6 +361,7 @@ describe("mcp-register CLI", () => {
       1,
     );
     assert.ok(omittedCapsBlocked.getStdout().includes("BLOCKED:"));
+    assert.ok(omittedCapsBlocked.getStdout().includes("--read-only"));
 
     const readOnlyDescriptor = JSON.stringify({
       name: "ro-stdio",

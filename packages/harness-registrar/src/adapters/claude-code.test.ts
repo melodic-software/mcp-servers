@@ -147,7 +147,17 @@ describe("claude-code inspection and hardening audit", () => {
   });
 
   it("matches Claude Code Edit/Bash permission syntax and platform managed-settings paths", () => {
-    assert.equal(claudeRuleCovers("//virtual/dir/**", "/virtual/dir/audit/x.jsonl"), true);
+    assert.equal(
+      claudeRuleCovers("//virtual/dir/**", "/virtual/dir/audit/x.jsonl", { platform: "linux" }),
+      true,
+    );
+    assert.equal(
+      claudeRuleCovers("//c/ProgramData/sql/**", "C:\\ProgramData\\SQL\\config.json", {
+        platform: "win32",
+        home: "C:\\ProgramData\\demo-home",
+      }),
+      true,
+    );
     assert.equal(claudeCoversCommand("Bash(claude mcp add*)", "claude mcp add-json"), true);
     assert.equal(claudeCoversCommand("Bash(claude mcp add:*)", "claude mcp add-json"), false);
 

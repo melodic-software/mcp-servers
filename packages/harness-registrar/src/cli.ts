@@ -182,6 +182,19 @@ function mergeTransportFlagOverrides(
     : { ...parsed.transport, headers: { ...parsed.transport.headers, ...headerOverrides } };
 }
 
+const UNDECLARED_READ_ONLY_HINT =
+  "Approval was required by fail-closed default because read-only capability was not declared. If this server only exposes read-only tools, re-run with --read-only instead of --unsafe-allow-unverified-write.";
+
+interface ResolvedApproval {
+  readonly requiresInteractiveApproval: boolean;
+  readonly fromUndeclaredDefault: boolean;
+}
+
+interface BuiltCliDescriptor {
+  readonly descriptor: ServerDescriptor;
+  readonly approvalFromUndeclaredDefault: boolean;
+}
+
 function assertSafetyFlagsConsistent(values: RegisterFlagValues): void {
   if (values["read-only"] && values["requires-interactive-approval"]) {
     throw new RegistrarError(
@@ -194,22 +207,37 @@ function assertSafetyFlagsConsistent(values: RegisterFlagValues): void {
 function resolveDescriptorApprovalRequirement(
   parsed: ServerDescriptor,
   values: RegisterFlagValues,
-): boolean {
-  if (values["requires-interactive-approval"]) return true;
-  if (values["read-only"]) return false;
+): ResolvedApproval {
   const declared = parsed.capabilities?.requiresInteractiveApproval;
-  if (declared === undefined) return true;
+  const declaredRequired = Boolean(declared);
+  if (declaredRequired && values["read-only"]) {
+    throw new RegistrarError(
+      "INVALID_OPTIONS",
+      "Cannot use --read-only to downgrade a descriptor declaring requiresInteractiveApproval: true. Re-run with --unsafe-allow-unverified-write to override explicitly.",
+    );
+  }
+  if (values["requires-interactive-approval"] || declaredRequired) {
+    return { requiresInteractiveApproval: true, fromUndeclaredDefault: false };
+  }
+  if (values["read-only"]) {
+    return { requiresInteractiveApproval: false, fromUndeclaredDefault: false };
+  }
+  if (declared === undefined) {
+    return { requiresInteractiveApproval: true, fromUndeclaredDefault: true };
+  }
   const hasStdioEnvOverride =
     parsed.transport.kind === "stdio" && values.env !== undefined && values.env.length > 0;
-  if (!declared && hasStdioEnvOverride) return true;
-  return declared;
+  if (hasStdioEnvOverride) {
+    return { requiresInteractiveApproval: true, fromUndeclaredDefault: true };
+  }
+  return { requiresInteractiveApproval: false, fromUndeclaredDefault: false };
 }
 
 async function loadDescriptorFromInput(
   values: RegisterFlagValues,
   passthrough: readonly string[],
   io: CliIo,
-): Promise<ServerDescriptor> {
+): Promise<BuiltCliDescriptor> {
   const source = values.descriptor ?? "";
   if (
     values.url !== undefined ||
@@ -233,7 +261,8 @@ async function loadDescriptorFromInput(
     );
   }
   const parsed = parseServerDescriptor(decoded);
-  const requiresInteractiveApproval = resolveDescriptorApprovalRequirement(parsed, values);
+  const { requiresInteractiveApproval, fromUndeclaredDefault } =
+    resolveDescriptorApprovalRequirement(parsed, values);
   const merged: ServerDescriptor = {
     ...parsed,
     ...(values.name === undefined ? {} : { name: values.name }),
@@ -242,20 +271,22 @@ async function loadDescriptorFromInput(
     capabilities: { ...parsed.capabilities, requiresInteractiveApproval },
   };
   validateDescriptor(merged);
-  return merged;
+  return { descriptor: merged, approvalFromUndeclaredDefault: fromUndeclaredDefault };
 }
 
 async function buildDescriptorFromFlags(
   values: RegisterFlagValues,
   passthrough: readonly string[],
   io: CliIo,
-): Promise<ServerDescriptor> {
+): Promise<BuiltCliDescriptor> {
   assertSafetyFlagsConsistent(values);
   if (values.descriptor !== undefined) {
     return loadDescriptorFromInput(values, passthrough, io);
   }
   const name = values.name ?? "";
   const requiresInteractiveApproval = !values["read-only"];
+  const approvalFromUndeclaredDefault =
+    !values["read-only"] && !values["requires-interactive-approval"];
   const optionalCommon = {
     ...(values.description === undefined ? {} : { description: values.description }),
     capabilities: { requiresInteractiveApproval },
@@ -269,23 +300,29 @@ async function buildDescriptorFromFlags(
       );
     }
     const headers = parseKeyValuePairs(values.header, "--header");
-    return createHttpDescriptor({
-      name,
-      url: values.url,
-      ...(headers === undefined ? {} : { headers }),
-      ...optionalCommon,
-    });
+    return {
+      descriptor: createHttpDescriptor({
+        name,
+        url: values.url,
+        ...(headers === undefined ? {} : { headers }),
+        ...optionalCommon,
+      }),
+      approvalFromUndeclaredDefault,
+    };
   }
 
   const { command, args } = resolveStdioCommand(values, passthrough);
   const env = parseKeyValuePairs(values.env, "--env");
-  return createStdioDescriptor({
-    name,
-    command,
-    args,
-    ...(env === undefined ? {} : { env }),
-    ...optionalCommon,
-  });
+  return {
+    descriptor: createStdioDescriptor({
+      name,
+      command,
+      args,
+      ...(env === undefined ? {} : { env }),
+      ...optionalCommon,
+    }),
+    approvalFromUndeclaredDefault,
+  };
 }
 
 function warnIgnoredFlags(
@@ -311,6 +348,44 @@ function writeNotices(plan: RegistrationPlan, io: CliIo): void {
   }
   for (const note of plan.notes) {
     io.stderr(`NOTE: ${note}\n`);
+  }
+}
+
+async function executeRegisterPlan(params: {
+  readonly registrar: Registrar;
+  readonly harness: HarnessId;
+  readonly descriptor: ServerDescriptor;
+  readonly options: RegisterOptions;
+  readonly approvalFromUndeclaredDefault: boolean;
+  readonly io: CliIo;
+}): Promise<number> {
+  const { registrar, harness, descriptor, options, approvalFromUndeclaredDefault, io } = params;
+  if (options.dryRun) {
+    const plan = await registrar.plan(harness, descriptor, options);
+    const enrichedPlan =
+      plan.blockedReason !== undefined && approvalFromUndeclaredDefault
+        ? { ...plan, notes: [...plan.notes, UNDECLARED_READ_ONLY_HINT] }
+        : plan;
+    io.stdout(formatPlan(enrichedPlan));
+    return enrichedPlan.blockedReason === undefined ? 0 : 1;
+  }
+
+  try {
+    const result = await registrar.apply(harness, descriptor, options);
+    writeNotices(result.plan, io);
+    if (result.output !== undefined) {
+      io.stdout(result.output);
+    }
+    return 0;
+  } catch (error) {
+    if (
+      approvalFromUndeclaredDefault &&
+      error instanceof RegistrarError &&
+      error.code === "UNVERIFIED_WRITE_HARNESS"
+    ) {
+      throw new RegistrarError(error.code, `${error.message} ${UNDECLARED_READ_ONLY_HINT}`);
+    }
+    throw error;
   }
 }
 
@@ -348,7 +423,11 @@ async function handleRegister(
   });
 
   const harness = parseHarness(values.harness, registrar);
-  const descriptor = await buildDescriptorFromFlags(values, passthrough, io);
+  const { descriptor, approvalFromUndeclaredDefault } = await buildDescriptorFromFlags(
+    values,
+    passthrough,
+    io,
+  );
   warnIgnoredFlags(values, descriptor, io);
   const wrapper = parseWrapperTokens(values.wrapper);
   const options: RegisterOptions = {
@@ -362,18 +441,14 @@ async function handleRegister(
     ...(values.disabled ? { disabled: true } : {}),
   };
 
-  if (options.dryRun) {
-    const plan = await registrar.plan(harness, descriptor, options);
-    io.stdout(formatPlan(plan));
-    return plan.blockedReason === undefined ? 0 : 1;
-  }
-
-  const result = await registrar.apply(harness, descriptor, options);
-  writeNotices(result.plan, io);
-  if (result.output !== undefined) {
-    io.stdout(result.output);
-  }
-  return 0;
+  return executeRegisterPlan({
+    registrar,
+    harness,
+    descriptor,
+    options,
+    approvalFromUndeclaredDefault,
+    io,
+  });
 }
 
 async function handleRemove(

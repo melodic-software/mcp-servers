@@ -311,10 +311,7 @@ describe("createCloudDelegateServer", () => {
 
 describe("createCloudDelegateDescriptor", () => {
   it("enforces requiresInteractiveApproval for allowDispatch, allowDelete, env, and custom args", () => {
-    assert.equal(
-      createCloudDelegateDescriptor().capabilities?.requiresInteractiveApproval,
-      undefined,
-    );
+    assert.equal(createCloudDelegateDescriptor().capabilities?.requiresInteractiveApproval, false);
     assert.equal(
       createCloudDelegateDescriptor({ allowDispatch: true }).capabilities
         ?.requiresInteractiveApproval,

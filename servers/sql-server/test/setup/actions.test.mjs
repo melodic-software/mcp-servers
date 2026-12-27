@@ -19,7 +19,11 @@ import { createInterface } from "node:readline";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createRegistrar, RegistrarError } from "@melodic-software/harness-registrar";
+import {
+  claudeConfigFile,
+  createRegistrar,
+  RegistrarError,
+} from "@melodic-software/harness-registrar";
 
 import { domainProtectedPaths, runSetup } from "../../skills/setup/scripts/check-setup.mjs";
 import { registrationDescriptor } from "../../skills/setup/scripts/launch-command.mjs";
@@ -471,6 +475,71 @@ describe("widening protection and multi-harness register action", () => {
     assert.equal(applied.status, 0, applied.stderr);
     assert.equal(box.execCalls.length, 1);
     assert.equal(box.execCalls[0].command, "codex");
+  });
+
+  it("refuses direct config edits when the unmodified claude-code adapter finds a matching registration", async () => {
+    const box = sandbox();
+    const { descriptor } = registrationDescriptor({
+      envNames: ["SQL_READER_USER", "SQL_READER_PASSWORD"],
+      nodePath: process.execPath,
+      entryPath: DEFAULT_ENTRY_PATH,
+      configPath: box.configPath,
+      stateDir: box.dirs.state,
+      environments: ["alpha"],
+    });
+    const storedPath = claudeConfigFile(box.env, box.dirs.home);
+    const readPaths = [];
+    const memoryFiles = new Map([
+      [
+        storedPath,
+        JSON.stringify({
+          mcpServers: {
+            "sql-server": {
+              type: "stdio",
+              command: descriptor.transport.command,
+              args: [...descriptor.transport.args],
+              env: descriptor.transport.env,
+            },
+          },
+        }),
+      ],
+    ]);
+    const realRegistrar = createRegistrar({
+      ports: {
+        exec: {
+          async exec() {
+            return { exitCode: 0, stdout: "", stderr: "" };
+          },
+        },
+        fs: {
+          async readFile(path) {
+            readPaths.push(path);
+            return memoryFiles.get(path);
+          },
+          async writeFileAtomic() {},
+          async removePath() {
+            return false;
+          },
+        },
+        env: { homedir: () => box.dirs.home },
+      },
+    });
+    box.deps.registrar = realRegistrar;
+
+    const before = sha(box.configPath);
+    const added = await addBeta(box, "--yes");
+    assert.equal(added.status, 0, added.stderr);
+    assert.equal(sha(box.configPath), before);
+    assert.match(added.stdout, /^A registration names this config/m);
+    assert.ok(readPaths.includes(storedPath));
+    assert.ok(readPaths.some((path) => path.startsWith(box.dirs.project)));
+
+    const check = await box.run("check");
+    assert.equal(check.status, 0, check.stdout);
+    assert.match(
+      check.stdout,
+      /^PASS {2}registration sql-server: user entry in .* names this config/m,
+    );
   });
 
   it("finds registrations naming the config through aliases or --config=", async () => {
