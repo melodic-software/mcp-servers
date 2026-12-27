@@ -14,6 +14,7 @@
       "zizmor"
     ],
     "affectedTestCommand": "npm run build && npm run typecheck && npm test && npm run check:agnostic",
+    "prePrCommand": "bash scripts/pre-pr-check.sh",
     "runChecks": {
       "biomeMode": "auto",
       "commentLintMaxFindings": 0
