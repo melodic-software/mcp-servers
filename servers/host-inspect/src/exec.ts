@@ -150,6 +150,9 @@ export async function runSshProbe(
   target: TargetConfig,
   remoteCommand: string,
 ): Promise<ExecResult> {
+  if (target.transport === "wsl-exec") {
+    return await runWslExecProbe(exec, target, remoteCommand);
+  }
   const args = buildSshArgs(target, remoteCommand);
   return await exec.execFile(target.sshCommand, args, { timeoutMs: target.timeoutMs });
 }
@@ -166,7 +169,7 @@ async function runWslExecProbe(
   return await exec.execFile(
     wslCommand,
     ["-d", target.wslDistro, "--exec", "sh", "-lc", remoteCommand],
-    { timeoutMs: target.timeoutMs },
+    { timeoutMs: target.timeoutMs, env: { WSL_UTF8: "1" } },
   );
 }
 
@@ -175,10 +178,14 @@ export async function runRemotePosixProbe(
   target: TargetConfig,
   remoteCommand: string,
 ): Promise<ExecResult> {
-  if (target.transport === "wsl-exec") {
-    return await runWslExecProbe(exec, target, remoteCommand);
-  }
   return await runSshProbe(exec, target, remoteCommand);
+}
+
+function firstNonEmptyLine(text: string): string | undefined {
+  return text
+    .trim()
+    .split(/\r?\n/)
+    .find((line) => line.trim() !== "");
 }
 
 export function formatExecError(result: ExecResult): string {
@@ -188,10 +195,7 @@ export function formatExecError(result: ExecResult): string {
   if (result.truncated) {
     return "Probe output exceeded maximum buffer limit and was truncated.";
   }
-  const detail = result.stderr
-    .trim()
-    .split(/\r?\n/)
-    .find((line) => line.trim() !== "");
+  const detail = firstNonEmptyLine(result.stderr) ?? firstNonEmptyLine(result.stdout);
   if (detail !== undefined) {
     return detail;
   }

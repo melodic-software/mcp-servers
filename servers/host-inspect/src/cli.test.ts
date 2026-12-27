@@ -276,6 +276,76 @@ describe("host-inspect-cli", () => {
     );
   });
 
+  it("isolates a rejected ExecPort per target so healthy targets still succeed with exit 0", async () => {
+    const exec: ExecPort = {
+      async execFile(file) {
+        if (file === "wsl.exe") {
+          throw new Error("spawn wsl.exe ENOENT");
+        }
+        return {
+          stdout:
+            "===REPO===\t/srv/repos/github.com/acme/widget\t0\tok\tfeat/ok\torigin/feat/ok\t0\t0\t1\t0\n",
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+
+    const cap = captureIo();
+    const code = await runCli(
+      ["workspaces", "--format", "preflight-v1", "--repo-slug", "acme/widget"],
+      { config: sampleConfig(), exec, io: cap.io },
+    );
+
+    assert.equal(code, 0);
+    const decoded = JSON.parse(cap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.equal(decoded.workspaces.length, 1);
+    assert.equal(decoded.workspaces[0]?.host, "peer-box");
+    assert.equal(decoded.failures.length, 1);
+    assert.deepEqual(decoded.failures[0], {
+      source: "dev-wsl",
+      reason: "spawn wsl.exe ENOENT",
+    });
+  });
+
+  it("matches repo-name fallback strictly below configured roots and reports underivable worktrees in failures", async () => {
+    const exec: ExecPort = {
+      async execFile() {
+        return {
+          stdout: [
+            "===REPO===\t/srv/worktrees/other-repo/feat-branch\t1\tok\tfeat/other\t\t0\t0\t1\t",
+            "===REPO===\t/srv/worktrees/feat-one\t1\tok\tfeat/one\t\t0\t0\t1\t",
+            "",
+          ].join("\n"),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+
+    const cap = captureIo();
+    const code = await runCli(
+      [
+        "workspaces",
+        "--format",
+        "preflight-v1",
+        "--target",
+        "dev-wsl",
+        "--repo-slug",
+        "acme/worktrees",
+      ],
+      { config: sampleConfig(), exec, io: cap.io },
+    );
+
+    assert.equal(code, 0);
+    const decoded = JSON.parse(cap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.equal(decoded.workspaces.length, 0);
+    assert.equal(decoded.failures.length, 1);
+    assert.match(decoded.failures[0]?.reason ?? "", /1 workspace\(s\) omitted from --repo-slug/);
+  });
+
   it("returns exit 1 when an unknown --target is requested", async () => {
     const cap = captureIo();
     const code = await runCli(["workspaces", "--target", "does-not-exist"], {
