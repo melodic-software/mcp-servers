@@ -260,7 +260,7 @@ describe("createCloudDelegateService", () => {
     ]);
   });
 
-  it("includes gh run download fallback hint when fetching run artifact without ConsolePort", async () => {
+  it("includes gh run download fallback hint when fetching run artifact without ConsolePort or GitHub binary download", async () => {
     const { port } = createStubGitHubPort();
     const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
     await assert.rejects(
@@ -275,6 +275,219 @@ describe("createCloudDelegateService", () => {
         err instanceof CloudDelegateError &&
         err.code === "PRECONDITION_FAILED" &&
         (err.hint ?? "").includes("gh run download 4001 -R acme/demo-app"),
+    );
+  });
+
+  it("degrades transparently to gh-fallback on console connection errors across all console-backed operations", async () => {
+    const { port, calls } = createStubGitHubPort("in_progress");
+    const ghWithFetch: GitHubPort = {
+      ...port,
+      async fetchRunArtifactText(req) {
+        calls.push(`gh.fetchRunArtifact:${req.runId}:${req.artifactId}:${req.entry ?? ""}`);
+        return '{"ok":true}';
+      },
+    };
+    const econnRefused = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:43110"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    const unreachableConsole: ConsolePort = {
+      async dispatchWorkflow() {
+        throw econnRefused;
+      },
+      async cancelRun() {
+        throw econnRefused;
+      },
+      async deleteRun() {
+        throw econnRefused;
+      },
+      async listRunArtifacts() {
+        throw econnRefused;
+      },
+      async fetchRunArtifactText() {
+        throw econnRefused;
+      },
+      async awaitConsoleEvent() {
+        throw econnRefused;
+      },
+    };
+
+    const service = createCloudDelegateService({
+      config: BASE_CONFIG,
+      github: ghWithFetch,
+      console: unreachableConsole,
+    });
+
+    const dispatched = await service.dispatchWorkflow({
+      repository: "acme/demo-app",
+      workflow: "on-ad-hoc-agent.yml",
+    });
+    assert.equal(dispatched.via, "github");
+    assert.equal(dispatched.transport, "gh-fallback");
+    assert.match(dispatched.fallbackReason ?? "", /ECONNREFUSED/);
+
+    const waited = await service.awaitEvent({
+      repository: "acme/demo-app",
+      kind: "run",
+      id: 4001,
+      fetchStatusAfter: false,
+      preCheckTerminal: false,
+    });
+    assert.equal(waited.transport, "gh-fallback");
+    assert.match(waited.fallbackReason ?? "", /ECONNREFUSED/);
+
+    const listed = await service.listArtifacts({
+      repository: "acme/demo-app",
+      kind: "run",
+      id: 4001,
+    });
+    assert.equal(listed[0]?.id, "3");
+
+    const fetched = await service.fetchArtifact({
+      repository: "acme/demo-app",
+      kind: "run",
+      id: 4001,
+      artifactId: 3,
+      entry: "summary.json",
+    });
+    assert.equal(fetched.content, '{"ok":true}');
+    assert.equal(fetched.transport, "gh-fallback");
+    assert.match(fetched.fallbackReason ?? "", /ECONNREFUSED/);
+
+    const cancelled = await service.cancelRun({ repository: "acme/demo-app", runId: 4001 });
+    assert.equal(cancelled.via, "github");
+    assert.equal(cancelled.transport, "gh-fallback");
+
+    const deleted = await service.deleteRun({ repository: "acme/demo-app", runId: 4001 });
+    assert.equal(deleted.via, "github");
+    assert.equal(deleted.transport, "gh-fallback");
+
+    assert.ok(calls.includes("gh.fetchRunArtifact:4001:3:summary.json"));
+    assert.ok(calls.includes("gh.watchRun:4001"));
+    assert.ok(calls.includes("gh.cancel:4001"));
+    assert.ok(calls.includes("gh.delete:4001"));
+  });
+
+  it("does NOT fall back when a live console returns HTTP 4xx/5xx validation or auth errors", async () => {
+    const { port, calls } = createStubGitHubPort("in_progress");
+    const liveConsoleHttpError = new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      "Console dispatch failed with HTTP 400: unknown input key",
+    );
+    const liveConsole: ConsolePort = {
+      async dispatchWorkflow() {
+        throw liveConsoleHttpError;
+      },
+      async cancelRun() {
+        throw new CloudDelegateError("UPSTREAM_FAILED", "Console cancel-run failed with HTTP 403");
+      },
+      async deleteRun() {
+        throw new CloudDelegateError("UPSTREAM_FAILED", "Console delete run failed with HTTP 500");
+      },
+      async listRunArtifacts() {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          "Console list artifacts failed with HTTP 403",
+        );
+      },
+      async fetchRunArtifactText() {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          "Console artifact media failed with HTTP 404",
+        );
+      },
+      async awaitConsoleEvent() {
+        throw new CloudDelegateError("UPSTREAM_FAILED", "Console /api/events failed with HTTP 403");
+      },
+    };
+    const service = createCloudDelegateService({
+      config: BASE_CONFIG,
+      github: port,
+      console: liveConsole,
+    });
+
+    await assert.rejects(
+      () =>
+        service.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+        }),
+      (err: unknown) => err === liveConsoleHttpError,
+    );
+    await assert.rejects(
+      () => service.cancelRun({ repository: "acme/demo-app", runId: 4001 }),
+      /HTTP 403/,
+    );
+    await assert.rejects(
+      () => service.deleteRun({ repository: "acme/demo-app", runId: 4001 }),
+      /HTTP 500/,
+    );
+    await assert.rejects(
+      () => service.listArtifacts({ repository: "acme/demo-app", kind: "run", id: 4001 }),
+      /HTTP 403/,
+    );
+    await assert.rejects(
+      () =>
+        service.fetchArtifact({
+          repository: "acme/demo-app",
+          kind: "run",
+          id: 4001,
+          artifactId: 3,
+        }),
+      /HTTP 404/,
+    );
+    await assert.rejects(
+      () =>
+        service.awaitEvent({
+          repository: "acme/demo-app",
+          kind: "run",
+          id: 4001,
+          preCheckTerminal: false,
+        }),
+      /HTTP 403/,
+    );
+    assert.deepEqual(calls, []);
+  });
+
+  it("rejects prompt/task/instructions inputs exceeding 4,000 characters fail-fast before dispatch or issue creation", async () => {
+    const { port, calls } = createStubGitHubPort();
+    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const exactMax = "a".repeat(4_000);
+    const tooLong = "a".repeat(4_001);
+
+    const ok = await service.dispatchWorkflow({
+      repository: "acme/demo-app",
+      workflow: "on-ad-hoc-agent.yml",
+      inputs: { prompt: exactMax },
+    });
+    assert.equal(ok.workflowRunId, 4001);
+
+    await assert.rejects(
+      () =>
+        service.dispatchWorkflow({
+          repository: "acme/demo-app",
+          workflow: "on-ad-hoc-agent.yml",
+          inputs: { prompt: tooLong },
+        }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError && err.code === "USAGE" && err.message.includes("4000"),
+    );
+
+    await assert.rejects(
+      () =>
+        service.delegateIssue({
+          repository: "acme/demo-app",
+          title: "Should fail before issue creation",
+          body: "",
+          workflow: "on-ad-hoc-agent.yml",
+          inputs: { instructions: tooLong },
+        }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
+    );
+    assert.deepEqual(
+      calls.filter((c) => c.startsWith("gh.createIssue:")),
+      [],
     );
   });
 

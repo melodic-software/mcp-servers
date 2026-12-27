@@ -1,10 +1,67 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { deflateRawSync } from "node:zlib";
 
+import { extractSafeZipEntries, normalizeSafeZipEntryPath } from "./artifact-zip.ts";
 import { createHttpConsolePort } from "./console-port.ts";
 import { CloudDelegateError } from "./errors.ts";
 import { createGhGitHubPort } from "./github-port.ts";
 import type { ExecPort, FetchPort } from "./port-types.ts";
+
+function buildTestZip(
+  entries: readonly {
+    readonly name: string;
+    readonly content: string | Uint8Array;
+    readonly deflate?: boolean;
+  }[],
+): Buffer {
+  const localChunks: Buffer[] = [];
+  const centralChunks: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const rawBuf =
+      typeof entry.content === "string"
+        ? Buffer.from(entry.content, "utf8")
+        : Buffer.from(entry.content);
+    const dataBuf = entry.deflate ? deflateRawSync(rawBuf) : rawBuf;
+    const method = entry.deflate ? 8 : 0;
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(dataBuf.length, 18);
+    local.writeUInt32LE(rawBuf.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+    localChunks.push(local, dataBuf);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(dataBuf.length, 20);
+    central.writeUInt32LE(rawBuf.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centralChunks.push(central);
+
+    offset += local.length + dataBuf.length;
+  }
+
+  const centralBuf = Buffer.concat(centralChunks);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localChunks, centralBuf, eocd]);
+}
 
 describe("createGhGitHubPort", () => {
   it("dispatches workflows with return_run_details=true and parses run metadata", async () => {
@@ -284,6 +341,161 @@ describe("createGhGitHubPort", () => {
           timeoutSeconds: 5,
         }),
       isUpstreamJsonFailure,
+    );
+  });
+
+  it("uses gh event listen for PR-linked workflow runs and falls back to gh run watch otherwise", async () => {
+    const mutableSeen: string[][] = [];
+    const exec: ExecPort = {
+      async execFile(_cmd, args) {
+        mutableSeen.push([...args]);
+        if (args[0] === "api" && args[1] === "/repos/acme/demo-app/actions/runs/501") {
+          return {
+            stdout: JSON.stringify({ id: 501, pull_requests: [{ number: 42 }] }),
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "event" && args[1] === "listen") {
+          return {
+            stdout: `${JSON.stringify({ type: "com.github.pull_request.check_suite.status.changed.v1" })}\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        return { stdout: JSON.stringify({ id: 502, pull_requests: [] }), stderr: "", exitCode: 0 };
+      },
+    };
+    const port = createGhGitHubPort({ exec });
+
+    const prLinked = await port.watchRun({
+      repository: "acme/demo-app",
+      runId: 501,
+      timeoutSeconds: 30,
+    });
+    assert.equal(prLinked.timedOut, false);
+    assert.deepEqual(prLinked.event, {
+      type: "com.github.pull_request.check_suite.status.changed.v1",
+    });
+    assert.ok(
+      mutableSeen.some(
+        (a) =>
+          a[0] === "event" &&
+          a[1] === "listen" &&
+          a.includes("https://github.com/acme/demo-app/pull/42"),
+      ),
+    );
+
+    const standalone = await port.watchRun({
+      repository: "acme/demo-app",
+      runId: 502,
+      timeoutSeconds: 30,
+    });
+    assert.equal(standalone.timedOut, false);
+    assert.deepEqual(standalone.event, { source: "gh-run-watch", runId: 502 });
+    assert.ok(mutableSeen.some((a) => a[0] === "run" && a[1] === "watch" && a[2] === "502"));
+  });
+
+  it("downloads and extracts run artifact ZIPs via gh api while rejecting path traversal and oversized payloads", async () => {
+    const validZip = buildTestZip([
+      { name: "nested/report.md", content: "# Run Summary\nAll green", deflate: true },
+      { name: "metrics.json", content: '{"ok":true}' },
+    ]);
+    const traversalZip = buildTestZip([{ name: "../escape.txt", content: "bad" }]);
+
+    const port = createGhGitHubPort({
+      exec: {
+        async execFile(_cmd, args) {
+          if ((args.at(-1) ?? "").includes("/artifacts")) {
+            return {
+              stdout: JSON.stringify([
+                {
+                  artifacts: [
+                    { id: 701, name: "valid-bundle", size_in_bytes: validZip.length },
+                    { id: 702, name: "traversal-bundle", size_in_bytes: traversalZip.length },
+                    { id: 703, name: "huge-bundle", size_in_bytes: 50 * 1024 * 1024 },
+                  ],
+                },
+              ]),
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return { stdout: "{}", stderr: "", exitCode: 0 };
+        },
+        async execFileBuffer(_cmd, args) {
+          const endpoint = args.at(-1) ?? "";
+          if (endpoint.endsWith("/artifacts/701/zip")) {
+            return { stdout: validZip, stderr: "", exitCode: 0 };
+          }
+          if (endpoint.endsWith("/artifacts/702/zip")) {
+            return { stdout: traversalZip, stderr: "", exitCode: 0 };
+          }
+          return { stdout: Buffer.alloc(0), stderr: "not found", exitCode: 1 };
+        },
+      },
+    });
+
+    assert.equal(
+      await port.fetchRunArtifactText?.({
+        repository: "acme/demo-app",
+        runId: 55,
+        artifactId: 701,
+      }),
+      "# Run Summary\nAll green",
+    );
+    assert.equal(
+      await port.fetchRunArtifactText?.({
+        repository: "acme/demo-app",
+        runId: 55,
+        artifactId: 701,
+        entry: "metrics.json",
+      }),
+      '{"ok":true}',
+    );
+
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 701,
+          entry: "../etc/passwd",
+        }) ?? Promise.resolve(""),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "USAGE",
+    );
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 702,
+        }) ?? Promise.resolve(""),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        /path-traversal/i.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 703,
+        }) ?? Promise.resolve(""),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        /exceeds download cap/i.test(err.message),
+    );
+
+    assert.equal(normalizeSafeZipEntryPath("a/b/c.txt"), "a/b/c.txt");
+    assert.equal(normalizeSafeZipEntryPath("/abs/path.txt"), null);
+    assert.equal(normalizeSafeZipEntryPath("C:\\win\\path.txt"), null);
+    assert.equal(normalizeSafeZipEntryPath("a/../b.txt"), null);
+    assert.throws(
+      () => extractSafeZipEntries(validZip, { maxEntryBytes: 5 }),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "UPSTREAM_FAILED",
     );
   });
 });

@@ -6,12 +6,31 @@ interface ExecResult {
   readonly aborted?: boolean | undefined;
 }
 
+export type CloudDelegateTransport = "console" | "github" | "gh-fallback";
+
+export interface ExecBinaryResult {
+  readonly stdout: Buffer;
+  readonly stderr: string;
+  readonly exitCode: number;
+  readonly timedOut?: boolean | undefined;
+  readonly aborted?: boolean | undefined;
+}
+
 export interface ExecPort {
   execFile(
     command: string,
     args: readonly string[],
     options: { readonly timeoutMs: number; readonly signal?: AbortSignal | undefined },
   ): Promise<ExecResult>;
+  execFileBuffer?(
+    command: string,
+    args: readonly string[],
+    options: {
+      readonly timeoutMs: number;
+      readonly maxBufferBytes?: number | undefined;
+      readonly signal?: AbortSignal | undefined;
+    },
+  ): Promise<ExecBinaryResult>;
 }
 
 export type FetchPort = (url: string, init?: RequestInit) => Promise<Response>;
@@ -28,6 +47,8 @@ export interface DispatchWorkflowResult {
   readonly runUrl?: string | undefined;
   readonly htmlUrl?: string | undefined;
   readonly via: "github" | "console";
+  readonly transport?: CloudDelegateTransport | undefined;
+  readonly fallbackReason?: string | undefined;
 }
 
 interface CreateIssueRequest {
@@ -98,6 +119,8 @@ interface AwaitEventRequest {
 export interface AwaitEventResult {
   readonly timedOut: boolean;
   readonly event: unknown;
+  readonly transport?: CloudDelegateTransport | undefined;
+  readonly fallbackReason?: string | undefined;
 }
 
 interface RepositoryMetadata {
@@ -154,6 +177,12 @@ export interface GitHubPort {
     readonly repository: string;
     readonly runId: number;
   }): Promise<readonly ArtifactSummary[]>;
+  fetchRunArtifactText?(request: {
+    readonly repository: string;
+    readonly runId: number;
+    readonly artifactId: number;
+    readonly entry?: string | undefined;
+  }): Promise<string>;
   awaitEvent(request: AwaitEventRequest): Promise<AwaitEventResult>;
   watchRun(request: {
     readonly repository: string;

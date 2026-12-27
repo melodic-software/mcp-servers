@@ -214,7 +214,7 @@ export function createCloudDelegateServer(
     "fetch_cloud_artifact",
     {
       description:
-        "Reads the text content of an issue artifact, pull request artifact, or console-backed Actions run artifact.",
+        "Reads the text content of an issue artifact, pull request artifact, or Actions workflow run artifact (via local console when reachable, with automatic gh zip fallback).",
       inputSchema: {
         repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
         kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
@@ -227,7 +227,7 @@ export function createCloudDelegateServer(
         entry: z
           .string()
           .optional()
-          .describe("Optional zip entry path when reading a console-backed run artifact."),
+          .describe("Optional zip entry path when reading an Actions run artifact."),
         maxChars: z
           .number()
           .int()
@@ -466,3 +466,4 @@ export {
   type GetCloudStatusInput,
   type ListCloudArtifactsInput,
 } from "./core.ts";
+export { MAX_PROMPT_CHARS } from "./dispatch-context.ts";
