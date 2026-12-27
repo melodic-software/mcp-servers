@@ -5,12 +5,15 @@ import {
   USAGE_ALLOWANCE,
 } from "./repository-facts.ts";
 
+export const DISPATCH_TOOL_NAME = "dispatch_cloud_workflow";
+
 const REFUSAL_CODE = Object.freeze({
   notEnabled: "NOT_ENABLED",
   notInstalled: "NOT_INSTALLED",
   stateUnknown: "STATE_UNKNOWN",
   apiReserveReached: "API_RESERVE_REACHED",
   usageAllowanceExhausted: "USAGE_ALLOWANCE_EXHAUSTED",
+  publicStartsOff: "PUBLIC_STARTS_OFF",
   contextRepositoriesOff: "CONTEXT_REPOSITORIES_OFF",
   runLimitReached: "RUN_LIMIT_REACHED",
   changesNotAllowed: "CHANGES_NOT_ALLOWED",
@@ -41,6 +44,7 @@ interface BoundedRunRequest extends RunRequest {
   readonly facts: Reading<RepositoryFacts>;
   readonly activeRuns: Reading<number | undefined>;
   readonly maxActiveRuns: number;
+  readonly publicStartsEnabled: boolean;
 }
 
 interface ReadonlyRunRequest extends BoundedRunRequest {
@@ -131,6 +135,29 @@ function findRepositoryRefusals(facts: RepositoryFacts, request: RunRequest): re
   ];
 }
 
+function findPublicTargetRefusals(
+  visibility: string | undefined,
+  { publicStartsEnabled }: BoundedRunRequest,
+): readonly Refusal[] {
+  if (publicStartsEnabled || visibility !== REPOSITORY_VISIBILITY.public) return [];
+  return [
+    {
+      code: REFUSAL_CODE.publicStartsOff,
+      message: `This repository is public, so anyone can read the task and the result. Starts that no person approves are turned off for it. ${DISPATCH_TOOL_NAME} (CLI: dispatch), which a person approves, still works for this repository if it is turned on.`,
+    },
+  ];
+}
+
+function findBoundedRepositoryRefusals(
+  facts: RepositoryFacts,
+  request: BoundedRunRequest,
+): readonly Refusal[] {
+  return [
+    ...findPublicTargetRefusals(facts.visibility, request),
+    ...findRepositoryRefusals(facts, request),
+  ];
+}
+
 function findActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
   const { activeRuns, maxActiveRuns } = request;
   if (!activeRuns.known) return [stateUnknown("the active runs", activeRuns.detail)];
@@ -181,16 +208,19 @@ function findChangePermissionRefusals(facts: RepositoryFacts): readonly Refusal[
 
 function findReadonlyFactsRefusals(request: ReadonlyRunRequest): readonly Refusal[] {
   const { facts, usesContextRepositories, visibility } = request;
-  if (facts.known) return findRepositoryRefusals(facts.value, request);
+  if (facts.known) return findBoundedRepositoryRefusals(facts.value, request);
   const needsNoRules = visibility === REPOSITORY_VISIBILITY.public && !usesContextRepositories;
-  return needsNoRules ? [] : [factsUnknown(facts.detail)];
+  return [
+    ...findPublicTargetRefusals(visibility, request),
+    ...(needsNoRules ? [] : [factsUnknown(facts.detail)]),
+  ];
 }
 
 function findDraftPrFactsRefusals(request: DraftPrRunRequest): readonly Refusal[] {
   const { facts, openChanges, startedDrafts } = request;
   if (!facts.known) return [factsUnknown(facts.detail)];
   return [
-    ...findRepositoryRefusals(facts.value, request),
+    ...findBoundedRepositoryRefusals(facts.value, request),
     ...findChangePermissionRefusals(facts.value),
     ...findChangeLimitRefusals(facts.value, openChanges, startedDrafts),
   ];

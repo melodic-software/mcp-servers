@@ -42,14 +42,15 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
   "readonlyRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1 },
   "draftPrRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1 },
   "factsCommand": ["my-facts-command", "--repo"],
-  "apiReserve": 500
+  "apiReserve": 500,
+  "publicStartsEnabled": false
 }
 ```
 
 - `runCheckIntervalSeconds` (5–300, default 30) spaces the status checks described under [Waiting](#waiting).
 - `allowedWorkflows` defaults to `[]` (fail-closed) when omitted or set to `[]`, gating explicit workflow dispatches (`dispatch` and `delegate --workflow`). `delegate --trigger-label` applies repository labels to the created issue. `allowedWorkflows` does not cover them, but the rules in [Refusals](#refusals) do.
 - `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
-- `readonlyRun`, `draftPrRun`, `factsCommand` and `apiReserve` are described under [Starting runs](#starting-runs).
+- `readonlyRun`, `draftPrRun`, `factsCommand`, `apiReserve` and `publicStartsEnabled` are described under [Starting runs](#starting-runs).
 - An unknown top-level key gives a warning on stderr. An unknown key inside `readonlyRun` or `draftPrRun` is an error.
 - The MCP server reads the config once, at startup. Restart it after a change. The CLI reads it on every call.
 - When no config file exists at the default path, the server starts cleanly with an empty allowlist (all repo-scoped calls fail closed). If an explicit `CLOUD_DELEGATE_CONFIG` or `--config` path is missing or invalid, startup fails immediately.
@@ -63,9 +64,11 @@ Two tools start a cloud agent in one fixed mode. The mode is a constant in the c
 | `start_readonly_cloud_run` | `start-readonly` | `readonly` | `readonlyRun` |
 | `start_draft_pr_cloud_run` | `start-draft-pr` | `draft-pr` | `draftPrRun` |
 
-Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again.
+Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again. If no clear answer comes back, for example after a timeout, the call fails and says that the run may have started. Look for it on GitHub before you start it again.
 
 **Your workflow is the real limit.** These tools only pass a mode to the workflow you name. Confirm that it accepts the inputs `task_instructions` and `mode`, and that it limits a `readonly` run to reading and a `draft-pr` run to opening a draft. The checks here prevent mistakes. They do not stop a determined caller, who can edit the config, add an opt-in flag or call `gh` directly.
+
+**A start sends text out of your machine.** The whole `task` goes to GitHub as a workflow input. The run can repeat it in its logs, artifacts and pull request. On a public repository, assume that anyone can read all of that. An agent misled by hidden instructions can put local text, such as file contents or secrets, into a task, and no person sees it first. So these tools refuse public repositories unless you set `publicStartsEnabled` to `true`. The setting does not check what a task contains: turn it on only if you accept that risk. `dispatch`, where a person approves each call, works on public repositories either way.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -75,6 +78,7 @@ Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepo
 | `.maxActivePerRepository` | 1 (up to 30) | Active runs of that workflow at which a new start is refused |
 | `factsCommand` | absent | A command that prints facts about a repository. The repository is added as its last argument, and no shell is used |
 | `apiReserve` | 500 | GitHub REST calls to keep free. `0` turns the check off |
+| `publicStartsEnabled` | `false` | Whether both start tools may start runs on public repositories |
 
 `factsCommand` must print one JSON object. Extra fields are ignored:
 
@@ -94,7 +98,7 @@ Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepo
 - `usageAllowance`: `available`, `exhausted` or `unknown`. It matters only for repositories that are not public.
 - `changesAllowed`: `false` refuses draft pull request runs. `null` means not stated, so the cloud decides.
 
-Without `factsCommand`, read-only runs start only on public repositories and without context repositories, and draft pull request runs are always refused.
+Without `factsCommand`, read-only runs start only on public repositories, with `publicStartsEnabled` on and without context repositories, and draft pull request runs are always refused.
 
 ### Refusals
 
@@ -117,6 +121,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 | `NOT_ENABLED` | The setting or opt-in is off | everything that starts or changes something |
 | `API_RESERVE_REACHED` | Fewer REST calls are left than `apiReserve`. `retryAt` holds the reset time | starts, `dispatch`, `delegate` |
 | `USAGE_ALLOWANCE_EXHAUSTED` | The allowance for non-public repositories is used up | starts, `dispatch`, `delegate` |
+| `PUBLIC_STARTS_OFF` | The repository is public and `publicStartsEnabled` is not `true` | starts |
 | `CONTEXT_REPOSITORIES_OFF` | The repository's runs may not read other repositories | starts, `dispatch`, `delegate` |
 | `NOT_INSTALLED` | The repository does not have the configured workflow | starts |
 | `RUN_LIMIT_REACHED` | `maxActivePerRepository` is reached | starts |
@@ -131,7 +136,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 - The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`.
 - `delegate` refuses `--ref`, `--input`, `--context-repo`, `--prefetch-url` and `--issue-number-key` without `--workflow`, because nothing would receive them.
 - The run count covers the newest 30 runs of the workflow, in any mode.
-- One MCP server makes the starts on a repository one at a time. It also counts a run it started until GitHub lists it, for up to two minutes: GitHub does not say how late its list can be, and a run that never appears must not hold its place for long.
+- One MCP server makes the starts on a repository one at a time. It also counts a run it started until GitHub lists it, for up to two minutes: GitHub does not say how late its list can be, and a run that never appears must not hold its place for long. A start without a clear answer counts for the same two minutes. One that GitHub refused, or that was never sent, does not count.
 - For `start-draft-pr`, `changeLimit` also counts the unfinished draft pull request runs that this server started. Such a run takes two places from when it opens its pull request until it ends.
 - These limits hold only within one server process. Starts from other processes and machines, including separate CLI calls, can still pass them together, in any number. The limit across them is a `concurrency` group in your workflow.
 

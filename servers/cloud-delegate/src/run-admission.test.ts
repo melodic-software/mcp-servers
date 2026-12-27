@@ -182,6 +182,23 @@ describe("refused starts and delegations", () => {
     assert.deepEqual(consoleCalls, []);
   });
 
+  it("leaves dispatch and delegate alone where public starts are off", async () => {
+    const { service, consoleCalls } = openService({
+      config: { ...CONFIG, publicStartsEnabled: false },
+      optIns: OPT_INS,
+    });
+    const { readonlyRun, draftPrRun } = await service.describeTarget(DISPATCH);
+    for (const { reasons } of [readonlyRun, draftPrRun]) {
+      assert.deepEqual(
+        reasons.map((reason) => reason.code),
+        ["PUBLIC_STARTS_OFF"],
+      );
+    }
+    await service.dispatchWorkflow(DISPATCH);
+    await service.delegateIssue({ ...ISSUE, workflow: TEST_WORKFLOW });
+    assert.deepEqual(consoleCalls, ["dispatch", "dispatch"]);
+  });
+
   it("cancels while the API reserve is reached", async () => {
     const { service, consoleCalls } = openService({
       config: { ...CONFIG, apiReserve: 500 },

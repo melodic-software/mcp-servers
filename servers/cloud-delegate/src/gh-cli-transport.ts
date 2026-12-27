@@ -5,6 +5,8 @@ import { CloudDelegateError } from "./errors.ts";
 import type { ExecPort } from "./port-types.ts";
 
 const MAX_EXEC_BUFFER_BYTES = 16 * 1024 * 1024;
+const GH_AUTH_REQUIRED_EXIT_CODE = 4;
+const GH_CLIENT_ERROR = /^gh: (?:.*\()?HTTP 4\d{2}\)?(?:\r?\n|$)/;
 
 function toBinaryExecResult(
   error: ExecFileException | null,
@@ -57,6 +59,7 @@ export const nodeExecPort: ExecPort = {
             exitCode: code,
             timedOut: !aborted && Boolean(error.killed),
             aborted,
+            notStarted: error.syscall?.startsWith("spawn"),
           });
         },
       );
@@ -148,7 +151,19 @@ export function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-export function formatGhFailure(args: readonly string[], detail: string): CloudDelegateError {
+function isRefusedOrUnsent(result: Awaited<ReturnType<ExecPort["execFile"]>>): boolean {
+  return (
+    Boolean(result.notStarted) ||
+    result.exitCode === GH_AUTH_REQUIRED_EXIT_CODE ||
+    GH_CLIENT_ERROR.test(result.stderr)
+  );
+}
+
+export function formatGhFailure(
+  args: readonly string[],
+  detail: string,
+  noEffect = false,
+): CloudDelegateError {
   const lower = detail.toLowerCase();
   if (args[0] === "pr-artifact" && lower.includes("unknown command")) {
     return new CloudDelegateError(
@@ -171,7 +186,8 @@ export function formatGhFailure(args: readonly string[], detail: string): CloudD
       "Upgrade to a GitHub CLI build with Issue Artifacts support.",
     );
   }
-  return new CloudDelegateError("UPSTREAM_FAILED", `gh ${args[0] ?? ""} failed: ${detail}`);
+  const message = `gh ${args[0] ?? ""} failed: ${detail}`;
+  return new CloudDelegateError("UPSTREAM_FAILED", message, undefined, { noEffect });
 }
 
 export interface GhRunner {
@@ -215,7 +231,7 @@ export function createGhRunner(options: {
       }
       if (res.exitCode !== 0) {
         const detail = res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`;
-        throw formatGhFailure(args, detail);
+        throw formatGhFailure(args, detail, isRefusedOrUnsent(res));
       }
       return res.stdout;
     },

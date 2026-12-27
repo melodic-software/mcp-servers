@@ -20,6 +20,7 @@ export const DEFAULT_RUN_CHECK_INTERVAL_SECONDS = 30;
 const MIN_RUN_CHECK_INTERVAL_SECONDS = 5;
 const MAX_RUN_CHECK_INTERVAL_SECONDS = 300;
 const DEFAULT_API_RESERVE = 500;
+const DEFAULT_PUBLIC_STARTS_ENABLED = false;
 const DEFAULT_MAX_ACTIVE_RUNS = 1;
 export const MAX_COUNTED_RUNS = 30;
 export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([]);
@@ -91,6 +92,7 @@ export interface ResolvedCloudDelegateConfig {
   readonly draftPrRun?: BoundedRunSettings | undefined;
   readonly factsCommand?: readonly string[] | undefined;
   readonly apiReserve: number;
+  readonly publicStartsEnabled: boolean;
 }
 
 export interface ConfigFsPort {
@@ -165,6 +167,7 @@ const RawConfigSchema = z.object({
     .min(1)
     .optional(),
   apiReserve: z.number().int().min(0).default(DEFAULT_API_RESERVE),
+  publicStartsEnabled: z.boolean().default(DEFAULT_PUBLIC_STARTS_ENABLED),
 });
 
 export type WarningPort = (message: string) => void;
@@ -240,6 +243,7 @@ export function parseCloudDelegateConfig(
     draftPrRun: parsed.data.draftPrRun,
     factsCommand: parsed.data.factsCommand,
     apiReserve: parsed.data.apiReserve,
+    publicStartsEnabled: parsed.data.publicStartsEnabled,
   };
 }
 
@@ -376,6 +380,7 @@ export async function loadCloudDelegateConfig(
       defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
       runCheckIntervalSeconds: DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
       apiReserve: DEFAULT_API_RESERVE,
+      publicStartsEnabled: DEFAULT_PUBLIC_STARTS_ENABLED,
     };
   }
 

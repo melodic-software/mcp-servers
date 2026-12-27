@@ -24,6 +24,7 @@ import {
 } from "./core.ts";
 import { type BoundedRunKind, MAX_PROMPT_CHARS } from "./dispatch-context.ts";
 import { formatDiagnosticError } from "./errors.ts";
+import { DISPATCH_TOOL_NAME } from "./placement-policy.ts";
 import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./port-types.ts";
 import { errorResponse, jsonResponse } from "./response.ts";
 import { writeStderr } from "./stderr.ts";
@@ -305,7 +306,7 @@ export function createCloudDelegateServer(options: CreateCloudDelegateServerOpti
 
   if (allowDispatch) {
     server.registerTool(
-      "dispatch_cloud_workflow",
+      DISPATCH_TOOL_NAME,
       {
         description:
           "Dispatches an allowlisted GitHub Actions workflow on an allowlisted repository and returns workflow run details.",

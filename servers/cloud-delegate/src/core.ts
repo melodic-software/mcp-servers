@@ -17,6 +17,7 @@ import {
 import {
   CloudDelegateError,
   describeConsoleFallbackReason,
+  formatDiagnosticError,
   isConsoleUnreachableError,
 } from "./errors.ts";
 import { PR_CHECK_SUITE_EVENT } from "./gh-change-waiter.ts";
@@ -593,6 +594,27 @@ export function createCloudDelegateService(
     };
   }
 
+  async function dispatchBoundedRun(
+    kind: BoundedRunKind,
+    request: Parameters<typeof dispatchResolvedWorkflow>[0],
+  ): Promise<number | undefined> {
+    try {
+      const { workflowRunId } = await dispatchResolvedWorkflow(request);
+      gate.recordBoundedRun(kind, request, workflowRunId);
+      return workflowRunId;
+    } catch (error) {
+      if (error instanceof CloudDelegateError && error.noEffect) throw error;
+      gate.recordBoundedRun(kind, request, undefined);
+      options.log?.(`A cloud-delegate start has no answer: ${formatDiagnosticError(error).error}`);
+      throw new CloudDelegateError(
+        "UPSTREAM_FAILED",
+        `The run on ${request.repository} may have started, but no clear answer came back.`,
+        `Look for it at https://github.com/${request.repository}/actions before you start it again.`,
+        { cause: error },
+      );
+    }
+  }
+
   async function applyIssueMetadata(options: {
     readonly repository: string;
     readonly issueNumber: number;
@@ -649,14 +671,12 @@ export function createCloudDelegateService(
           usesContextRepositories: context.contextRepositories.length > 0,
         });
         const inputs = await resolveContextDispatchInputs(context, github);
-        const { workflowRunId } = await dispatchResolvedWorkflow({
+        return dispatchBoundedRun(kind, {
           repository,
           workflow,
           ref: DEFAULT_REF,
           inputs: applyBoundedRunMode({ kind, capability, inputs }),
         });
-        gate.recordBoundedRun(kind, { repository, workflow }, workflowRunId);
-        return workflowRunId;
       });
       return runId === undefined
         ? { repository, note: UNKNOWN_RUN_NOTE }

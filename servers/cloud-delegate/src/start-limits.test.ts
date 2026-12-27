@@ -20,6 +20,7 @@ function openService(options: {
   readonly maxActive: number;
   readonly changeLimit?: number;
   readonly dispatch?: Dispatch;
+  readonly log?: (line: string) => void;
 }) {
   const settings = { workflow: TEST_WORKFLOW, maxActivePerRepository: options.maxActive };
   const config: ResolvedCloudDelegateConfig = {
@@ -49,6 +50,7 @@ function openService(options: {
         }).exec.execFile(file, args, execOptions),
     },
     clock: { now: () => github.nowMs },
+    log: options.log,
   });
   const start = async (kind: BoundedRunKind = "readonlyRun", repository = TEST_REPOSITORY) => {
     try {
@@ -116,18 +118,22 @@ describe("starts at the same moment", () => {
     assert.equal(await waiting, STARTED);
   });
 
-  it("gives the place of a failed dispatch to the next start", async () => {
+  it("gives the place of a refused dispatch to the next start", async () => {
     let attempts = 0;
     const { start } = openService({
       maxActive: 1,
       dispatch: async () => {
         attempts += 1;
-        if (attempts === 1) throw new CloudDelegateError("UPSTREAM_FAILED", "HTTP 502");
+        if (attempts === 1) {
+          throw new CloudDelegateError("UPSTREAM_FAILED", "HTTP 422", undefined, {
+            noEffect: true,
+          });
+        }
         return { workflowRunId: TEST_RUN_ID, via: "github" };
       },
     });
     assert.deepEqual(await Promise.all([start(), start(), start()]), [
-      "HTTP 502",
+      "HTTP 422",
       STARTED,
       "RUN_LIMIT_REACHED",
     ]);
@@ -164,6 +170,40 @@ describe("a started run that GitHub does not list yet", () => {
       assert.equal(await start(), STARTED);
     });
   }
+});
+
+describe("a dispatch without a clear answer", () => {
+  for (const { name, error } of [
+    { name: "an ambiguous failure", error: new CloudDelegateError("UPSTREAM_FAILED", "lost") },
+    { name: "an error of another type", error: new TypeError("lost") },
+  ]) {
+    it(`counts ${name} for two minutes and says that the run may have started`, async () => {
+      const logs: string[] = [];
+      const { start, github } = openService({
+        maxActive: 1,
+        dispatch: () => Promise.reject(error),
+        log: (line) => logs.push(line),
+      });
+      const [first, second] = await Promise.all([start(), start()]);
+      assert.match(first ?? "", /may have started/);
+      assert.equal(second, "RUN_LIMIT_REACHED");
+      assert.equal(first?.includes(error.message), false);
+      assert.equal(logs.length, 1);
+      assert.ok(logs[0]?.includes(error.message));
+      github.nowMs = TWO_MINUTES_MS;
+      assert.match(await start(), /may have started/);
+    });
+  }
+
+  it("takes a place under the pull request limit for a draft start", async () => {
+    const { start } = openService({
+      maxActive: 9,
+      changeLimit: 1,
+      dispatch: () => Promise.reject(new Error("lost")),
+    });
+    assert.match(await start("draftPrRun"), /may have started/);
+    assert.equal(await start("draftPrRun"), "CHANGE_LIMIT_REACHED");
+  });
 });
 
 describe("draft pull request runs under the pull request limit", () => {

@@ -23,6 +23,8 @@ export class CloudDelegateError extends Error {
   readonly hint?: string | undefined;
   readonly unreachable?: boolean | undefined;
   readonly reasons?: readonly Refusal[] | undefined;
+  /** True only if the failed request certainly changed nothing: it was refused or never sent. */
+  readonly noEffect?: boolean | undefined;
 
   constructor(
     code: CloudDelegateErrorCode,
@@ -32,6 +34,7 @@ export class CloudDelegateError extends Error {
       readonly unreachable?: boolean | undefined;
       readonly reasons?: readonly Refusal[] | undefined;
       readonly cause?: unknown;
+      readonly noEffect?: boolean | undefined;
     },
   ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
@@ -40,6 +43,7 @@ export class CloudDelegateError extends Error {
     this.hint = hint;
     this.unreachable = options?.unreachable;
     this.reasons = options?.reasons;
+    this.noEffect = options?.noEffect;
   }
 
   toDiagnostic(): DiagnosticPayload {
@@ -58,6 +62,11 @@ export function formatDiagnosticError(error: unknown): DiagnosticPayload {
   }
   const message = error instanceof Error ? error.message : String(error);
   return { code: "UPSTREAM_FAILED", error: message };
+}
+
+export function toUnsentError(cause: unknown): CloudDelegateError {
+  const { code, error, hint } = formatDiagnosticError(cause);
+  return new CloudDelegateError(code, error, hint, { cause, noEffect: true });
 }
 
 const PRE_CONNECT_UNREACHABLE_CODES = new Set([

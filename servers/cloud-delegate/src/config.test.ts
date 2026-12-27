@@ -164,6 +164,12 @@ describe("settings for starting runs", () => {
     assert.throws(() => parse({ apiReserve: -1 }), isInvalid(/apiReserve/));
   });
 
+  it("keeps starts on public repositories off unless the setting is true", () => {
+    assert.equal(parse({}).publicStartsEnabled, false);
+    assert.equal(parse({ publicStartsEnabled: true }).publicStartsEnabled, true);
+    assert.throws(() => parse({ publicStartsEnabled: "true" }), isInvalid(/publicStartsEnabled/));
+  });
+
   for (const key of ["readonlyRun", "draftPrRun"] as const) {
     it(`reads ${key} with one active run by default, and refuses unknown or unsafe values`, () => {
       assert.deepEqual(parse({ [key]: { workflow: "agent.yml" } })[key], {
@@ -235,6 +241,7 @@ describe("loadCloudDelegateConfig and allowlists", () => {
       env: { get: () => undefined, homedir: () => "/srv/empty-home" },
     });
     assert.equal(config.source, "empty");
+    assert.equal(config.publicStartsEnabled, false);
     assert.deepEqual(config.repositories, []);
     assert.throws(
       () => assertRepositoryAllowed(config, "acme/demo-app"),

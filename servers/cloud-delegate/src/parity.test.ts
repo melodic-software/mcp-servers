@@ -68,6 +68,14 @@ const SCENARIOS: readonly Scenario[] = [
     expected: ["CONTEXT_REPOSITORIES_OFF"],
   },
   {
+    name: "a read-only start on a public repository where they are off",
+    config: { ...CONFIG, publicStartsEnabled: false },
+    tool: "start_readonly_cloud_run",
+    input: START_INPUT,
+    argv: ["start-readonly", ...START_ARGV],
+    expected: ["PUBLIC_STARTS_OFF"],
+  },
+  {
     name: "a draft pull request start for several reasons at once",
     state: { openPullRequests: 1, remainingApiCalls: 1 },
     facts: { visibility: "private", usageAllowance: "exhausted", changeLimit: 1 },

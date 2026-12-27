@@ -2,6 +2,7 @@ interface ExecResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly exitCode: number;
+  readonly notStarted?: boolean | undefined;
   readonly timedOut?: boolean | undefined;
   readonly aborted?: boolean | undefined;
 }

@@ -203,6 +203,7 @@ export function createPlacementGate(options: {
       facts,
       activeRuns,
       maxActiveRuns: settings.maxActivePerRepository,
+      publicStartsEnabled: config.publicStartsEnabled,
     };
     switch (kind) {
       case "readonlyRun":

@@ -27,6 +27,7 @@ const READONLY = {
   visibility: "public",
   activeRuns: known(0),
   maxActiveRuns: 1,
+  publicStartsEnabled: true,
 };
 const DRAFT_PR = { ...READONLY, openChanges: known(0), startedDrafts: 0 };
 const OTHER = {
@@ -135,6 +136,38 @@ describe("rules shared by every kind of run", () => {
 });
 
 describe("rules for runs with a fixed mode", () => {
+  const off = { publicStartsEnabled: false };
+
+  it("refuses starts on a public repository when they are off, and names the approved tool", () => {
+    for (const find of [findReadonlyRunRefusals, findDraftPrRunRefusals]) {
+      const [refusal, ...others] = find({ ...DRAFT_PR, ...off });
+      assert.equal(refusal?.code, "PUBLIC_STARTS_OFF");
+      assert.match(refusal?.message ?? "", /dispatch_cloud_workflow .* still works/);
+      assert.deepEqual(others, []);
+    }
+    assert.deepEqual(readonlyCodes({ ...off, facts: UNKNOWN }), ["PUBLIC_STARTS_OFF"]);
+    assert.deepEqual(readonlyCodes({ ...off, facts: UNKNOWN, usesContextRepositories: true }), [
+      "PUBLIC_STARTS_OFF",
+      "STATE_UNKNOWN",
+    ]);
+  });
+
+  it("takes the visibility from the facts, and leaves other targets unchanged", () => {
+    for (const visibility of ["private", "internal"] as const) {
+      const facts = known({ ...PUBLIC_FACTS, visibility });
+      assert.deepEqual(readonlyCodes({ ...off, facts }), []);
+      assert.deepEqual(draftPrCodes({ ...off, facts }), []);
+    }
+  });
+
+  it("refuses an unknown visibility whether public starts are on or off", () => {
+    for (const publicStartsEnabled of [true, false]) {
+      const request = { publicStartsEnabled, facts: UNKNOWN, visibility: undefined };
+      assert.deepEqual(readonlyCodes(request), ["STATE_UNKNOWN"]);
+      assert.deepEqual(draftPrCodes(request), ["STATE_UNKNOWN"]);
+    }
+  });
+
   for (const { name, find } of [
     { name: "read-only", find: readonlyCodes },
     { name: "draft pull request", find: draftPrCodes },
