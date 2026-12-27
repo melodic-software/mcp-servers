@@ -1,6 +1,17 @@
 import type { TargetConfig } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
 import {
+  checkLocalCrossUserRepoSafety,
+  readTrustedGitLineEndingDefaults,
+  type TrustedGitLineEndingDefaults,
+  UNSAFE_CROSS_USER_CONFIG_REASON,
+  withPrivateCrossUserGitDir,
+} from "./git-safety.ts";
+import {
+  buildPosixCrossUserGuardSnippet,
+  buildWindowsCrossUserGuardSnippet,
+} from "./git-safety-scripts.ts";
+import {
   checkLocalRepoConfig,
   type DiscoveryState,
   discoverLocalGitDirs,
@@ -127,8 +138,8 @@ function makeErrorSummary(item: RepoLocation, error: string): GitWorkspaceSummar
   return { ...emptySummary(item, "(error)"), error };
 }
 
-function makeSkippedSummary(item: RepoLocation): GitWorkspaceSummary {
-  return { ...emptySummary(item, "(skipped)"), skippedReason: FILTER_SKIP_REASON };
+function makeSkippedSummary(item: RepoLocation, reason = FILTER_SKIP_REASON): GitWorkspaceSummary {
+  return { ...emptySummary(item, "(skipped)"), skippedReason: reason };
 }
 
 function parseOkSummary(
@@ -167,6 +178,9 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
   const isWorktree = parts[2] === "1";
   const statusKind = parts[3] ?? "ok";
   if (statusKind === "filter") return makeSkippedSummary({ path: repoPath, isWorktree });
+  if (statusKind === "unsafe-config") {
+    return makeSkippedSummary({ path: repoPath, isWorktree }, UNSAFE_CROSS_USER_CONFIG_REASON);
+  }
   if (statusKind !== "ok") {
     return makeErrorSummary({ path: repoPath, isWorktree }, `git probe failed (${statusKind})`);
   }
@@ -193,49 +207,106 @@ function parseRemoteOutput(stdout: string): {
   return { workspaces, unavailableRoots };
 }
 
-function buildPosixWorkspaceScript(maxRepos: number): string {
-  const innerProbe = [
-    'd="$1"',
-    "wt=0",
-    '[ -f "$d/.git" ] && wt=1',
-    'cfg="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -C "$d" config --show-scope --list --includes 2>/dev/null)"',
-    "crc=$?",
-    'if [ "$crc" -ne 0 ]; then',
-    '  printf "===REPO===\\t%s\\t%s\\tconfig-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$crc"',
-    "  exit 0",
-    "fi",
-    'printf "%s\\n" "$cfg" | LC_ALL=C grep -Eq "^(local|worktree)[[:space:]]+(filter\\.|lfs\\.extension\\.)"',
-    "grc=$?",
-    'if [ "$grc" -eq 0 ]; then',
-    '  printf "===REPO===\\t%s\\t%s\\tfilter\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
-    "  exit 0",
-    "fi",
-    'if [ "$grc" -gt 1 ]; then',
-    '  printf "===REPO===\\t%s\\t%s\\tfilter-check-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$grc"',
-    "  exit 0",
-    "fi",
-    'out="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -c core.fsmonitor=false -C "$d" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
-    "rc=$?",
-    'if [ "$rc" -ne 0 ]; then',
-    '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
-    "  exit 0",
-    "fi",
-    'gone=""',
-    'if [ "$wt" = "0" ]; then',
-    '  refs="$(GIT_NO_LAZY_FETCH=1 LC_ALL=C git --no-optional-locks -c core.fsmonitor=false -C "$d" for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null)"',
-    "  if [ $? -eq 0 ]; then",
-    '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
-    "  fi",
-    "fi",
-    'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\n", p, w, b, u, a, bh, dc, g}\'',
-  ].join("\n");
+function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): string {
+  const innerProbe = allowCrossUser
+    ? [
+        'd="$1"',
+        "wt=0",
+        '[ -f "$d/.git" ] && wt=1',
+        buildPosixCrossUserGuardSnippet(),
+        'priv="$(mktemp -d)" && [ -n "$priv" ] && [ -d "$priv" ] || { printf "===REPO===\\t%s\\t%s\\tunsafe-config\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"; exit 0; }',
+        'chmod 700 "$priv" 2>/dev/null || true',
+        "trap 'rm -rf \"$priv\"' EXIT",
+        'if ! prepare_cross_user_gitdir "$d" "$priv"; then',
+        '  printf "===REPO===\\t%s\\t%s\\tunsafe-config\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
+        "  exit 0",
+        "fi",
+        'safe_dir="$(cd "$d" 2>/dev/null && pwd -P)"',
+        'if [ -z "$safe_dir" ]; then',
+        '  printf "===REPO===\\t%s\\t%s\\tunsafe-config\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
+        "  exit 0",
+        "fi",
+        'set -- -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false',
+        '[ "$XU_EXCLUDES_SET" = "1" ] && set -- "$@" -c "core.excludesFile=$XU_EXCLUDES"',
+        '[ "$XU_ATTRS_SET" = "1" ] && set -- "$@" -c "core.attributesFile=$XU_ATTRS"',
+        'out="$(GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" GIT_INDEX_FILE="$XU_INDEX" git "$@" --work-tree="$safe_dir" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
+        "rc=$?",
+        'if [ "$rc" -ne 0 ]; then',
+        '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
+        "  exit 0",
+        "fi",
+        'gone=""',
+        'if [ "$wt" = "0" ]; then',
+        '  refs="$(GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null LC_ALL=C GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" git -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null)"',
+        "  if [ $? -eq 0 ]; then",
+        '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
+        "  fi",
+        "fi",
+        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\n", p, w, b, u, a, bh, dc, g}\'',
+      ].join("\n")
+    : [
+        'd="$1"',
+        "wt=0",
+        '[ -f "$d/.git" ] && wt=1',
+        'cfg="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -C "$d" config --show-scope --list --includes 2>/dev/null)"',
+        "crc=$?",
+        'if [ "$crc" -ne 0 ]; then',
+        '  printf "===REPO===\\t%s\\t%s\\tconfig-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$crc"',
+        "  exit 0",
+        "fi",
+        'printf "%s\\n" "$cfg" | LC_ALL=C grep -Eq "^(local|worktree)[[:space:]]+(filter\\.|lfs\\.extension\\.)"',
+        "grc=$?",
+        'if [ "$grc" -eq 0 ]; then',
+        '  printf "===REPO===\\t%s\\t%s\\tfilter\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
+        "  exit 0",
+        "fi",
+        'if [ "$grc" -gt 1 ]; then',
+        '  printf "===REPO===\\t%s\\t%s\\tfilter-check-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$grc"',
+        "  exit 0",
+        "fi",
+        'out="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -c core.fsmonitor=false -C "$d" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
+        "rc=$?",
+        'if [ "$rc" -ne 0 ]; then',
+        '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
+        "  exit 0",
+        "fi",
+        'gone=""',
+        'if [ "$wt" = "0" ]; then',
+        '  refs="$(GIT_NO_LAZY_FETCH=1 LC_ALL=C git --no-optional-locks -c core.fsmonitor=false -C "$d" for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null)"',
+        "  if [ $? -eq 0 ]; then",
+        '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
+        "  fi",
+        "fi",
+        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\n", p, w, b, u, a, bh, dc, g}\'',
+      ].join("\n");
 
   const skipPattern = [...SKIP_DIRS]
     .filter((name) => name !== ".git")
     .map((name) => `*/${name}`)
     .join("|");
 
+  const trustedDefaultsSetup = allowCrossUser
+    ? [
+        'xu_aclf="$(git config --global --includes --get core.autocrlf 2>/dev/null || git config --system --includes --get core.autocrlf 2>/dev/null || true)"',
+        'xu_eol="$(git config --global --includes --get core.eol 2>/dev/null || git config --system --includes --get core.eol 2>/dev/null || true)"',
+        'xu_aclf="$(printf "%s" "$xu_aclf" | tr \'[:upper:]\' \'[:lower:]\')"',
+        'xu_eol="$(printf "%s" "$xu_eol" | tr \'[:upper:]\' \'[:lower:]\')"',
+        'case "$xu_aclf" in true|false|input) ;; *) xu_aclf="" ;; esac',
+        'case "$xu_eol" in lf|crlf|native) ;; *) xu_eol="" ;; esac',
+        'export XU_AUTOCRLF="$xu_aclf" XU_EOL="$xu_eol" XU_EXCLUDES_SET=0 XU_EXCLUDES="" XU_ATTRS_SET=0 XU_ATTRS=""',
+        "read_trusted_path() {",
+        '  v="$(git config --global --includes --type=path --get "$1" 2>/dev/null)" || v="$(git config --system --includes --type=path --get "$1" 2>/dev/null)" || return 1',
+        '  case "$v" in [\\\\/][\\\\/]* | \\\\\\?\\?\\\\*) return 1 ;; esac',
+        '  if [ -z "$v" ] || [ -f "$v" ]; then printf "%s" "$v"; return 0; fi',
+        "  return 1",
+        "}",
+        'if v="$(read_trusted_path core.excludesFile)"; then export XU_EXCLUDES_SET=1 XU_EXCLUDES="$v"; fi',
+        'if v="$(read_trusted_path core.attributesFile)"; then export XU_ATTRS_SET=1 XU_ATTRS="$v"; fi',
+      ]
+    : [];
+
   return [
+    ...trustedDefaultsSetup,
     'tmp="$(mktemp)"',
     "trap 'rm -f \"$tmp\"' EXIT",
     "count=0",
@@ -275,31 +346,19 @@ function buildPosixWorkspaceCommand(
   roots: readonly string[],
   maxRepos: number,
   osName: TargetConfig["os"],
+  allowCrossUser: boolean,
 ): string {
-  const b64 = Buffer.from(buildPosixWorkspaceScript(maxRepos), "utf8").toString("base64");
+  const b64 = Buffer.from(buildPosixWorkspaceScript(maxRepos, allowCrossUser), "utf8").toString(
+    "base64",
+  );
   const decodeFlag = osName === "darwin" ? "-D" : "-d";
   const quotedRoots = roots.map(shellSingleQuote).join(" ");
   return `printf %s ${b64} | base64 ${decodeFlag} | sh -s -- ${quotedRoots}`;
 }
 
-function buildWindowsWorkspaceScript(roots: readonly string[], maxRepos: number): string {
-  const literalList = roots.map(quotePowerShellLiteral).join(", ");
-  const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
-  return `
-$ProgressPreference = 'SilentlyContinue'
-$ErrorActionPreference = 'Continue'
-$env:GIT_NO_LAZY_FETCH = '1'
-$env:LC_ALL = 'C'
-$roots = @(${literalList})
-$skip = @(${skipList})
-$hasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
-$seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$script:count = 0
-function Split-GitOutput([object[]]$raw) {
-  $out = @($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
-  $err = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "\`n"
-  return [pscustomobject]@{ out = $out; err = $err }
-}
+function buildWindowsWorkspaceInspectFn(allowCrossUser: boolean): string {
+  if (!allowCrossUser) {
+    return `
 function Inspect-Repo([string]$d, [string]$wt) {
   if (-not $hasGit) {
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tgit-not-found\`t\`t\`t0\`t0\`t0\`t")
@@ -344,7 +403,118 @@ function Inspect-Repo([string]$d, [string]$wt) {
     }
   }
   Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone)
+}`.trim();
+  }
+
+  return `
+function Inspect-Repo([string]$d, [string]$wt) {
+  if (-not $hasGit) {
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tgit-not-found\`t\`t\`t0\`t0\`t0\`t")
+    return
+  }
+  $xu = New-CrossUserGitEnv $d
+  if ($null -eq $xu) {
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tunsafe-config\`t\`t\`t0\`t0\`t0\`t")
+    return
+  }
+  $nullDev = if ([IO.Path]::DirectorySeparatorChar -eq [char]92) { 'NUL' } else { '/dev/null' }
+  try {
+    $env:GIT_CONFIG_NOSYSTEM = '1'
+    $env:GIT_CONFIG_GLOBAL = $nullDev
+    $env:GIT_DIR = $xu.priv
+    $env:GIT_OBJECT_DIRECTORY = $xu.objects
+    $env:GIT_INDEX_FILE = $xu.index
+    $global:LASTEXITCODE = 1
+    $stRes = Split-GitOutput @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false @($script:xuExtraArgs) ('--work-tree=' + $xu.safeDir) status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      $kind = if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'exit-' + $LASTEXITCODE }
+      Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`t" + $kind + "\`t\`t\`t0\`t0\`t0\`t")
+      return
+    }
+    $b = '(unknown)'; $u = ''; $a = 0; $bh = 0; $dc = 0
+    foreach ($ln in $stRes.out) {
+      if ($ln.StartsWith('# branch.head ')) { $b = $ln.Substring(14).Trim() }
+      elseif ($ln.StartsWith('# branch.upstream ')) { $u = $ln.Substring(18).Trim() }
+      elseif ($ln -match '^# branch\\.ab \\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
+      elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { $dc++ }
+    }
+    $gone = ''
+    if ($wt -eq '0') {
+      $global:LASTEXITCODE = 1
+      $refLines = @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false for-each-ref '--format=%(worktreepath)%09%(upstream:track)' refs/heads 2>$null)
+      if ($LASTEXITCODE -eq 0) {
+        $gc = 0
+        foreach ($rl in $refLines) {
+          if ([string]$rl -eq "\`t[gone]") { $gc++ }
+        }
+        $gone = [string]$gc
+      }
+    }
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone)
+  } finally {
+    $env:GIT_CONFIG_NOSYSTEM = $null
+    $env:GIT_CONFIG_GLOBAL = $null
+    $env:GIT_DIR = $null
+    $env:GIT_OBJECT_DIRECTORY = $null
+    $env:GIT_INDEX_FILE = $null
+    Remove-CrossUserGitEnv $xu.priv
+  }
+}`.trim();
 }
+
+function buildWindowsWorkspaceScript(
+  roots: readonly string[],
+  maxRepos: number,
+  allowCrossUser: boolean,
+): string {
+  const literalList = roots.map(quotePowerShellLiteral).join(", ");
+  const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
+  const crossUserHelper = allowCrossUser
+    ? [
+        buildWindowsCrossUserGuardSnippet(),
+        "$script:xuCfgPrefix = ''",
+        "$script:xuExtraArgs = [Collections.Generic.List[string]]::new()",
+        "if ($hasGit) {",
+        "  $ac = ((& git config --global --includes --get core.autocrlf 2>$null) | Select-Object -Last 1)",
+        "  if ([string]::IsNullOrWhiteSpace($ac)) { $ac = ((& git config --system --includes --get core.autocrlf 2>$null) | Select-Object -Last 1) }",
+        "  $eo = ((& git config --global --includes --get core.eol 2>$null) | Select-Object -Last 1)",
+        "  if ([string]::IsNullOrWhiteSpace($eo)) { $eo = ((& git config --system --includes --get core.eol 2>$null) | Select-Object -Last 1) }",
+        "  $pl = [Collections.Generic.List[string]]::new()",
+        `  if ($null -ne $ac -and ([string]$ac).Trim() -match '(?i)^(true|false|input)$') { $pl.Add("\`tautocrlf = " + ([string]$ac).Trim().ToLowerInvariant()) }`,
+        `  if ($null -ne $eo -and ([string]$eo).Trim() -match '(?i)^(lf|crlf|native)$') { $pl.Add("\`teol = " + ([string]$eo).Trim().ToLowerInvariant()) }`,
+        `  if ($pl.Count -gt 0) { $script:xuCfgPrefix = "[core]\`n" + ($pl -join "\`n") + "\`n" }`,
+        "  foreach ($pk in @('core.excludesFile', 'core.attributesFile')) {",
+        "    $global:LASTEXITCODE = 1",
+        "    $pv = @(& git config --global --includes --type=path --get $pk 2>$null)",
+        "    if ($LASTEXITCODE -ne 0) { $global:LASTEXITCODE = 1; $pv = @(& git config --system --includes --type=path --get $pk 2>$null) }",
+        "    if ($LASTEXITCODE -eq 0 -and $pv.Count -le 1) {",
+        "      $pStr = if ($pv.Count -eq 1) { [string]$pv[0] } else { '' }",
+        "      if ($pStr -eq '' -or ($pStr -notmatch '[\\r\\n\\0]' -and $pStr -notmatch '^([\\\\/]{2}|\\\\\\?\\?\\\\)' -and (Test-Path -LiteralPath $pStr -PathType Leaf))) {",
+        "        $script:xuExtraArgs.Add('-c'); $script:xuExtraArgs.Add($pk + '=' + $pStr)",
+        "      }",
+        "    }",
+        "  }",
+        "}",
+        "",
+      ].join("\n")
+    : "";
+  const inspectFn = buildWindowsWorkspaceInspectFn(allowCrossUser);
+  return `
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Continue'
+$env:GIT_NO_LAZY_FETCH = '1'
+$env:LC_ALL = 'C'
+$roots = @(${literalList})
+$skip = @(${skipList})
+$hasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+$seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$script:count = 0
+${crossUserHelper}function Split-GitOutput([object[]]$raw) {
+  $out = @($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+  $err = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "\`n"
+  return [pscustomobject]@{ out = $out; err = $err }
+}
+${inspectFn}
 function Walk-Dir([string]$dir, [int]$depth) {
   if ($script:count -ge ${maxRepos}) { return }
   $gitPath = Join-Path -Path $dir -ChildPath '.git'
@@ -384,11 +554,74 @@ function collectRoots(target: TargetConfig): string[] {
   return roots;
 }
 
+async function inspectLocalCrossUserRepo(
+  item: RepoLocation,
+  exec: ExecPort,
+  timeoutMs: number,
+  trustedDefaults?: TrustedGitLineEndingDefaults,
+): Promise<GitWorkspaceSummary> {
+  const safety = await checkLocalCrossUserRepoSafety(item.path);
+  if (!safety.safe) {
+    return makeSkippedSummary(item, UNSAFE_CROSS_USER_CONFIG_REASON);
+  }
+  const summary = await withPrivateCrossUserGitDir(
+    safety,
+    async ({ env, safeDir }) => {
+      const extraStatusArgs: string[] = [];
+      if (trustedDefaults?.excludesFile !== undefined) {
+        extraStatusArgs.push("-c", `core.excludesFile=${trustedDefaults.excludesFile}`);
+      }
+      if (trustedDefaults?.attributesFile !== undefined) {
+        extraStatusArgs.push("-c", `core.attributesFile=${trustedDefaults.attributesFile}`);
+      }
+      const res = await exec.execFile(
+        "git",
+        [
+          "-c",
+          `safe.directory=${safeDir}`,
+          "--no-optional-locks",
+          "-c",
+          "core.fsmonitor=false",
+          ...extraStatusArgs,
+          `--work-tree=${safeDir}`,
+          "status",
+          "--porcelain=v2",
+          "--branch",
+          "--ignore-submodules=all",
+        ],
+        { timeoutMs, env },
+      );
+      if (execFailed(res)) {
+        return makeErrorSummary(item, formatExecError(res));
+      }
+      let goneBranchCount: number | undefined;
+      if (!item.isWorktree) {
+        const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs, { safeDir, env });
+        goneBranchCount = gone.ok ? gone.count : undefined;
+      }
+      return parsePorcelainBlock(
+        item.path,
+        item.isWorktree,
+        res.stdout.split(/\r?\n/),
+        goneBranchCount,
+      );
+    },
+    { exec, trustedDefaults },
+  );
+  return summary ?? makeSkippedSummary(item, UNSAFE_CROSS_USER_CONFIG_REASON);
+}
+
 async function inspectLocalRepo(
   item: RepoLocation,
   exec: ExecPort,
   timeoutMs: number,
+  allowCrossUser: boolean,
+  trustedDefaults?: TrustedGitLineEndingDefaults,
 ): Promise<GitWorkspaceSummary> {
+  if (allowCrossUser) {
+    return await inspectLocalCrossUserRepo(item, exec, timeoutMs, trustedDefaults);
+  }
+
   const cfgCheck = await checkLocalRepoConfig(item.path, exec, timeoutMs);
   if (cfgCheck.kind === "filter") return makeSkippedSummary(item);
   if (cfgCheck.kind !== "ok") {
@@ -469,6 +702,11 @@ async function probeLocalWorkspaces(
 
   const all: GitWorkspaceSummary[] = [];
   const perRepoTimeout = Math.min(4000, target.timeoutMs);
+  const allowCrossUser = Boolean(target.allowCrossUserGitRepos);
+  const trustedDefaults =
+    allowCrossUser && state.out.length > 0
+      ? await readTrustedGitLineEndingDefaults(options.exec, perRepoTimeout)
+      : undefined;
   let cursor = 0;
   const workerCount = Math.min(LOCAL_GIT_CONCURRENCY, state.out.length);
   const workers = Array.from({ length: workerCount }, async () => {
@@ -477,7 +715,15 @@ async function probeLocalWorkspaces(
       cursor += 1;
       const item = state.out[index];
       if (item !== undefined) {
-        all.push(await inspectLocalRepo(item, options.exec, perRepoTimeout));
+        all.push(
+          await inspectLocalRepo(
+            item,
+            options.exec,
+            perRepoTimeout,
+            allowCrossUser,
+            trustedDefaults,
+          ),
+        );
       }
     }
   });
@@ -514,10 +760,19 @@ export async function probeGitWorkspaces(
     });
   }
 
+  const allowCrossUser = Boolean(target.allowCrossUserGitRepos);
   const res =
     target.transport === "wsl-interop" || target.os === "windows"
-      ? await runPowerShellProbe(exec, target, buildWindowsWorkspaceScript(roots, maxRepos))
-      : await runSshProbe(exec, target, buildPosixWorkspaceCommand(roots, maxRepos, target.os));
+      ? await runPowerShellProbe(
+          exec,
+          target,
+          buildWindowsWorkspaceScript(roots, maxRepos, allowCrossUser),
+        )
+      : await runSshProbe(
+          exec,
+          target,
+          buildPosixWorkspaceCommand(roots, maxRepos, target.os, allowCrossUser),
+        );
 
   const durationMs = Date.now() - startedAt;
   const parsed = parseRemoteOutput(res.stdout);
