@@ -1,20 +1,21 @@
+import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 
 import {
-  builtinDescriptors,
   createHttpDescriptor,
   createStdioDescriptor,
+  parseServerDescriptor,
   RegistrarError,
   type ServerDescriptor,
+  validateDescriptor,
 } from "./descriptor.ts";
-import {
-  type AntigravityMode,
-  HARNESS_IDS,
-  type HarnessId,
-  type RegisterOptions,
-  type RegistrationPlan,
-  type RegistrationScope,
-  type RemoveOptions,
+import type {
+  AntigravityMode,
+  HarnessId,
+  RegisterOptions,
+  RegistrationPlan,
+  RegistrationScope,
+  RemoveOptions,
 } from "./ports.ts";
 import { createRegistrar, type Registrar } from "./registrar.ts";
 
@@ -22,18 +23,20 @@ export interface CliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly registrar?: Registrar;
+  readonly readFile?: (path: string) => Promise<string>;
+  readonly readStdin?: () => Promise<string>;
 }
 
 const HELP_TEXT = `Usage:
-  mcp-register register --harness <claude-code|codex|antigravity|json> [--name <name>]
-    (--preset <cloud-delegate|miro> | --command <cmd> [--arg <arg>...] | --url <url> | -- <cmd> [args...])
+  mcp-register register --harness <claude-code|codex|antigravity|json|...> [--name <name>]
+    (--descriptor <json-file|-> | --command <cmd> [--arg <arg>...] | --url <url> | -- <cmd> [args...])
     [--env KEY=VALUE...] [--header KEY=VALUE...] [--description <text>]
     [--scope <user|project|local>] [--mode <global|plugin>]
     [--wrapper <cmd...>] [--config-path <path>] [--plugin-dir <dir>]
     [--disabled] [--requires-interactive-approval]
     [--dry-run] [--unsafe-allow-unverified-write]
 
-  mcp-register remove --harness <claude-code|codex|antigravity|json> --name <name>
+  mcp-register remove --harness <claude-code|codex|antigravity|json|...> --name <name>
     [--scope <user|project|local>] [--mode <global|plugin>]
     [--config-path <path>] [--plugin-dir <dir>] [--dry-run]
 `;
@@ -59,13 +62,14 @@ function parseKeyValuePairs(
   return record;
 }
 
-function parseHarness(raw: string | undefined): HarnessId {
-  if (raw !== undefined && (HARNESS_IDS as readonly string[]).includes(raw)) {
-    return raw as HarnessId;
+function parseHarness(raw: string | undefined, registrar: Registrar): HarnessId {
+  const registeredIds = registrar.listAdapters().map((adapter) => adapter.id);
+  if (raw !== undefined && registeredIds.includes(raw)) {
+    return raw;
   }
   throw new RegistrarError(
     "UNKNOWN_HARNESS",
-    `--harness must be one of ${HARNESS_IDS.join(", ")}; got ${JSON.stringify(raw)}`,
+    `--harness must be one of ${registeredIds.join(", ")}; got ${JSON.stringify(raw)}`,
   );
 }
 
@@ -119,7 +123,7 @@ function splitAtDoubleDash(argv: readonly string[]): {
 }
 
 interface RegisterFlagValues {
-  readonly preset?: string;
+  readonly descriptor?: string;
   readonly name?: string;
   readonly description?: string;
   readonly url?: string;
@@ -138,7 +142,7 @@ function resolveStdioCommand(
   if (command === undefined) {
     throw new RegistrarError(
       "INVALID_OPTIONS",
-      "register requires --url <url>, --command <cmd>, or `-- <cmd> [args...]`.",
+      "register requires --descriptor <json-file|->, --url <url>, --command <cmd>, or `-- <cmd> [args...]`.",
     );
   }
   const args =
@@ -146,100 +150,86 @@ function resolveStdioCommand(
   return { command, args };
 }
 
-function impliesCloudDelegateMutation(
-  command: string,
-  args: readonly string[],
-  env: Readonly<Record<string, string>> | undefined,
-): boolean {
-  const isCloudDelegate = [command, ...args].some((token) => token.includes("cloud-delegate-mcp"));
-  if (!isCloudDelegate) return false;
-  const flagEnabled = args.includes("--allow-dispatch") || args.includes("--allow-delete");
-  const envDispatch = env?.CLOUD_DELEGATE_ALLOW_DISPATCH?.trim().toLowerCase() === "true";
-  const envDelete = env?.CLOUD_DELEGATE_ALLOW_DELETE?.trim().toLowerCase() === "true";
-  return flagEnabled || envDispatch || envDelete;
+async function readProcessStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
-function impliesMiroServer(command: string, args: readonly string[]): boolean {
-  return [command, ...args].some((token) => token.includes("miro-mcp"));
+async function readRawDescriptorSource(source: string, io: CliIo): Promise<string> {
+  if (source === "-") {
+    return (io.readStdin ?? readProcessStdin)();
+  }
+  return (io.readFile ?? ((filePath: string) => readFile(filePath, "utf8")))(source);
 }
 
-function impliesInteractiveApproval(
-  command: string,
-  args: readonly string[],
-  env: Readonly<Record<string, string>> | undefined,
-): boolean {
-  return impliesCloudDelegateMutation(command, args, env) || impliesMiroServer(command, args);
+function mergeTransportFlagOverrides(
+  parsed: ServerDescriptor,
+  values: RegisterFlagValues,
+): ServerDescriptor["transport"] {
+  if (parsed.transport.kind === "stdio") {
+    const envOverrides = parseKeyValuePairs(values.env, "--env");
+    return envOverrides === undefined
+      ? parsed.transport
+      : { ...parsed.transport, env: { ...parsed.transport.env, ...envOverrides } };
+  }
+  const headerOverrides = parseKeyValuePairs(values.header, "--header");
+  return headerOverrides === undefined
+    ? parsed.transport
+    : { ...parsed.transport, headers: { ...parsed.transport.headers, ...headerOverrides } };
 }
 
-function buildMiroPresetDescriptor(
+async function loadDescriptorFromInput(
   values: RegisterFlagValues,
   passthrough: readonly string[],
-): ServerDescriptor {
-  if (values.url !== undefined) {
-    if (values.command !== undefined || passthrough.length > 0) {
-      throw new RegistrarError(
-        "INVALID_OPTIONS",
-        "Specify either --url (HTTP transport) or --command / -- <cmd> (stdio transport), not both.",
-      );
-    }
-    return builtinDescriptors.miro({
-      ...(values.name === undefined ? {} : { name: values.name }),
-      url: values.url,
-    });
-  }
-  const env = parseKeyValuePairs(values.env, "--env");
-  const hasCustomCommand = values.command !== undefined || passthrough.length > 0;
-  const custom = hasCustomCommand ? resolveStdioCommand(values, passthrough) : undefined;
-  const defaultArgs = ["-y", "@melodic-software/miro-mcp", ...(values.arg ?? [])];
-  return builtinDescriptors.miro({
-    ...(values.name === undefined ? {} : { name: values.name }),
-    command: custom?.command ?? "npx",
-    args: custom?.args ?? defaultArgs,
-    ...(env === undefined ? {} : { env }),
-  });
-}
-
-function buildPresetDescriptor(
-  values: RegisterFlagValues,
-  passthrough: readonly string[],
-): ServerDescriptor {
-  if (values.preset === "miro") {
-    return buildMiroPresetDescriptor(values, passthrough);
-  }
-  if (values.preset !== "cloud-delegate") {
+  io: CliIo,
+): Promise<ServerDescriptor> {
+  const source = values.descriptor ?? "";
+  if (
+    values.url !== undefined ||
+    values.command !== undefined ||
+    values.arg !== undefined ||
+    passthrough.length > 0
+  ) {
     throw new RegistrarError(
       "INVALID_OPTIONS",
-      `Unknown --preset ${JSON.stringify(values.preset)}. Supported presets: cloud-delegate, miro.`,
+      "Cannot combine --descriptor with --url, --command, --arg, or `-- <cmd>`.",
     );
   }
-  const env = parseKeyValuePairs(values.env, "--env");
-  const hasCustomCommand = values.command !== undefined || passthrough.length > 0;
-  const custom = hasCustomCommand ? resolveStdioCommand(values, passthrough) : undefined;
-  const presetArgs =
-    custom === undefined
-      ? values.arg !== undefined && values.arg.length > 0
-        ? ["-y", "@melodic-software/cloud-delegate-mcp", ...values.arg]
-        : undefined
-      : custom.args;
-  const base = builtinDescriptors.cloudDelegate({
+  const rawText = await readRawDescriptorSource(source, io);
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(rawText);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new RegistrarError(
+      "INVALID_DESCRIPTOR",
+      `Failed to parse --descriptor JSON (${source}): ${detail}`,
+    );
+  }
+  const parsed = parseServerDescriptor(decoded);
+  const merged: ServerDescriptor = {
+    ...parsed,
     ...(values.name === undefined ? {} : { name: values.name }),
-    ...(custom === undefined ? {} : { command: custom.command }),
-    ...(presetArgs === undefined ? {} : { args: presetArgs }),
-    ...(env === undefined ? {} : { env }),
-  });
-  if (!values["requires-interactive-approval"]) return base;
-  return {
-    ...base,
-    capabilities: { ...base.capabilities, requiresInteractiveApproval: true },
+    ...(values.description === undefined ? {} : { description: values.description }),
+    transport: mergeTransportFlagOverrides(parsed, values),
+    ...(values["requires-interactive-approval"]
+      ? { capabilities: { ...parsed.capabilities, requiresInteractiveApproval: true } }
+      : {}),
   };
+  validateDescriptor(merged);
+  return merged;
 }
 
-function buildDescriptorFromFlags(
+async function buildDescriptorFromFlags(
   values: RegisterFlagValues,
   passthrough: readonly string[],
-): ServerDescriptor {
-  if (values.preset !== undefined) {
-    return buildPresetDescriptor(values, passthrough);
+  io: CliIo,
+): Promise<ServerDescriptor> {
+  if (values.descriptor !== undefined) {
+    return loadDescriptorFromInput(values, passthrough, io);
   }
   const name = values.name ?? "";
   const optionalCommon = {
@@ -267,22 +257,22 @@ function buildDescriptorFromFlags(
 
   const { command, args } = resolveStdioCommand(values, passthrough);
   const env = parseKeyValuePairs(values.env, "--env");
-  const requiresApproval =
-    Boolean(values["requires-interactive-approval"]) ||
-    impliesInteractiveApproval(command, args, env);
   return createStdioDescriptor({
     name,
     command,
     args,
     ...(env === undefined ? {} : { env }),
-    ...(values.description === undefined ? {} : { description: values.description }),
-    ...(requiresApproval ? { capabilities: { requiresInteractiveApproval: true } } : {}),
+    ...optionalCommon,
   });
 }
 
-function warnIgnoredFlags(values: RegisterFlagValues, io: CliIo): void {
-  const isHttp = values.url !== undefined;
-  if (values.arg !== undefined && values.command === undefined && values.preset === undefined) {
+function warnIgnoredFlags(
+  values: RegisterFlagValues,
+  descriptor: ServerDescriptor,
+  io: CliIo,
+): void {
+  const isHttp = descriptor.transport.kind === "http";
+  if (values.arg !== undefined && values.command === undefined) {
     io.stderr("WARNING: --arg applies only with --command; ignored.\n");
   }
   if (values.env !== undefined && isHttp) {
@@ -311,7 +301,7 @@ async function handleRegister(
   const { values } = parseArgs({
     args: flags,
     options: {
-      preset: { type: "string" },
+      descriptor: { type: "string" },
       harness: { type: "string" },
       name: { type: "string" },
       command: { type: "string" },
@@ -334,9 +324,9 @@ async function handleRegister(
     allowPositionals: false,
   });
 
-  const harness = parseHarness(values.harness);
-  const descriptor = buildDescriptorFromFlags(values, passthrough);
-  warnIgnoredFlags(values, io);
+  const harness = parseHarness(values.harness, registrar);
+  const descriptor = await buildDescriptorFromFlags(values, passthrough, io);
+  warnIgnoredFlags(values, descriptor, io);
   const wrapper = parseWrapperTokens(values.wrapper);
   const options: RegisterOptions = {
     ...(values.scope === undefined ? {} : { scope: values.scope as RegistrationScope }),
@@ -371,7 +361,6 @@ async function handleRemove(
   const { values } = parseArgs({
     args: [...argv],
     options: {
-      preset: { type: "string" },
       harness: { type: "string" },
       name: { type: "string" },
       scope: { type: "string" },
@@ -384,7 +373,7 @@ async function handleRemove(
     allowPositionals: false,
   });
 
-  const harness = parseHarness(values.harness);
+  const harness = parseHarness(values.harness, registrar);
   const name = values.name ?? "";
   const options: RemoveOptions = {
     ...(values.scope === undefined ? {} : { scope: values.scope as RegistrationScope }),

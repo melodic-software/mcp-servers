@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import {
-  builtinDescriptors,
-  createHttpDescriptor,
-  createStdioDescriptor,
-  RegistrarError,
-} from "../descriptor.ts";
-import type { EnvPort, ExecPort, ExecResult, FsPort } from "../ports.ts";
+import { createHttpDescriptor, createStdioDescriptor, RegistrarError } from "../descriptor.ts";
+import type { EnvPort, ExecPort, ExecResult, FsPort, HarnessAdapter } from "../ports.ts";
 import { createRegistrar } from "../registrar.ts";
 
 interface RecordedCall {
@@ -73,11 +68,12 @@ function execRegistrar(responder?: ExecResponder) {
   return { registrar: createRegistrar({ exec: port, env: fakeEnv }), calls };
 }
 
-const writeEnabledSqlServer = () =>
-  builtinDescriptors.sqlServer({
+const writeEnabledServer = () =>
+  createStdioDescriptor({
+    name: "write-demo",
     command: "node",
-    args: ["sql-server.mjs", "--write"],
-    writeEnabled: true,
+    args: ["server.mjs", "--write"],
+    capabilities: { requiresInteractiveApproval: true, eagerContextWarning: true },
   });
 
 const hasCode =
@@ -180,7 +176,7 @@ describe("claude-code adapter", () => {
 
   it("permits requiresInteractiveApproval servers without unsafe override", async () => {
     const { registrar, calls } = execRegistrar();
-    const descriptor = writeEnabledSqlServer();
+    const descriptor = writeEnabledServer();
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
 
     const result = await registrar.apply("claude-code", descriptor);
@@ -256,7 +252,7 @@ describe("codex adapter", () => {
 
   it("refuses requiresInteractiveApproval servers by default and allows explicit unsafe override", async () => {
     const { registrar, calls } = execRegistrar();
-    const descriptor = writeEnabledSqlServer();
+    const descriptor = writeEnabledServer();
 
     const plan = await registrar.plan("codex", descriptor);
     assert.ok(plan.blockedReason !== undefined);
@@ -385,7 +381,7 @@ describe("antigravity adapter", () => {
   it("refuses requiresInteractiveApproval servers in both global and plugin modes unless overridden", async () => {
     const memFs = createMemoryFs();
     const registrar = createRegistrar({ fs: memFs.port, env: fakeEnv });
-    const descriptor = writeEnabledSqlServer();
+    const descriptor = writeEnabledServer();
 
     for (const mode of ["global", "plugin"] as const) {
       await assert.rejects(
@@ -426,7 +422,7 @@ describe("generic-json adapter", () => {
       },
     });
 
-    const writeServer = writeEnabledSqlServer();
+    const writeServer = writeEnabledServer();
     await assert.rejects(
       () => registrar.apply("json", writeServer),
       hasCode("UNVERIFIED_WRITE_HARNESS"),
@@ -444,16 +440,119 @@ describe("generic-json adapter", () => {
   });
 });
 
-describe("builtinDescriptors.miro cross-harness write safety (ADR 0002)", () => {
-  it("declares requiresInteractiveApproval and fails closed on non-claude harnesses without override", async () => {
-    const miroDescriptors = [
-      builtinDescriptors.miro({ command: "npx", args: ["-y", "@melodic-software/miro-mcp"] }),
-      builtinDescriptors.miro({ url: "https://mcp.example.com/mcp" }),
+describe("extensible adapter registry and dynamic safety reporting", () => {
+  it("registers custom HarnessAdapter instances end-to-end without editing registrar.ts", async () => {
+    const appliedServers: string[] = [];
+    const customVerified: HarnessAdapter = {
+      id: "custom-verified",
+      supportsInteractiveApproval: true,
+      async plan(descriptor) {
+        return {
+          harness: "custom-verified",
+          serverName: descriptor.name,
+          actions: [{ kind: "stdout", content: `register ${descriptor.name}\n` }],
+          warnings: [],
+          notes: [],
+        };
+      },
+      async apply(descriptor) {
+        const plan = await this.plan(descriptor);
+        appliedServers.push(descriptor.name);
+        return { plan, applied: true, output: `applied ${descriptor.name}\n` };
+      },
+      async planRemove(name) {
+        return {
+          harness: "custom-verified",
+          serverName: name,
+          actions: [],
+          warnings: [],
+          notes: [],
+        };
+      },
+      async remove(name) {
+        return { plan: await this.planRemove(name), applied: true };
+      },
+    };
+    const customUnverified: HarnessAdapter = {
+      id: "custom-unverified",
+      supportsInteractiveApproval: false,
+      async plan(descriptor) {
+        return {
+          harness: "custom-unverified",
+          serverName: descriptor.name,
+          actions: [{ kind: "stdout", content: `register ${descriptor.name}\n` }],
+          warnings: [],
+          notes: [],
+        };
+      },
+      async apply(descriptor) {
+        return { plan: await this.plan(descriptor), applied: true };
+      },
+      async planRemove(name) {
+        return {
+          harness: "custom-unverified",
+          serverName: name,
+          actions: [],
+          warnings: [],
+          notes: [],
+        };
+      },
+      async remove(name) {
+        return { plan: await this.planRemove(name), applied: true };
+      },
+    };
+
+    const { port: exec } = createFakeExec();
+    const registrar = createRegistrar({
+      ports: { exec, env: fakeEnv },
+      adapters: [customVerified, customUnverified],
+    });
+
+    const ids = registrar.listAdapters().map((adapter) => adapter.id);
+    assert.ok(ids.includes("claude-code"));
+    assert.ok(ids.includes("custom-verified"));
+    assert.ok(ids.includes("custom-unverified"));
+
+    const writeDescriptor = writeEnabledServer();
+
+    const verifiedResult = await registrar.apply("custom-verified", writeDescriptor);
+    assert.equal(verifiedResult.applied, true);
+    assert.deepEqual(appliedServers, ["write-demo"]);
+
+    const codexPlan = await registrar.plan("codex", writeDescriptor);
+    assert.ok(codexPlan.blockedReason !== undefined);
+    assert.match(codexPlan.blockedReason, /"claude-code", "custom-verified"/);
+
+    const customBlockedPlan = await registrar.plan("custom-unverified", writeDescriptor);
+    assert.ok(customBlockedPlan.blockedReason !== undefined);
+    assert.match(customBlockedPlan.blockedReason, /"claude-code", "custom-verified"/);
+    await assert.rejects(
+      () => registrar.apply("custom-unverified", writeDescriptor),
+      hasCode("UNVERIFIED_WRITE_HARNESS"),
+    );
+
+    const customOverridden = await registrar.apply("custom-unverified", writeDescriptor, {
+      unsafeAllowUnverifiedWrite: true,
+    });
+    assert.equal(customOverridden.applied, true);
+  });
+
+  it("enforces cross-harness write safety for both stdio and http descriptors", async () => {
+    const descriptors = [
+      createStdioDescriptor({
+        name: "remote-write",
+        command: "node",
+        args: ["server.js"],
+        capabilities: { requiresInteractiveApproval: true },
+      }),
+      createHttpDescriptor({
+        name: "remote-write-http",
+        url: "https://mcp.example.com/mcp",
+        capabilities: { requiresInteractiveApproval: true },
+      }),
     ];
 
-    for (const descriptor of miroDescriptors) {
-      assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
-
+    for (const descriptor of descriptors) {
       const claude = execRegistrar();
       const claudeResult = await claude.registrar.apply("claude-code", descriptor);
       assert.equal(claudeResult.applied, true);
@@ -475,7 +574,7 @@ describe("builtinDescriptors.miro cross-harness write safety (ADR 0002)", () => 
       assert.ok(codexAllowed.plan.warnings.some((warning) => warning.includes("Unsafe override")));
 
       const memFs = createMemoryFs();
-      const agRegistrar = createRegistrar({ fs: memFs.port, env: fakeEnv });
+      const agRegistrar = createRegistrar({ ports: { fs: memFs.port, env: fakeEnv } });
       for (const mode of ["plugin", "global"] as const) {
         const agPlan = await agRegistrar.plan("antigravity", descriptor, { mode });
         assert.ok(agPlan.blockedReason !== undefined);
@@ -492,7 +591,7 @@ describe("builtinDescriptors.miro cross-harness write safety (ADR 0002)", () => 
       assert.equal(agAllowed.applied, true);
       assert.ok(agAllowed.plan.warnings.some((warning) => warning.includes("Unsafe override")));
 
-      const jsonRegistrar = createRegistrar({ env: fakeEnv });
+      const jsonRegistrar = createRegistrar({ ports: { env: fakeEnv } });
       const jsonPlan = await jsonRegistrar.plan("json", descriptor);
       assert.ok(jsonPlan.blockedReason !== undefined);
       await assert.rejects(

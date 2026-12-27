@@ -419,4 +419,41 @@ describe("createCloudDelegateService", () => {
       ),
     );
   });
+
+  it("caps fetchArtifact output at maxChars with truncation metadata and steering guidance", async () => {
+    const bigPayload = `${"x".repeat(120)}é`;
+    const { port } = createStubGitHubPort();
+    const customPort: GitHubPort = {
+      ...port,
+      async viewIssueArtifact() {
+        return bigPayload;
+      },
+    };
+    const service = createCloudDelegateService({ config: BASE_CONFIG, github: customPort });
+
+    const truncated = await service.fetchArtifact({
+      repository: "acme/demo-app",
+      kind: "issue",
+      id: 77,
+      artifactId: 1,
+      maxChars: 50,
+    });
+    assert.equal(truncated.truncated, true);
+    assert.equal(truncated.content.length, 50);
+    assert.equal(truncated.totalChars, 121);
+    assert.equal(truncated.totalBytes, 122);
+    assert.equal(truncated.maxChars, 50);
+    assert.match(truncated.guidance ?? "", /truncated to 50 of 121/i);
+
+    const full = await service.fetchArtifact({
+      repository: "acme/demo-app",
+      kind: "issue",
+      id: 77,
+      artifactId: 1,
+      maxChars: 500,
+    });
+    assert.equal(full.truncated, false);
+    assert.equal(full.content, bigPayload);
+    assert.equal(full.guidance, undefined);
+  });
 });

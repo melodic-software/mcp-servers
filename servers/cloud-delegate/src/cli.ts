@@ -63,7 +63,7 @@ Commands:
   await          --repo <o/r> --kind <issue|pr|run> --id <num>
                  [--event <name> ...] [--timeout <sec>] [--no-status] [--fail-on-timeout]
   artifacts      --repo <o/r> --kind <issue|pr|run> --id <num>
-  fetch-artifact --repo <o/r> --kind <issue|pr|run> --id <num> --artifact <num> [--entry <path>]
+  fetch-artifact --repo <o/r> --kind <issue|pr|run> --id <num> --artifact <num> [--entry <path>] [--max-chars <num>]
   cancel         --repo <o/r> --run <num>
   delete         --repo <o/r> --run <num> --confirm   (IRREVERSIBLE: permanently deletes run logs & artifacts)
 `;
@@ -127,7 +127,16 @@ const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = 
     "fail-on-timeout",
   ]),
   artifacts: new Set(["config", "help", "repo", "kind", "id"]),
-  "fetch-artifact": new Set(["config", "help", "repo", "kind", "id", "artifact", "entry"]),
+  "fetch-artifact": new Set([
+    "config",
+    "help",
+    "repo",
+    "kind",
+    "id",
+    "artifact",
+    "entry",
+    "max-chars",
+  ]),
   cancel: new Set(["config", "help", "repo", "run"]),
   delete: new Set(["config", "help", "repo", "run", "confirm"]),
 });
@@ -377,7 +386,8 @@ async function executeCommand(
         exitCode: 0,
       };
 
-    case "fetch-artifact":
+    case "fetch-artifact": {
+      const maxCharsRaw = flags.singles.get("max-chars");
       return {
         data: await service.fetchArtifact({
           repository: requireString(flags, "repo"),
@@ -385,9 +395,11 @@ async function executeCommand(
           id: parseIntFlag(requireString(flags, "id"), "id"),
           artifactId: parseIntFlag(requireString(flags, "artifact"), "artifact"),
           entry: flags.singles.get("entry"),
+          maxChars: maxCharsRaw === undefined ? undefined : parseIntFlag(maxCharsRaw, "max-chars"),
         }),
         exitCode: 0,
       };
+    }
 
     case "cancel":
       return {

@@ -2,10 +2,16 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { runCli } from "./cli.ts";
-import type { EnvPort, ExecPort, FsPort } from "./ports.ts";
+import type { EnvPort, ExecPort, FsPort, HarnessAdapter } from "./ports.ts";
 import { createRegistrar } from "./registrar.ts";
 
-function makeIo() {
+function makeIo(
+  options: {
+    readonly adapters?: readonly HarnessAdapter[];
+    readonly descriptorFiles?: Readonly<Record<string, string>>;
+    readonly stdinText?: string;
+  } = {},
+) {
   let stdout = "";
   let stderr = "";
   const execCalls: Array<{ command: string; args: readonly string[] }> = [];
@@ -29,7 +35,10 @@ function makeIo() {
     },
   };
   const env: EnvPort = { homedir: () => "/virtual/user" };
-  const registrar = createRegistrar({ exec, fs, env });
+  const registrar = createRegistrar({
+    ports: { exec, fs, env },
+    ...(options.adapters === undefined ? {} : { adapters: options.adapters }),
+  });
 
   return {
     io: {
@@ -40,6 +49,22 @@ function makeIo() {
         stderr += text;
       },
       registrar,
+      ...(options.descriptorFiles === undefined
+        ? {}
+        : {
+            readFile: async (path: string) => {
+              const found = options.descriptorFiles?.[path];
+              if (found === undefined) {
+                throw new Error(`ENOENT: ${path}`);
+              }
+              return found;
+            },
+          }),
+      ...(options.stdinText === undefined
+        ? {}
+        : {
+            readStdin: async () => options.stdinText ?? "",
+          }),
     },
     getStdout: () => stdout,
     getStderr: () => stderr,
@@ -183,214 +208,137 @@ describe("mcp-register CLI", () => {
     assert.ok(badEnv.getStderr().includes("KEY=VALUE"));
   });
 
-  it("supports --preset cloud-delegate and enforces write-safety when --allow-dispatch is present", async () => {
-    const ro = makeIo();
-    assert.equal(
-      await runCli(
-        ["register", "--preset", "cloud-delegate", "--harness", "codex", "--dry-run"],
-        ro.io,
-      ),
-      0,
-    );
-    assert.ok(ro.getStdout().includes("@melodic-software/cloud-delegate-mcp"));
+  it("supports --descriptor from a JSON file and from stdin (-) with ADR 0002 enforcement", async () => {
+    const writeDescriptor = JSON.stringify({
+      name: "demo-write",
+      description: "Example write server",
+      transport: {
+        kind: "stdio",
+        command: "node",
+        args: ["dist/index.js", "--allow-dispatch"],
+      },
+      capabilities: {
+        requiresInteractiveApproval: true,
+      },
+    });
 
-    const rwBlocked = makeIo();
+    const fromFileBlocked = makeIo({
+      descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+    });
     assert.equal(
       await runCli(
-        [
-          "register",
-          "--preset",
-          "cloud-delegate",
-          "--harness",
-          "codex",
-          "--dry-run",
-          "--",
-          "npx",
-          "-y",
-          "@melodic-software/cloud-delegate-mcp",
-          "--allow-dispatch",
-        ],
-        rwBlocked.io,
+        ["register", "--harness", "codex", "--descriptor", "/virtual/descriptor.json", "--dry-run"],
+        fromFileBlocked.io,
       ),
       1,
     );
-    assert.ok(rwBlocked.getStdout().includes("BLOCKED:"));
+    assert.ok(fromFileBlocked.getStdout().includes("BLOCKED:"));
 
-    const implicitBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "antigravity",
-          "--name",
-          "cloud-delegate",
-          "--dry-run",
-          "--",
-          "npx",
-          "-y",
-          "@melodic-software/cloud-delegate-mcp",
-          "--allow-dispatch",
-        ],
-        implicitBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(implicitBlocked.getStdout().includes("BLOCKED:"));
-
-    const directBinBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "codex",
-          "--name",
-          "cloud-delegate",
-          "--dry-run",
-          "--",
-          "cloud-delegate-mcp",
-          "--allow-dispatch",
-        ],
-        directBinBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(directBinBlocked.getStdout().includes("BLOCKED:"));
-
-    const presetArgBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "codex",
-          "--preset",
-          "cloud-delegate",
-          "--arg=--allow-dispatch",
-          "--dry-run",
-        ],
-        presetArgBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(presetArgBlocked.getStdout().includes("BLOCKED:"));
-    assert.equal(presetArgBlocked.getStderr(), "");
-
-    const presetArgAllowed = makeIo();
+    const fromFileClaude = makeIo({
+      descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+    });
     assert.equal(
       await runCli(
         [
           "register",
           "--harness",
           "claude-code",
-          "--preset",
-          "cloud-delegate",
-          "--arg=--allow-dispatch",
-          "--dry-run",
+          "--descriptor",
+          "/virtual/descriptor.json",
+          "--env",
+          "API_MODE=strict",
         ],
-        presetArgAllowed.io,
+        fromFileClaude.io,
       ),
       0,
     );
-    assert.ok(presetArgAllowed.getStdout().includes("--allow-dispatch"));
+    assert.equal(fromFileClaude.execCalls.length, 1);
+    assert.ok(fromFileClaude.execCalls[0]?.args.includes("API_MODE=strict"));
+
+    const fromStdin = makeIo({
+      stdinText: JSON.stringify({
+        name: "http-demo",
+        transport: { kind: "http", url: "https://mcp.example.com/mcp" },
+      }),
+    });
+    assert.equal(
+      await runCli(["register", "--harness", "json", "--descriptor", "-"], fromStdin.io),
+      0,
+    );
+    assert.deepEqual(JSON.parse(fromStdin.getStdout()), {
+      mcpServers: {
+        "http-demo": { url: "https://mcp.example.com/mcp" },
+      },
+    });
+
+    const conflicting = makeIo({
+      descriptorFiles: { "/virtual/descriptor.json": writeDescriptor },
+    });
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "json",
+          "--descriptor",
+          "/virtual/descriptor.json",
+          "--command",
+          "node",
+        ],
+        conflicting.io,
+      ),
+      1,
+    );
+    assert.match(conflicting.getStderr(), /Cannot combine --descriptor/);
+
+    const unknownPreset = makeIo();
+    assert.equal(
+      await runCli(["register", "--preset", "miro", "--harness", "codex"], unknownPreset.io),
+      1,
+    );
+    assert.match(unknownPreset.getStderr(), /Unknown option '--preset'/);
   });
 
-  it("enforces ADR 0002 interactive approval for miro-mcp and --preset miro on non-claude harnesses", async () => {
-    const claudeCtx = makeIo();
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "claude-code",
-          "--name",
-          "miro",
-          "--",
-          "npx",
-          "-y",
-          "@melodic-software/miro-mcp",
-        ],
-        claudeCtx.io,
-      ),
-      0,
+  it("supports custom registered adapters via CLI --harness", async () => {
+    const customAdapter: HarnessAdapter = {
+      id: "acme-harness",
+      supportsInteractiveApproval: true,
+      async plan(descriptor) {
+        return {
+          harness: "acme-harness",
+          serverName: descriptor.name,
+          actions: [{ kind: "stdout", content: `acme:${descriptor.name}\n` }],
+          warnings: [],
+          notes: [],
+        };
+      },
+      async apply(descriptor) {
+        const plan = await this.plan(descriptor);
+        return { plan, applied: true, output: `acme:${descriptor.name}\n` };
+      },
+      async planRemove(name) {
+        return { harness: "acme-harness", serverName: name, actions: [], warnings: [], notes: [] };
+      },
+      async remove(name) {
+        return { plan: await this.planRemove(name), applied: true };
+      },
+    };
+    const ctx = makeIo({ adapters: [customAdapter] });
+    const code = await runCli(
+      [
+        "register",
+        "--harness",
+        "acme-harness",
+        "--name",
+        "demo",
+        "--requires-interactive-approval",
+        "--",
+        "node",
+        "srv.js",
+      ],
+      ctx.io,
     );
-    assert.equal(claudeCtx.getStderr(), "");
-    assert.equal(claudeCtx.execCalls.length, 1);
-
-    for (const harness of ["codex", "antigravity", "json"] as const) {
-      const blocked = makeIo();
-      assert.equal(
-        await runCli(
-          [
-            "register",
-            "--harness",
-            harness,
-            "--name",
-            "miro",
-            "--",
-            "npx",
-            "-y",
-            "@melodic-software/miro-mcp",
-          ],
-          blocked.io,
-        ),
-        1,
-      );
-      assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
-      assert.equal(blocked.execCalls.length, 0);
-      assert.equal(blocked.files.size, 0);
-
-      const allowed = makeIo();
-      assert.equal(
-        await runCli(
-          [
-            "register",
-            "--harness",
-            harness,
-            "--name",
-            "miro",
-            "--unsafe-allow-unverified-write",
-            "--",
-            "npx",
-            "-y",
-            "@melodic-software/miro-mcp",
-          ],
-          allowed.io,
-        ),
-        0,
-      );
-      assert.ok(allowed.getStderr().includes("WARNING: Unsafe override"));
-    }
-
-    const directBinBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        ["register", "--harness", "codex", "--name", "miro", "--dry-run", "--", "miro-mcp"],
-        directBinBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(directBinBlocked.getStdout().includes("BLOCKED:"));
-
-    const presetBlocked = makeIo();
-    assert.equal(
-      await runCli(
-        ["register", "--preset", "miro", "--harness", "codex", "--dry-run"],
-        presetBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(presetBlocked.getStdout().includes("BLOCKED:"));
-
-    const presetClaude = makeIo();
-    assert.equal(
-      await runCli(
-        ["register", "--preset", "miro", "--harness", "claude-code", "--dry-run"],
-        presetClaude.io,
-      ),
-      0,
-    );
-    assert.ok(presetClaude.getStdout().includes("@melodic-software/miro-mcp"));
+    assert.equal(code, 0, ctx.getStderr());
+    assert.equal(ctx.getStdout(), "acme:demo\n");
   });
 });

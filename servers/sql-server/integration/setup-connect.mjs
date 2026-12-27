@@ -181,7 +181,8 @@ async function main() {
     const env = {
       PATH: process.env.PATH,
       SystemRoot: process.env.SystemRoot,
-      CLAUDE_CONFIG_DIR: claude,
+      HOME: claude,
+      USERPROFILE: claude,
       SETUP_WRONGPW_USER: "setup_clean",
       SETUP_WRONGPW_PASSWORD: SENTINEL,
     };

@@ -1,16 +1,24 @@
 export { createAntigravityAdapter } from "./adapters/antigravity.ts";
-export { createClaudeCodeAdapter } from "./adapters/claude-code.ts";
-export { createCodexAdapter } from "./adapters/codex.ts";
+export {
+  type ClaudeLoadedSettingsScope,
+  type ClaudeSettingsFileRef,
+  claudeConfigFile,
+  claudeCoversCommand,
+  claudeDenySetRows,
+  claudeRuleCovers,
+  claudeSettingsFiles,
+  createClaudeCodeAdapter,
+} from "./adapters/claude-code.ts";
+export { type AdapterSafetyContext, createCodexAdapter } from "./adapters/codex.ts";
 export { createGenericJsonAdapter } from "./adapters/generic-json.ts";
 export { type CliIo, runCli } from "./cli.ts";
 export {
-  type BuiltinDescriptorHelpers,
   type BuiltinHttpDescriptorOptions,
   type BuiltinStdioDescriptorOptions,
-  builtinDescriptors,
   createHttpDescriptor,
   createStdioDescriptor,
   type HttpTransport,
+  parseServerDescriptor,
   RegistrarError,
   type RegistrarErrorCode,
   type ServerCapabilities,
@@ -20,29 +28,50 @@ export {
   validateDescriptor,
   validateServerName,
 } from "./descriptor.ts";
-export { createNodePorts, nodeEnvPort, nodeExecPort, nodeFsPort } from "./node-ports.ts";
+export {
+  type CreateNodePortsOptions,
+  createNodeExecPort,
+  createNodePorts,
+  DEFAULT_EXEC_TIMEOUT_MS,
+  nodeEnvPort,
+  nodeExecPort,
+  nodeFsPort,
+} from "./node-ports.ts";
 export {
   type AdapterPorts,
   type AntigravityMode,
   type ApplyResult,
+  type AuditHardeningOptions,
+  type BuiltinHarnessId,
   type EnvPort,
+  type ExecOptions,
   type ExecPort,
   type ExecResult,
   type FsPort,
   HARNESS_IDS,
+  type HardeningAuditRow,
+  type HardeningRowStatus,
   type HarnessAdapter,
   type HarnessId,
+  type InspectRegistrationsOptions,
   type PlanAction,
   type PlannedCommand,
   type PlannedFileWrite,
   type PlannedPathRemove,
   type PlannedStdout,
+  type ProtectedPath,
   type RegisterOptions,
+  type RegistrationInspection,
   type RegistrationPlan,
   type RegistrationScope,
   type RemoveOptions,
+  type StoredRegistrationEntry,
 } from "./ports.ts";
-export { createRegistrar, type Registrar } from "./registrar.ts";
+export {
+  type CreateRegistrarOptions,
+  createRegistrar,
+  type Registrar,
+} from "./registrar.ts";
 export {
   assertInteractiveApprovalSafety,
   evaluateInteractiveApprovalSafety,

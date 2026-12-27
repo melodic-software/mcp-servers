@@ -19,16 +19,9 @@ import { createInterface } from "node:readline";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createRegistrar } from "@melodic-software/harness-registrar";
+import { createRegistrar, RegistrarError } from "@melodic-software/harness-registrar";
 
-import { runSetup } from "../../skills/setup/scripts/check-setup.mjs";
-import {
-  controllingPaths,
-  coversCommand,
-  denySetRows,
-  readSettings,
-  ruleCovers,
-} from "../../skills/setup/scripts/deny-set.mjs";
+import { domainProtectedPaths, runSetup } from "../../skills/setup/scripts/check-setup.mjs";
 import { registrationDescriptor } from "../../skills/setup/scripts/launch-command.mjs";
 import { createFakeClock } from "../../src/adapters/clock/fake.mjs";
 import { createFakeConfigSource } from "../../src/adapters/config/fake.mjs";
@@ -66,7 +59,7 @@ const environment = (server = "localhost") => ({ server, databases: ["app"], aut
 function sandbox(config = { schemaVersion: 1, environments: { alpha: environment() } }) {
   const base = freshDir("box");
   const dirs = Object.fromEntries(
-    ["project", "config", "state", "claude"].map((name) => [name, join(base, name)]),
+    ["project", "config", "state", "home"].map((name) => [name, join(base, name)]),
   );
   for (const dir of Object.values(dirs)) mkdirSync(dir);
   const configPath = join(dirs.config, "sql-server.json");
@@ -74,27 +67,86 @@ function sandbox(config = { schemaVersion: 1, environments: { alpha: environment
   const env = {
     PATH: process.env.PATH,
     SystemRoot: process.env.SystemRoot,
-    CLAUDE_CONFIG_DIR: dirs.claude,
+    HOME: dirs.home,
+    USERPROFILE: dirs.home,
     SQL_READER_USER: "reader-name",
   };
   const execCalls = [];
+  let inspectError;
+  let storedUserEntry;
+  let hardeningCovered = false;
+  const virtualConfigFile = join(dirs.home, "harness-config.json");
+
+  const baseRegistrar = createRegistrar({
+    ports: {
+      exec: {
+        async exec(command, args) {
+          execCalls.push({ command, args });
+          return { exitCode: 0, stdout: `Added ${command}`, stderr: "" };
+        },
+      },
+      fs: {
+        async readFile() {
+          return undefined;
+        },
+        async writeFileAtomic() {},
+        async removePath() {
+          return true;
+        },
+      },
+      env: { homedir: () => dirs.home },
+    },
+  });
+  const baseClaude = baseRegistrar.getAdapter("claude-code");
+  const inspectableAdapter = {
+    ...baseClaude,
+    async inspectRegistrations({ name }) {
+      if (inspectError !== undefined) {
+        throw new RegistrarError("INVALID_CONFIG_FILE", inspectError);
+      }
+      const entries =
+        storedUserEntry === undefined
+          ? []
+          : [
+              {
+                scope: "user",
+                where: `user scope in ${virtualConfigFile}`,
+                name: "sql-server",
+                entry: storedUserEntry,
+              },
+            ];
+      const byScope =
+        name === "sql-server" && storedUserEntry !== undefined ? { user: storedUserEntry } : {};
+      return { configFile: virtualConfigFile, entries, byScope };
+    },
+    async auditHardening({ paths }) {
+      return paths.map(({ kind, path }) =>
+        hardeningCovered
+          ? { status: "PASS", item: `deny-set ${kind}`, detail: `${path} is covered` }
+          : { status: "WARN", item: `deny-set ${kind}`, detail: `${path} is uncovered` },
+      );
+    },
+  };
   const registrar = createRegistrar({
-    exec: {
-      async exec(command, args) {
-        execCalls.push({ command, args });
-        return { exitCode: 0, stdout: `Added ${command}`, stderr: "" };
+    ports: {
+      exec: {
+        async exec(command, args) {
+          execCalls.push({ command, args });
+          return { exitCode: 0, stdout: `Added ${command}`, stderr: "" };
+        },
       },
+      fs: {
+        async readFile() {
+          return undefined;
+        },
+        async writeFileAtomic() {},
+        async removePath() {
+          return true;
+        },
+      },
+      env: { homedir: () => dirs.home },
     },
-    fs: {
-      async readFile() {
-        return undefined;
-      },
-      async writeFileAtomic() {},
-      async removePath() {
-        return true;
-      },
-    },
-    env: { homedir: () => dirs.claude },
+    adapters: [inspectableAdapter],
   });
   const deps = { registrar };
   const run = async (...argv) => {
@@ -118,29 +170,36 @@ function sandbox(config = { schemaVersion: 1, environments: { alpha: environment
       stateDir: dirs.state,
       environments,
     });
-    writeFileSync(
-      join(dirs.claude, ".claude.json"),
-      JSON.stringify({
-        mcpServers: {
-          "sql-server": {
-            type: "stdio",
-            command: descriptor.transport.command,
-            args: [...descriptor.transport.args],
-            env: descriptor.transport.env,
-          },
-        },
-      }),
-    );
+    storedUserEntry = {
+      type: "stdio",
+      command: descriptor.transport.command,
+      args: [...descriptor.transport.args],
+      env: descriptor.transport.env,
+    };
   };
   const restore = (place) => {
     register();
-    const file = join(dirs.claude, ".claude.json");
-    writeFileSync(
-      file,
-      JSON.stringify(place(JSON.parse(readFileSync(file, "utf8")).mcpServers["sql-server"])),
-    );
+    const wrapped = place(storedUserEntry);
+    storedUserEntry = wrapped.mcpServers?.["sql-server"];
   };
-  return { dirs, configPath, env, execCalls, deps, run, register, restore };
+  const failInspection = (message) => {
+    inspectError = message;
+  };
+  const setHardeningCovered = (covered) => {
+    hardeningCovered = covered;
+  };
+  return {
+    dirs,
+    configPath,
+    env,
+    execCalls,
+    deps,
+    run,
+    register,
+    restore,
+    failInspection,
+    setHardeningCovered,
+  };
 }
 
 const BETA = environment("127.0.0.1");
@@ -154,7 +213,7 @@ function writeProposed(box) {
 }
 const addBeta = (box, ...flags) =>
   box.run("add-environment", "beta", "--entry", JSON.stringify(BETA), ...flags);
-const digests = ({ dirs }) => [dirs.config, dirs.state, dirs.claude].map((dir) => treeDigest(dir));
+const digests = ({ dirs }) => [dirs.config, dirs.state, dirs.home].map((dir) => treeDigest(dir));
 
 function publishReloadState(stateDir, [first, ...changes]) {
   const source = createFakeConfigSource(first);
@@ -295,22 +354,20 @@ describe("diff, apply, check and status change nothing", () => {
     });
   });
 
-  for (const broken of [".claude.json", ".mcp.json"]) {
-    it(`check reports a corrupt ${broken} as a FAIL row instead of crashing`, async () => {
-      const box = sandbox();
-      const file = join(broken === ".mcp.json" ? box.dirs.project : box.dirs.claude, broken);
-      writeFileSync(file, "{");
-      const check = await box.run("check");
-      assert.equal(check.status, 1, check.stderr);
-      assert.ok(
-        check.stdout
-          .split("\n")
-          .includes(`FAIL  registration sql-server: ${file} does not parse as JSON`),
-        check.stdout,
-      );
-      assert.match(check.stdout, /^PASS {2}config: /m);
-    });
-  }
+  it("check reports a corrupt harness registration config as a FAIL row instead of crashing", async () => {
+    const box = sandbox();
+    const badPath = join(box.dirs.home, "broken-harness.json");
+    box.failInspection(`${badPath} does not parse as JSON`);
+    const check = await box.run("check");
+    assert.equal(check.status, 1, check.stderr);
+    assert.ok(
+      check.stdout
+        .split("\n")
+        .includes(`FAIL  registration sql-server: ${badPath} does not parse as JSON`),
+      check.stdout,
+    );
+    assert.match(check.stdout, /^PASS {2}config: /m);
+  });
 });
 
 describe("unresolved pending audit records fail check until resolve-pending closes them", () => {
@@ -344,7 +401,7 @@ describe("unresolved pending audit records fail check until resolve-pending clos
   });
 });
 
-describe("deny-set rows and strict check", () => {
+describe("domain protected paths and delegated hardening audit", () => {
   const dir = freshDir("deny");
   const helperArg = join(dir, "helper-arg.txt");
   writeFileSync(helperArg, "");
@@ -363,64 +420,38 @@ describe("deny-set rows and strict check", () => {
       },
     },
   };
-  const paths = controllingPaths({
+  const paths = domainProtectedPaths({
     configFile: join(dir, "sql.json"),
-    claudeJson: join(dir, ".claude.json"),
     config,
   });
-  const posix = (path) =>
-    path.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
 
-  it("lists controlling paths and validates rule coverage", () => {
+  it("collects sql-server domain paths without harness-specific files", () => {
     assert.deepEqual(
       paths.map((p) => p.kind),
       [
         "config",
-        ".claude.json",
         "command argv[0]",
         "command argument",
         "connection.caFile",
         "audit.dir and its contents",
       ],
     );
-    assert.equal(ruleCovers(`/${posix(dir)}/**`, join(dir, "audit", "x.jsonl"), {}), true);
-    assert.equal(coversCommand("Bash(claude mcp add*)", "claude mcp add-json"), true);
-    assert.equal(coversCommand("Bash(claude mcp add:*)", "claude mcp add-json"), false);
   });
 
-  it("reads user settings from CLAUDE_CONFIG_DIR and passes check --strict when covered", async () => {
+  it("delegates hardening audit to the adapter and honors --strict", async () => {
     const box = sandbox();
     assert.equal((await box.run("check", "--strict")).status, 1);
-    writeFileSync(
-      join(box.dirs.claude, "settings.json"),
-      JSON.stringify({ permissions: { deny: ["Edit(//**)", "Bash(claude mcp add*)"] } }),
-    );
-    assert.equal(
-      readSettings([{ scope: "user", file: join(box.dirs.claude, "settings.json") }])[0].settings
-        .permissions.deny.length,
-      2,
-    );
+    box.setHardeningCovered(true);
     const clean = await box.run("check", "--strict");
     assert.doesNotMatch(clean.stdout, /^(WARN|FAIL) /m);
     assert.equal(clean.status, 0, clean.stdout);
   });
 
-  it("omits Claude-specific deny-set rows for non-Claude harnesses", async () => {
+  it("omits hardening rows for adapters that do not implement auditHardening", async () => {
     const box = sandbox();
     const codexCheck = await box.run("check", "--harness", "codex");
     assert.equal(codexCheck.status, 0, codexCheck.stdout);
     assert.doesNotMatch(codexCheck.stdout, /deny-set/);
-    assert.doesNotMatch(codexCheck.stdout, /claude config/);
-  });
-
-  it("emits sandbox and edit-deny INFO rows", () => {
-    const rows = denySetRows({
-      paths: [],
-      scopes: [{ scope: "user", settings: {} }],
-      configFile: join(dir, "sql.json"),
-      platform: "linux",
-    });
-    assert.equal(rows.find((r) => r.item === "edit-deny rule to keep").status, "INFO");
   });
 });
 

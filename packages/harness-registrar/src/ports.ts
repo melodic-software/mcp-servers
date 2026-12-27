@@ -1,8 +1,10 @@
 import type { ServerDescriptor } from "./descriptor.ts";
 
-export type HarnessId = "claude-code" | "codex" | "antigravity" | "json";
+export type BuiltinHarnessId = "claude-code" | "codex" | "antigravity" | "json";
 
-export const HARNESS_IDS: readonly HarnessId[] = Object.freeze([
+export type HarnessId = BuiltinHarnessId | (string & {});
+
+export const HARNESS_IDS: readonly BuiltinHarnessId[] = Object.freeze([
   "claude-code",
   "codex",
   "antigravity",
@@ -71,6 +73,48 @@ export interface ApplyResult {
   readonly output?: string;
 }
 
+export interface StoredRegistrationEntry {
+  readonly scope: string;
+  readonly where: string;
+  readonly name: string;
+  readonly entry: Readonly<Record<string, unknown>>;
+}
+
+export interface RegistrationInspection {
+  readonly configFile: string;
+  readonly entries: readonly StoredRegistrationEntry[];
+  readonly byScope: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+}
+
+export interface InspectRegistrationsOptions {
+  readonly name?: string;
+  readonly projectDir: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly platform?: NodeJS.Platform;
+}
+
+export interface ProtectedPath {
+  readonly kind: string;
+  readonly path: string;
+}
+
+export type HardeningRowStatus = "PASS" | "WARN" | "FAIL" | "INFO";
+
+export interface HardeningAuditRow {
+  readonly status: HardeningRowStatus;
+  readonly item: string;
+  readonly detail: string;
+}
+
+export interface AuditHardeningOptions {
+  readonly paths: readonly ProtectedPath[];
+  readonly configFile?: string;
+  readonly projectDir: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly platform?: NodeJS.Platform;
+  readonly home?: string;
+}
+
 export interface HarnessAdapter {
   readonly id: HarnessId;
   readonly supportsInteractiveApproval: boolean;
@@ -78,6 +122,12 @@ export interface HarnessAdapter {
   apply(descriptor: ServerDescriptor, options?: RegisterOptions): Promise<ApplyResult>;
   planRemove(name: string, options?: RemoveOptions): Promise<RegistrationPlan>;
   remove(name: string, options?: RemoveOptions): Promise<ApplyResult>;
+  inspectRegistrations?(options: InspectRegistrationsOptions): Promise<RegistrationInspection>;
+  auditHardening?(options: AuditHardeningOptions): Promise<readonly HardeningAuditRow[]>;
+}
+
+export interface ExecOptions {
+  readonly timeoutMs?: number;
 }
 
 export interface ExecResult {
@@ -87,7 +137,7 @@ export interface ExecResult {
 }
 
 export interface ExecPort {
-  exec(command: string, args: readonly string[]): Promise<ExecResult>;
+  exec(command: string, args: readonly string[], options?: ExecOptions): Promise<ExecResult>;
 }
 
 export interface FsPort {

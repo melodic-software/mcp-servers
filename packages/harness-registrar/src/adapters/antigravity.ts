@@ -12,6 +12,7 @@ import type {
   EnvPort,
   FsPort,
   HarnessAdapter,
+  HarnessId,
   RegistrationPlan,
   RemoveOptions,
 } from "../ports.ts";
@@ -159,7 +160,11 @@ function collectTransportWarnings(transport: ServerTransport): string[] {
   return [];
 }
 
-export function createAntigravityAdapter(fs: FsPort, env: EnvPort): HarnessAdapter {
+export function createAntigravityAdapter(
+  fs: FsPort,
+  env: EnvPort,
+  context: { readonly getVerifiedHarnesses?: () => readonly HarnessId[] } = {},
+): HarnessAdapter {
   const adapter: HarnessAdapter = {
     id: "antigravity",
     supportsInteractiveApproval: false,
@@ -168,7 +173,12 @@ export function createAntigravityAdapter(fs: FsPort, env: EnvPort): HarnessAdapt
       validateDescriptor(descriptor);
       const mode = resolveMode(options.mode);
       const transport = composeWrapper(descriptor.transport, options.wrapper);
-      const safety = evaluateInteractiveApprovalSafety(descriptor, adapter, options);
+      const safety = evaluateInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        options,
+        context.getVerifiedHarnesses?.(),
+      );
       const warnings = [...safety.warnings, ...collectTransportWarnings(transport)];
       const blocked =
         safety.blockedReason === undefined ? {} : { blockedReason: safety.blockedReason };
@@ -206,7 +216,12 @@ export function createAntigravityAdapter(fs: FsPort, env: EnvPort): HarnessAdapt
 
     async apply(descriptor, options = {}): Promise<ApplyResult> {
       validateDescriptor(descriptor);
-      assertInteractiveApprovalSafety(descriptor, adapter, options);
+      assertInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        options,
+        context.getVerifiedHarnesses?.(),
+      );
       const plan = await adapter.plan(descriptor, options);
       if (options.dryRun) {
         return { plan, applied: false };

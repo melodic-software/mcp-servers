@@ -30,6 +30,7 @@ describe("cloud-delegate CLI, MCP schema, and README parity", () => {
       "--issue-number-key",
       "--no-status",
       "--fail-on-timeout",
+      "--max-chars",
       "--confirm",
     ]) {
       assert.ok(HELP_TEXT.includes(flag), `HELP_TEXT missing ${flag}`);

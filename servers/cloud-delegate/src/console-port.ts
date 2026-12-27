@@ -1,3 +1,4 @@
+import { DEFAULT_TIMEOUT_MS } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { ConsolePort, FetchPort } from "./port-types.ts";
 import { readFirstMatchingSseEvent } from "./sse-client.ts";
@@ -8,6 +9,23 @@ function asString(value: unknown, fallback = ""): string {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+async function parseResponseJson(res: Response, label: string): Promise<Record<string, unknown>> {
+  let parsed: unknown;
+  try {
+    parsed = await res.json();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      `Malformed JSON from console ${label}: ${detail}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new CloudDelegateError("UPSTREAM_FAILED", `Expected JSON object from console ${label}.`);
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function combineAbortSignals(
@@ -44,15 +62,29 @@ function combineAbortSignals(
   };
 }
 
+/**
+ * Optional loopback HTTP/SSE adapter implementing {@link ConsolePort}.
+ * Uses `/api/session` CSRF negotiation for `/api/hil/*` and `/api/runs/*` requests,
+ * and `/api/events` (`text/event-stream`) for event-driven waits.
+ */
 export function createHttpConsolePort(options: {
   readonly baseUrl: string;
   readonly fetchImpl?: FetchPort | undefined;
+  readonly defaultTimeoutMs?: number | undefined;
 }): ConsolePort {
   const baseUrl = options.baseUrl.replace(/\/+$/, "");
   const fetchFn: FetchPort = options.fetchImpl ?? fetch;
+  const requestTimeoutMs = options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  async function fetchWithTimeout(url: string, init: RequestInit = {}): Promise<Response> {
+    return fetchFn(url, {
+      ...init,
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+  }
 
   async function fetchCsrfToken(): Promise<string> {
-    const res = await fetchFn(`${baseUrl}/api/session`);
+    const res = await fetchWithTimeout(`${baseUrl}/api/session`);
     if (!res.ok) {
       throw new CloudDelegateError(
         "UPSTREAM_FAILED",
@@ -60,7 +92,7 @@ export function createHttpConsolePort(options: {
         `Verify the local console is running at ${baseUrl}.`,
       );
     }
-    const doc = (await res.json()) as Record<string, unknown>;
+    const doc = await parseResponseJson(res, "/api/session");
     const token = asString(doc.csrfToken);
     if (token === "") {
       throw new CloudDelegateError(
@@ -75,7 +107,7 @@ export function createHttpConsolePort(options: {
   return {
     async dispatchWorkflow(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(`${baseUrl}/api/hil/dispatch`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/hil/dispatch`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -95,7 +127,7 @@ export function createHttpConsolePort(options: {
           `Console dispatch failed with HTTP ${res.status}: ${await res.text()}`,
         );
       }
-      const doc = (await res.json()) as Record<string, unknown>;
+      const doc = await parseResponseJson(res, "/api/hil/dispatch");
       return {
         workflowRunId: asNumber(doc.workflowRunId),
         runUrl: asString(doc.runUrl) || undefined,
@@ -106,7 +138,7 @@ export function createHttpConsolePort(options: {
 
     async cancelRun(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(`${baseUrl}/api/hil/cancel-run`, {
+      const res = await fetchWithTimeout(`${baseUrl}/api/hil/cancel-run`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -125,10 +157,13 @@ export function createHttpConsolePort(options: {
 
     async deleteRun(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(`${baseUrl}/api/hil/runs/${request.repository}/${request.runId}`, {
-        method: "DELETE",
-        headers: { origin: baseUrl, "x-console-token": token },
-      });
+      const res = await fetchWithTimeout(
+        `${baseUrl}/api/hil/runs/${request.repository}/${request.runId}`,
+        {
+          method: "DELETE",
+          headers: { origin: baseUrl, "x-console-token": token },
+        },
+      );
       if (!res.ok) {
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
@@ -139,7 +174,7 @@ export function createHttpConsolePort(options: {
 
     async listRunArtifacts(request) {
       const token = await fetchCsrfToken();
-      const res = await fetchFn(
+      const res = await fetchWithTimeout(
         `${baseUrl}/api/runs/${request.repository}/${request.runId}/artifacts`,
         {
           headers: { "x-console-token": token },
@@ -151,7 +186,7 @@ export function createHttpConsolePort(options: {
           `Console list artifacts failed with HTTP ${res.status}.`,
         );
       }
-      const doc = (await res.json()) as Record<string, unknown>;
+      const doc = await parseResponseJson(res, "/api/runs/.../artifacts");
       const raw = Array.isArray(doc.artifacts)
         ? (doc.artifacts as readonly Record<string, unknown>[])
         : [];
@@ -170,7 +205,7 @@ export function createHttpConsolePort(options: {
         request.entry !== undefined && request.entry !== ""
           ? `?entry=${encodeURIComponent(request.entry)}`
           : "";
-      const res = await fetchFn(
+      const res = await fetchWithTimeout(
         `${baseUrl}/api/runs/${request.repository}/${request.runId}/artifacts/${request.artifactId}/media${query}`,
         {
           headers: { "x-console-token": token },

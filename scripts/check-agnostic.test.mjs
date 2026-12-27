@@ -136,12 +136,13 @@ describe("check-agnostic scanner", () => {
       scanText(adapterSample, "packages/harness-registrar/src/adapters/demo.ts"),
       [],
     );
+    const setupLeak = scanText(
+      "const dir = env.CLAUDE_CONFIG_DIR;",
+      "servers/sql-server/skills/setup/scripts/register.mjs",
+    );
     assert.deepEqual(
-      scanText(
-        "const dir = env.CLAUDE_CONFIG_DIR;",
-        "servers/sql-server/skills/setup/scripts/register.mjs",
-      ),
-      [],
+      setupLeak.map((violation) => violation.rule),
+      ["harness-claude-config-env"],
     );
 
     const pluginLeak = scanText(

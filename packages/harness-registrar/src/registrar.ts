@@ -2,19 +2,33 @@ import { createAntigravityAdapter } from "./adapters/antigravity.ts";
 import { createClaudeCodeAdapter } from "./adapters/claude-code.ts";
 import { createCodexAdapter } from "./adapters/codex.ts";
 import { createGenericJsonAdapter } from "./adapters/generic-json.ts";
-import { RegistrarError, type ServerDescriptor } from "./descriptor.ts";
+import { RegistrarError, type ServerDescriptor, validateDescriptor } from "./descriptor.ts";
 import { createNodePorts } from "./node-ports.ts";
 import type {
   AdapterPorts,
   ApplyResult,
+  EnvPort,
+  ExecPort,
+  FsPort,
   HarnessAdapter,
   HarnessId,
   RegisterOptions,
   RegistrationPlan,
   RemoveOptions,
 } from "./ports.ts";
+import { assertInteractiveApprovalSafety, evaluateInteractiveApprovalSafety } from "./safety.ts";
+
+export interface CreateRegistrarOptions {
+  readonly ports?: Partial<AdapterPorts>;
+  readonly adapters?: readonly HarnessAdapter[];
+  readonly replaceBuiltinAdapters?: boolean;
+  readonly exec?: ExecPort;
+  readonly fs?: FsPort;
+  readonly env?: EnvPort;
+}
 
 export interface Registrar {
+  listAdapters(): readonly HarnessAdapter[];
   getAdapter(harness: HarnessId): HarnessAdapter;
   plan(
     harness: HarnessId,
@@ -30,20 +44,33 @@ export interface Registrar {
   remove(harness: HarnessId, name: string, options?: RemoveOptions): Promise<ApplyResult>;
 }
 
-export function createRegistrar(ports: Partial<AdapterPorts> = {}): Registrar {
+export function createRegistrar(options: CreateRegistrarOptions = {}): Registrar {
   const defaults = createNodePorts();
   const resolved: AdapterPorts = {
-    exec: ports.exec ?? defaults.exec,
-    fs: ports.fs ?? defaults.fs,
-    env: ports.env ?? defaults.env,
+    exec: options.ports?.exec ?? options.exec ?? defaults.exec,
+    fs: options.ports?.fs ?? options.fs ?? defaults.fs,
+    env: options.ports?.env ?? options.env ?? defaults.env,
   };
 
-  const adapters = new Map<HarnessId, HarnessAdapter>([
-    ["claude-code", createClaudeCodeAdapter(resolved.exec)],
-    ["codex", createCodexAdapter(resolved.exec)],
-    ["antigravity", createAntigravityAdapter(resolved.fs, resolved.env)],
-    ["json", createGenericJsonAdapter()],
-  ]);
+  const adapters = new Map<HarnessId, HarnessAdapter>();
+  const getVerifiedHarnesses = (): readonly HarnessId[] =>
+    [...adapters.values()]
+      .filter((adapter) => adapter.supportsInteractiveApproval)
+      .map((adapter) => adapter.id);
+
+  if (!options.replaceBuiltinAdapters) {
+    adapters.set("claude-code", createClaudeCodeAdapter(resolved.exec, resolved.fs, resolved.env));
+    adapters.set("codex", createCodexAdapter(resolved.exec, { getVerifiedHarnesses }));
+    adapters.set(
+      "antigravity",
+      createAntigravityAdapter(resolved.fs, resolved.env, { getVerifiedHarnesses }),
+    );
+    adapters.set("json", createGenericJsonAdapter({ getVerifiedHarnesses }));
+  }
+
+  for (const adapter of options.adapters ?? []) {
+    adapters.set(adapter.id, adapter);
+  }
 
   function getAdapter(harness: HarnessId): HarnessAdapter {
     const adapter = adapters.get(harness);
@@ -54,10 +81,37 @@ export function createRegistrar(ports: Partial<AdapterPorts> = {}): Registrar {
   }
 
   return {
+    listAdapters: () => [...adapters.values()],
     getAdapter,
-    plan: (harness, descriptor, options) => getAdapter(harness).plan(descriptor, options),
-    apply: (harness, descriptor, options) => getAdapter(harness).apply(descriptor, options),
-    planRemove: (harness, name, options) => getAdapter(harness).planRemove(name, options),
-    remove: (harness, name, options) => getAdapter(harness).remove(name, options),
+    async plan(harness, descriptor, planOptions) {
+      const adapter = getAdapter(harness);
+      validateDescriptor(descriptor);
+      const plan = await adapter.plan(descriptor, planOptions);
+      const safety = evaluateInteractiveApprovalSafety(
+        descriptor,
+        adapter,
+        planOptions,
+        getVerifiedHarnesses(),
+      );
+      const blockedReason = plan.blockedReason ?? safety.blockedReason;
+      const warnings =
+        plan.warnings.length === 0 && safety.warnings.length > 0
+          ? [...safety.warnings]
+          : plan.warnings;
+      return {
+        ...plan,
+        warnings,
+        ...(blockedReason === undefined ? {} : { blockedReason }),
+      };
+    },
+    async apply(harness, descriptor, applyOptions) {
+      const adapter = getAdapter(harness);
+      validateDescriptor(descriptor);
+      assertInteractiveApprovalSafety(descriptor, adapter, applyOptions, getVerifiedHarnesses());
+      return adapter.apply(descriptor, applyOptions);
+    },
+    planRemove: (harness, name, removeOptions) =>
+      getAdapter(harness).planRemove(name, removeOptions),
+    remove: (harness, name, removeOptions) => getAdapter(harness).remove(name, removeOptions),
   };
 }
