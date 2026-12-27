@@ -234,6 +234,56 @@ describe("cloud-delegate CLI", () => {
     assert.equal(JSON.parse(okDelete).deleted, true);
   });
 
+  it("reads --body-file through injected fs/io ports without touching the real filesystem", async () => {
+    const bodies: string[] = [];
+    const github = createFakeGitHubPort({ capturedBodies: bodies });
+
+    const codeViaIo = await runCli(
+      ["delegate", "--repo", "acme/demo-app", "--title", "IoBody", "--body-file", "brief.md"],
+      {
+        config: TEST_CONFIG,
+        github,
+        io: {
+          stdout: () => {},
+          stderr: () => {},
+          readFile: async (filePath) => `loaded:${filePath}`,
+        },
+      },
+    );
+    assert.equal(codeViaIo, 0);
+    assert.equal(bodies[0], "loaded:brief.md");
+
+    const codeViaFs = await runCli(
+      ["delegate", "--repo", "acme/demo-app", "--title", "FsBody", "--body-file", "spec.md"],
+      {
+        config: TEST_CONFIG,
+        github,
+        fs: { readFile: async (filePath) => (filePath === "spec.md" ? "from-fs-port" : undefined) },
+        io: { stdout: () => {}, stderr: () => {} },
+      },
+    );
+    assert.equal(codeViaFs, 0);
+    assert.equal(bodies[1], "from-fs-port");
+
+    let missingErr = "";
+    const codeMissing = await runCli(
+      ["delegate", "--repo", "acme/demo-app", "--title", "Missing", "--body-file", "absent.md"],
+      {
+        config: TEST_CONFIG,
+        github,
+        fs: { readFile: async () => undefined },
+        io: {
+          stdout: () => {},
+          stderr: (t) => {
+            missingErr += t;
+          },
+        },
+      },
+    );
+    assert.equal(codeMissing, 2);
+    assert.equal(JSON.parse(missingErr).code, "USAGE");
+  });
+
   it("forwards repeatable --context-repo and --prefetch-url flags on dispatch", async () => {
     const capturedInputs: Record<string, string>[] = [];
     let stdout = "";

@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import { ALLOW_DELETE_ENV_VAR, ALLOW_DISPATCH_ENV_VAR, loadCloudDelegateConfig } from "./config.ts";
+import {
+  isDeleteEnabledFromEnv,
+  isDispatchEnabledFromEnv,
+  loadCloudDelegateConfig,
+} from "./config.ts";
 import { createCloudDelegateServer } from "./server.ts";
 import { writeStderr } from "./stderr.ts";
 
@@ -10,8 +14,8 @@ function parseStartupOptions(argv: readonly string[]): {
   readonly allowDelete: boolean;
   readonly configPath?: string | undefined;
 } {
-  let allowDispatch = process.env[ALLOW_DISPATCH_ENV_VAR]?.trim().toLowerCase() === "true";
-  let allowDelete = process.env[ALLOW_DELETE_ENV_VAR]?.trim().toLowerCase() === "true";
+  let allowDispatch = isDispatchEnabledFromEnv(process.env);
+  let allowDelete = isDeleteEnabledFromEnv(process.env);
   let configPath: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {

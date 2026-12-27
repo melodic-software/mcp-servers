@@ -7,10 +7,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import {
-  ALLOW_DELETE_ENV_VAR,
-  ALLOW_DISPATCH_ENV_VAR,
   type ConfigEnvPort,
   type ConfigFsPort,
+  isDeleteEnabledFromEnv,
+  isDispatchEnabledFromEnv,
   loadCloudDelegateConfig,
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
@@ -406,8 +406,8 @@ export interface CreateCloudDelegateDescriptorOptions {
 export function createCloudDelegateDescriptor(
   options: CreateCloudDelegateDescriptorOptions = {},
 ): ServerDescriptor {
-  const envAllowsDispatch = options.env?.[ALLOW_DISPATCH_ENV_VAR]?.trim().toLowerCase() === "true";
-  const envAllowsDelete = options.env?.[ALLOW_DELETE_ENV_VAR]?.trim().toLowerCase() === "true";
+  const envAllowsDispatch = isDispatchEnabledFromEnv(options.env);
+  const envAllowsDelete = isDeleteEnabledFromEnv(options.env);
   const argsAllowDispatch = options.args?.includes("--allow-dispatch") ?? false;
   const argsAllowDelete = options.args?.includes("--allow-delete") ?? false;
   const allowDispatch = Boolean(options.allowDispatch) || envAllowsDispatch || argsAllowDispatch;
@@ -440,6 +440,10 @@ export {
   DEFAULT_ALLOWED_WORKFLOWS,
   DEFAULT_GH_COMMAND,
   DEFAULT_TIMEOUT_MS,
+  DELETE_ENABLED_ENV_VAR,
+  DISPATCH_ENABLED_ENV_VAR,
+  isDeleteEnabledFromEnv,
+  isDispatchEnabledFromEnv,
   loadCloudDelegateConfig,
   parseCloudDelegateConfig,
   type ResolvedCloudDelegateConfig,

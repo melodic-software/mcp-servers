@@ -1,0 +1,37 @@
+# MCP servers glossary
+
+Repository-level terms for `melodic-software/mcp-servers`, following [glossaries](https://github.com/melodic-software/standards/blob/main/standards/engineering/glossaries.md). Organization automation terms live in [automation-glossary.md](https://github.com/melodic-software/standards/blob/main/standards/process/automation-glossary.md) and are not duplicated here.
+
+## Terms
+
+### Allowlist
+
+An explicit, fail-closed list of permitted targets (repositories, workflows, hosts, environments, or databases) configured outside the repository; anything not listed is refused before execution.
+
+### Descriptor
+
+A declarative specification describing an MCP server's launch command, arguments, environment variables, and safety capabilities (`requiresInteractiveApproval`) for multi-harness registration.
+
+### Harness
+
+An AI coding tool or MCP host client (`claude-code`, `codex`, `antigravity`, or generic `json`) that launches registered MCP servers and mediates user approval.
+
+### Port
+
+An injectable boundary interface (`ExecPort`, `FsPort`, `EnvPort`, `GitHubPort`, `ConsolePort`) separating pure domain logic from process execution, filesystem I/O, environment reads, and network transports.
+
+### Registration
+
+A configured server entry installed into a **Harness** with a fixed target scope and write posture, distinct from the server binary itself.
+
+### Skill
+
+An instruction-only Markdown bundle served as read-only `skill://` resources and under the SEP-2640 (`io.modelcontextprotocol/skills`) extension, with zero executable code served over MCP.
+
+### Target
+
+A named destination governed by an **Allowlist** — a remote host in `host-inspect`, a repository in `cloud-delegate`, or a database environment in `sql-server`.
+
+### Wrapper
+
+An external command prefix (such as a secret-injecting launcher) composed ahead of a server's launch command during registration so credentials never sit in plaintext harness config files.

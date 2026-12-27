@@ -9,8 +9,8 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 - **Thin MCP server (`cloud-delegate-mcp`):** wraps the same core with zero duplicated logic, fail-fast startup config validation, request cancellation forwarding, and bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`.
 - **Read-only by default (ADR 0003):**
   - Default mode exposes 5 read-only tools: `list_cloud_targets`, `get_cloud_status`, `await_cloud_event`, `list_cloud_artifacts`, `fetch_cloud_artifact`.
-  - Workflow/issue mutation tools (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`) require explicit `--allow-dispatch` or `CLOUD_DELEGATE_ALLOW_DISPATCH=true`.
-  - Irreversible run deletion (`delete_cloud_run`, which permanently destroys run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_ALLOW_DELETE=true` in MCP (and `--confirm` in the CLI).
+  - Workflow/issue mutation tools (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`) require explicit `--allow-dispatch` or `CLOUD_DELEGATE_DISPATCH_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DISPATCH=true` also accepted).
+  - Irreversible run deletion (`delete_cloud_run`, which permanently destroys run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_DELETE_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DELETE=true` also accepted) in MCP (and `--confirm` in the CLI).
   - `createCloudDelegateDescriptor` automatically sets `requiresInteractiveApproval: true` whenever `--allow-dispatch`, `--allow-delete`, or their env vars are present.
 
 ## Prerequisites

@@ -71,6 +71,14 @@ describe("the boundary check refuses", () => {
         "kernel/session/k.mjs imports ../../features/read/a.mjs: the kernel imports a slice or an outer layer",
     },
     {
+      name: "an adapter importing an adapter from another port",
+      files: {
+        "adapters/secret/a.mjs": "import '../clock/system.mjs';\n",
+        "adapters/clock/system.mjs": "",
+      },
+      reason: "adapters/secret/a.mjs imports ../clock/system.mjs: only main.mjs imports an adapter",
+    },
+    {
       name: "a module other than main.mjs importing an adapter",
       files: {
         "mcp/m.mjs": "import '../adapters/clock/system.mjs';\n",
