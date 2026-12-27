@@ -1,15 +1,16 @@
 # `@melodic-software/host-inspect-mcp`
 
-Vendor-agnostic, pull-on-demand, strictly read-only MCP server for inspecting local and SSH-reachable host health, redacted active processes, and Git workspaces with zero idle overhead on remote machines.
+Vendor-agnostic, pull-on-demand, strictly read-only MCP server for inspecting local, SSH-reachable, and WSL-interop host health, redacted active processes, Git workspaces, and host hygiene with zero idle overhead on remote machines.
 
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
-| `list_targets` | Lists configured targets (or implicit `local`) with optional live SSH reachability check (`checkReachability: true`). |
+| `list_targets` | Lists configured targets (or implicit `local`) with optional live SSH / WSL-interop reachability check (`checkReachability: true`). |
 | `get_host_health` | Returns OS, kernel, uptime, load/CPU, memory, disk usage, and battery/AC status when present. Omit `target` to query all configured hosts concurrently with fail-soft offline reporting. |
 | `get_active_processes` | Returns top active processes (`pid`, `name`, `cpuPercent`, `memoryMb`, `elapsed`) sorted by `cpu` or `memory` with optional name `filter` and `limit`. Strictly omits raw command-line arguments and environment variables. |
-| `get_git_workspaces` | Scans configured `reposRoot` and `worktreeRoots` using read-only `git status --porcelain=v2 --branch` (zero network fetches) to surface dirty repos, non-default branches, ahead/behind counts, and linked worktrees. |
+| `get_git_workspaces` | Scans configured `reposRoot` and `worktreeRoots` across Linux, macOS, and Windows targets using read-only `git status --porcelain=v2 --branch` and `for-each-ref` (zero network fetches) to surface dirty repos, non-default branches, ahead/behind counts, `goneBranchCount` (non-worktree local branches with `[gone]` upstream on canonical repos), and linked worktrees. |
+| `get_host_hygiene` | Pull-on-demand host hygiene summary across configured targets (omit `target` to query all concurrently). On Linux/WSL: systemd user timers, failed user units, recent user journal error count (1 line per entry via `journalctl -o json --output-fields=PRIORITY`, capped at 1000 with `recentFailureCapped: true`; fail-soft when the user bus is unavailable), and stale `[gone]` local branches under `reposRoot`. On Windows: WSL/Docker VHDX files (`label`, `fileName`, `sizeGb`, `sparse`), Scheduled Tasks summary (optional `taskAuthor` filter passed safely as UTF-8 Base64 and `includeHealthyTasks`, default `false`, excluding `0` and informational `SCHED_S_*` codes `267008`/`267009`/`267010`/`267011` and never reading task action arguments), and stale `[gone]` local branches under `reposRoot` with fail-soft `safe.directory` / access-denied accounting. |
 
 ## Configuration
 
@@ -18,6 +19,14 @@ The server resolves its target allowlist in order:
 1. Explicit `HOST_INSPECT_CONFIG` environment variable path
 2. `~/.config/host-inspect/targets.json`
 3. Implicit single `local` target when no config file exists
+
+Supported transports:
+
+- `local`: Inspects the current host directly.
+- `ssh`: Inspects a remote host over non-interactive SSH (`BatchMode=yes`). Requires `sshHost`.
+- `wsl-interop`: Inspects the Windows host directly from a Linux WSL environment by invoking `pwsh.exe` (falling back to `powershell.exe` when `powershellCommand` is not pinned) without SSH. Always targets `os: "windows"`.
+
+Optional `powershellCommand` (top-level or per-target) overrides the PowerShell executable name/path used for Windows targets (e.g. `pwsh`, `pwsh.exe`, `powershell`).
 
 Example `targets.json`:
 
@@ -33,6 +42,14 @@ Example `targets.json`:
       "os": "linux",
       "reposRoot": "/srv/repos",
       "worktreeRoots": ["/srv/worktrees"]
+    },
+    {
+      "name": "workstation-win",
+      "label": "Workstation (Windows host)",
+      "transport": "wsl-interop",
+      "os": "windows",
+      "reposRoot": "X:\\workspace",
+      "worktreeRoots": ["X:\\worktrees"]
     },
     {
       "name": "dev-laptop-linux",
@@ -57,8 +74,9 @@ Example `targets.json`:
 ## Security Model
 
 - **Zero arbitrary shell execution**: Only fixed read-only host and Git probes run.
-- **Explicit target allowlist**: SSH connections are only opened to targets declared in config; `sshHost` values starting with `-` or containing shell metacharacters are rejected.
-- **Redacted process inspection**: Process lists never read or return command-line arguments (`argv`) or environment variables.
+- **Explicit target allowlist**: SSH connections are only opened to targets declared in config; `sshHost` values starting with `-` or containing shell metacharacters are rejected, and `powershellCommand` rejects whitespace and shell metacharacters.
+- **Redacted process and task inspection**: Process lists never read or return command-line arguments (`argv`) or environment variables, and Scheduled Task summaries never read task action commands or arguments.
+- **Read-only Git safety**: Workspace and hygiene scans set `GIT_NO_LAZY_FETCH=1`, disable `core.fsmonitor`, skip repos defining repo-local `filter.*` or `lfs.extension.*` hooks, perform zero network fetches, and fail soft on `safe.directory` ownership errors.
 - **Zero idle overhead**: No remote daemon or background poller is installed; queries run strictly on demand with bounded timeouts (`BatchMode=yes`).
 
 ## Registration

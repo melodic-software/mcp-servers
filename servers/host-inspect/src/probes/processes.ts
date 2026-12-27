@@ -6,7 +6,7 @@ import {
   nodeExecPort,
   runSshProbe,
 } from "../exec.ts";
-import { execFailed, powerShellArgs, powerShellCommand } from "./support.ts";
+import { execFailed, runPowerShellProbe } from "./support.ts";
 
 interface RedactedProcess {
   readonly pid: number;
@@ -134,22 +134,15 @@ function filterAndRank(
   return filtered.slice(0, limit);
 }
 
-async function execLocalProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
-  if (target.os === "windows") {
-    return await exec.execFile("powershell", powerShellArgs(WINDOWS_PS_SCRIPT), {
-      timeoutMs: target.timeoutMs,
-    });
+async function execProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
+  if (target.transport === "wsl-interop" || target.os === "windows") {
+    return await runPowerShellProbe(exec, target, WINDOWS_PS_SCRIPT);
   }
-  const args = target.os === "darwin" ? DARWIN_PS_ARGS : LINUX_PS_ARGS;
-  return await exec.execFile("ps", args, { timeoutMs: target.timeoutMs });
-}
-
-async function execRemoteProcessProbe(target: TargetConfig, exec: ExecPort): Promise<ExecResult> {
-  const remoteCmd =
-    target.os === "windows"
-      ? powerShellCommand(WINDOWS_PS_SCRIPT)
-      : ["ps", ...(target.os === "darwin" ? DARWIN_PS_ARGS : LINUX_PS_ARGS)].join(" ");
-  return await runSshProbe(exec, target, remoteCmd);
+  const psArgs = target.os === "darwin" ? DARWIN_PS_ARGS : LINUX_PS_ARGS;
+  if (target.transport === "local") {
+    return await exec.execFile("ps", psArgs, { timeoutMs: target.timeoutMs });
+  }
+  return await runSshProbe(exec, target, ["ps", ...psArgs].join(" "));
 }
 
 export async function probeActiveProcesses(
@@ -162,10 +155,7 @@ export async function probeActiveProcesses(
       : configured;
   const exec = options.exec ?? nodeExecPort;
   const startedAt = Date.now();
-  const res =
-    target.transport === "local"
-      ? await execLocalProcessProbe(target, exec)
-      : await execRemoteProcessProbe(target, exec);
+  const res = await execProcessProbe(target, exec);
 
   const durationMs = Date.now() - startedAt;
   if (execFailed(res)) {

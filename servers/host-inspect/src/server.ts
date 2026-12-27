@@ -15,7 +15,9 @@ import {
 } from "./config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "./exec.ts";
 import { probeHostHealth } from "./probes/health.ts";
+import { probeHostHygiene } from "./probes/hygiene.ts";
 import { probeActiveProcesses } from "./probes/processes.ts";
+import { execFailed, runPowerShellProbe } from "./probes/support.ts";
 import { probeGitWorkspaces } from "./probes/workspaces.ts";
 import { errorResponse, jsonResponse } from "./response.ts";
 import { writeStderr } from "./stderr.ts";
@@ -26,9 +28,9 @@ export const SERVER_VERSION = "0.1.0";
 export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
 
 const SERVER_INSTRUCTIONS =
-  "Read-only, pull-on-demand host inspection across local and SSH-reachable machines: " +
+  "Read-only, pull-on-demand host inspection across local, SSH, and WSL-interop targets: " +
   "configured targets, OS/CPU/RAM/disk/battery health, redacted active processes (never argv/env), " +
-  "and read-only Git workspace status (zero network fetches) with zero idle overhead on remote hosts.";
+  "read-only Git workspace status (zero network fetches), and host hygiene summaries with zero idle overhead.";
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -75,9 +77,12 @@ async function checkTargetReachability(
   if (target.transport === "local") {
     return { reachable: true, latencyMs: Date.now() - startedAt };
   }
-  const res = await runSshProbe(exec, target, "echo host-inspect-ok");
+  const res =
+    target.transport === "wsl-interop"
+      ? await runPowerShellProbe(exec, target, "Write-Output 'host-inspect-ok'")
+      : await runSshProbe(exec, target, "echo host-inspect-ok");
   const latencyMs = Date.now() - startedAt;
-  if (res.timedOut || res.exitCode !== 0) {
+  if (execFailed(res)) {
     return { reachable: false, latencyMs, error: formatExecError(res) };
   }
   return { reachable: true, latencyMs };
@@ -221,6 +226,35 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
       probeTargets(target, (item) => probeGitWorkspaces(item, { exec, includeClean, maxRepos })),
   );
 
+  server.registerTool(
+    "get_host_hygiene",
+    {
+      description:
+        "Returns on-demand read-only host hygiene summaries: systemd user timers and failed units on Linux, WSL/Docker VHDX files and Scheduled Tasks on Windows, and stale [gone] local Git branches across configured reposRoot with zero network fetches.",
+      inputSchema: {
+        target: z.string().optional().describe("Optional target name from list_targets."),
+        taskAuthor: z
+          .string()
+          .max(120)
+          .optional()
+          .describe(
+            "Optional case-insensitive substring filter for Windows Scheduled Task Author.",
+          ),
+        includeHealthyTasks: z
+          .boolean()
+          .optional()
+          .describe(
+            "When false (default), lists only Windows Scheduled Tasks whose LastTaskResult indicates failure (excluding 0 and informational SCHED_S_* codes: running, ready, disabled, never-run); when true, includes healthy matching tasks.",
+          ),
+      },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    ({ target, taskAuthor, includeHealthyTasks }) =>
+      probeTargets(target, (item) =>
+        probeHostHygiene(item, { exec, taskAuthor, includeHealthyTasks }),
+      ),
+  );
+
   const catalog =
     options.skillCatalog ??
     loadSkillCatalog(options.skillsDir ?? DEFAULT_SKILLS_DIR, {
@@ -255,7 +289,7 @@ export function createHostInspectDescriptor(
     args: options.args ?? ["-y", "@melodic-software/host-inspect-mcp"],
     ...(options.env === undefined ? {} : { env: options.env }),
     description:
-      "Read-only, pull-on-demand host health, redacted process, and Git workspace inspection across local and SSH targets.",
+      "Read-only, pull-on-demand host health, redacted process, Git workspace, and host hygiene inspection across local, SSH, and WSL-interop targets.",
     capabilities: {
       eagerContextWarning: true,
     },

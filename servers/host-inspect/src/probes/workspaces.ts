@@ -1,10 +1,21 @@
-import type { Dirent } from "node:fs";
-import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
-
 import type { TargetConfig } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
-import { execFailed, powerShellCommand, shellSingleQuote } from "./support.ts";
+import {
+  checkLocalRepoConfig,
+  type DiscoveryState,
+  discoverLocalGitDirs,
+  LOCAL_GIT_CONCURRENCY,
+  MAX_SCAN_DEPTH,
+  probeLocalGoneBranches,
+  type RepoLocation,
+  SKIP_DIRS,
+} from "./git-support.ts";
+import {
+  execFailed,
+  quotePowerShellLiteral,
+  runPowerShellProbe,
+  shellSingleQuote,
+} from "./support.ts";
 
 interface GitWorkspaceSummary {
   readonly path: string;
@@ -13,6 +24,7 @@ interface GitWorkspaceSummary {
   readonly ahead: number;
   readonly behind: number;
   readonly dirtyCount: number;
+  readonly goneBranchCount?: number | undefined;
   readonly isDetached: boolean;
   readonly isWorktree: boolean;
   readonly skippedReason?: string | undefined;
@@ -38,22 +50,8 @@ export interface ProbeWorkspacesOptions {
 }
 
 const DEFAULT_BRANCHES = new Set(["main", "master"]);
-const MAX_SCAN_DEPTH = 4;
-const LOCAL_GIT_CONCURRENCY = 8;
-const REPO_FILTER_HOOK_PATTERN = /^(local|worktree)\t(filter\.|lfs\.extension\.)/m;
 const FILTER_SKIP_REASON =
   "Repository defines repo-local Git filter or LFS extension hooks (filter.* / lfs.extension.*); skipped for read-only safety.";
-const SKIP_DIRS = new Set([
-  "node_modules",
-  ".git",
-  "dist",
-  "bin",
-  "obj",
-  "target",
-  ".work",
-  ".venv",
-  "__pycache__",
-]);
 
 function isInterestingWorkspace(ws: GitWorkspaceSummary): boolean {
   return (
@@ -62,6 +60,7 @@ function isInterestingWorkspace(ws: GitWorkspaceSummary): boolean {
     ws.dirtyCount > 0 ||
     ws.ahead > 0 ||
     ws.behind > 0 ||
+    (ws.goneBranchCount ?? 0) > 0 ||
     ws.isDetached ||
     ws.isWorktree ||
     !DEFAULT_BRANCHES.has(ws.branch)
@@ -78,6 +77,7 @@ function parsePorcelainBlock(
   repoPath: string,
   isWorktree: boolean,
   lines: readonly string[],
+  goneBranchCount?: number,
 ): GitWorkspaceSummary {
   let branch = "(unknown)";
   let upstream: string | undefined;
@@ -105,14 +105,10 @@ function parsePorcelainBlock(
     ahead,
     behind,
     dirtyCount,
+    ...(goneBranchCount === undefined ? {} : { goneBranchCount }),
     isDetached: branch === "(detached)",
     isWorktree,
   };
-}
-
-interface RepoLocation {
-  readonly path: string;
-  readonly isWorktree: boolean;
 }
 
 function emptySummary(item: RepoLocation, branch: string): GitWorkspaceSummary {
@@ -135,6 +131,33 @@ function makeSkippedSummary(item: RepoLocation): GitWorkspaceSummary {
   return { ...emptySummary(item, "(skipped)"), skippedReason: FILTER_SKIP_REASON };
 }
 
+function parseOkSummary(
+  parts: readonly string[],
+  repoPath: string,
+  isWorktree: boolean,
+): GitWorkspaceSummary {
+  const branch = parts[4] || "(unknown)";
+  const upstream = parts[5] || undefined;
+  const ahead = Number(parts[6]) || 0;
+  const behind = Number(parts[7]) || 0;
+  const dirtyCount = Number(parts[8]) || 0;
+  const goneRaw = (parts[9] ?? "").trim();
+  const parsedGone = goneRaw === "" ? undefined : Number(goneRaw);
+  const goneBranchCount =
+    !isWorktree && parsedGone !== undefined && Number.isFinite(parsedGone) ? parsedGone : undefined;
+  return {
+    path: repoPath,
+    branch,
+    ...(upstream === undefined ? {} : { upstream }),
+    ahead,
+    behind,
+    dirtyCount,
+    ...(goneBranchCount === undefined ? {} : { goneBranchCount }),
+    isDetached: branch === "(detached)",
+    isWorktree,
+  };
+}
+
 function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
   const parts = line.split("\t");
   if (parts.length < 10 || parts[0] !== "===REPO===") return undefined;
@@ -147,22 +170,7 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
   if (statusKind !== "ok") {
     return makeErrorSummary({ path: repoPath, isWorktree }, `git probe failed (${statusKind})`);
   }
-
-  const branch = parts[4] || "(unknown)";
-  const upstream = parts[5] || undefined;
-  const ahead = Number(parts[6]) || 0;
-  const behind = Number(parts[7]) || 0;
-  const dirtyCount = Number(parts[8]) || 0;
-  return {
-    path: repoPath,
-    branch,
-    ...(upstream === undefined ? {} : { upstream }),
-    ahead,
-    behind,
-    dirtyCount,
-    isDetached: branch === "(detached)",
-    isWorktree,
-  };
+  return parseOkSummary(parts, repoPath, isWorktree);
 }
 
 function parseRemoteOutput(stdout: string): {
@@ -212,7 +220,14 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
     '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
     "  exit 0",
     "fi",
-    'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t\\n", p, w, b, u, a, bh, dc}\'',
+    'gone=""',
+    'if [ "$wt" = "0" ]; then',
+    '  refs="$(GIT_NO_LAZY_FETCH=1 LC_ALL=C git --no-optional-locks -c core.fsmonitor=false -C "$d" for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null)"',
+    "  if [ $? -eq 0 ]; then",
+    '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
+    "  fi",
+    "fi",
+    'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\n", p, w, b, u, a, bh, dc, g}\'',
   ].join("\n");
 
   const skipPattern = [...SKIP_DIRS]
@@ -267,44 +282,68 @@ function buildPosixWorkspaceCommand(
   return `printf %s ${b64} | base64 ${decodeFlag} | sh -s -- ${quotedRoots}`;
 }
 
-function quotePowerShellLiteral(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
-}
-
 function buildWindowsWorkspaceScript(roots: readonly string[], maxRepos: number): string {
   const literalList = roots.map(quotePowerShellLiteral).join(", ");
   const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
   return `
 $ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Continue'
 $env:GIT_NO_LAZY_FETCH = '1'
+$env:LC_ALL = 'C'
 $roots = @(${literalList})
 $skip = @(${skipList})
+$hasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
 $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $script:count = 0
+function Split-GitOutput([object[]]$raw) {
+  $out = @($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
+  $err = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "\`n"
+  return [pscustomobject]@{ out = $out; err = $err }
+}
 function Inspect-Repo([string]$d, [string]$wt) {
-  $cfgLines = @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>$null)
-  if ($LASTEXITCODE -ne 0) {
-    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tconfig-exit-" + $LASTEXITCODE + "\`t\`t\`t0\`t0\`t0\`t")
+  if (-not $hasGit) {
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tgit-not-found\`t\`t\`t0\`t0\`t0\`t")
     return
   }
-  $cfg = $cfgLines -join "\`n"
+  $global:LASTEXITCODE = 1
+  $cfgRes = Split-GitOutput @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    $kind = if ($cfgRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'config-exit-' + $LASTEXITCODE }
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`t" + $kind + "\`t\`t\`t0\`t0\`t0\`t")
+    return
+  }
+  $cfg = $cfgRes.out -join "\`n"
   if ($cfg -match '(?m)^(local|worktree)\\t(filter\\.|lfs\\.extension\\.)') {
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t")
     return
   }
-  $lines = @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>$null)
+  $global:LASTEXITCODE = 1
+  $stRes = Split-GitOutput @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
   if ($LASTEXITCODE -ne 0) {
-    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`texit-" + $LASTEXITCODE + "\`t\`t\`t0\`t0\`t0\`t")
+    $kind = if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'exit-' + $LASTEXITCODE }
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`t" + $kind + "\`t\`t\`t0\`t0\`t0\`t")
     return
   }
   $b = '(unknown)'; $u = ''; $a = 0; $bh = 0; $dc = 0
-  foreach ($ln in $lines) {
+  foreach ($ln in $stRes.out) {
     if ($ln.StartsWith('# branch.head ')) { $b = $ln.Substring(14).Trim() }
     elseif ($ln.StartsWith('# branch.upstream ')) { $u = $ln.Substring(18).Trim() }
     elseif ($ln -match '^# branch\\.ab \\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
     elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { $dc++ }
   }
-  Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t")
+  $gone = ''
+  if ($wt -eq '0') {
+    $global:LASTEXITCODE = 1
+    $refLines = @(& git --no-optional-locks -c core.fsmonitor=false -C $d for-each-ref '--format=%(worktreepath)%09%(upstream:track)' refs/heads 2>$null)
+    if ($LASTEXITCODE -eq 0) {
+      $gc = 0
+      foreach ($rl in $refLines) {
+        if ([string]$rl -eq "\`t[gone]") { $gc++ }
+      }
+      $gone = [string]$gc
+    }
+  }
+  Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone)
 }
 function Walk-Dir([string]$dir, [int]$depth) {
   if ($script:count -ge ${maxRepos}) { return }
@@ -336,52 +375,6 @@ foreach ($root in $roots) {
 `.trim();
 }
 
-async function resolveIsWorktree(dir: string, gitEntry: Dirent): Promise<boolean> {
-  if (gitEntry.isFile()) return true;
-  if (gitEntry.isDirectory()) return false;
-  try {
-    return (await lstat(join(dir, ".git"))).isFile();
-  } catch {
-    return false;
-  }
-}
-
-interface DiscoveryState {
-  readonly seen: Set<string>;
-  readonly out: RepoLocation[];
-  readonly limit: number;
-}
-
-async function discoverLocalGitDirs(
-  dir: string,
-  depth: number,
-  state: DiscoveryState,
-): Promise<boolean> {
-  if (state.out.length >= state.limit || depth > MAX_SCAN_DEPTH) return true;
-  let entries: Dirent[];
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-
-  const gitEntry = entries.find((entry) => entry.name === ".git");
-  if (gitEntry !== undefined) {
-    if (!state.seen.has(dir)) {
-      state.seen.add(dir);
-      state.out.push({ path: dir, isWorktree: await resolveIsWorktree(dir, gitEntry) });
-    }
-    return true;
-  }
-
-  for (const entry of entries) {
-    if (state.out.length >= state.limit) return true;
-    if (!entry.isDirectory() || entry.name.startsWith(".") || SKIP_DIRS.has(entry.name)) continue;
-    await discoverLocalGitDirs(join(dir, entry.name), depth + 1, state);
-  }
-  return true;
-}
-
 function collectRoots(target: TargetConfig): string[] {
   const roots: string[] = [];
   if (target.reposRoot !== undefined) roots.push(target.reposRoot);
@@ -396,17 +389,10 @@ async function inspectLocalRepo(
   exec: ExecPort,
   timeoutMs: number,
 ): Promise<GitWorkspaceSummary> {
-  const gitEnv = { GIT_NO_LAZY_FETCH: "1" };
-  const cfg = await exec.execFile(
-    "git",
-    ["--no-optional-locks", "-C", item.path, "config", "--show-scope", "--list", "--includes"],
-    { timeoutMs, env: gitEnv },
-  );
-  if (execFailed(cfg)) {
-    return makeErrorSummary(item, `git config check failed: ${formatExecError(cfg)}`);
-  }
-  if (REPO_FILTER_HOOK_PATTERN.test(cfg.stdout)) {
-    return makeSkippedSummary(item);
+  const cfgCheck = await checkLocalRepoConfig(item.path, exec, timeoutMs);
+  if (cfgCheck.kind === "filter") return makeSkippedSummary(item);
+  if (cfgCheck.kind !== "ok") {
+    return makeErrorSummary(item, `git config check failed: ${cfgCheck.detail}`);
   }
 
   const res = await exec.execFile(
@@ -422,12 +408,23 @@ async function inspectLocalRepo(
       "--branch",
       "--ignore-submodules=all",
     ],
-    { timeoutMs, env: gitEnv },
+    { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1" } },
   );
   if (execFailed(res)) {
     return makeErrorSummary(item, formatExecError(res));
   }
-  return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/));
+
+  let goneBranchCount: number | undefined;
+  if (!item.isWorktree) {
+    const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs);
+    goneBranchCount = gone.ok ? gone.count : undefined;
+  }
+  return parsePorcelainBlock(
+    item.path,
+    item.isWorktree,
+    res.stdout.split(/\r?\n/),
+    goneBranchCount,
+  );
 }
 
 function finalizeWorkspaceResult(
@@ -517,12 +514,11 @@ export async function probeGitWorkspaces(
     });
   }
 
-  const remoteCmd =
-    target.os === "windows"
-      ? powerShellCommand(buildWindowsWorkspaceScript(roots, maxRepos))
-      : buildPosixWorkspaceCommand(roots, maxRepos, target.os);
+  const res =
+    target.transport === "wsl-interop" || target.os === "windows"
+      ? await runPowerShellProbe(exec, target, buildWindowsWorkspaceScript(roots, maxRepos))
+      : await runSshProbe(exec, target, buildPosixWorkspaceCommand(roots, maxRepos, target.os));
 
-  const res = await runSshProbe(exec, target, remoteCmd);
   const durationMs = Date.now() - startedAt;
   const parsed = parseRemoteOutput(res.stdout);
 
