@@ -4,7 +4,7 @@ import {
   type ExecResult,
   formatExecError,
   nodeExecPort,
-  runSshProbe,
+  runRemotePosixProbe,
 } from "../exec.ts";
 import { execFailed, runPowerShellProbe } from "./support.ts";
 
@@ -142,7 +142,7 @@ async function execProcessProbe(target: TargetConfig, exec: ExecPort): Promise<E
   if (target.transport === "local") {
     return await exec.execFile("ps", psArgs, { timeoutMs: target.timeoutMs });
   }
-  return await runSshProbe(exec, target, ["ps", ...psArgs].join(" "));
+  return await runRemotePosixProbe(exec, target, ["ps", ...psArgs].join(" "));
 }
 
 export async function probeActiveProcesses(

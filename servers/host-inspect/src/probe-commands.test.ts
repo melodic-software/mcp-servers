@@ -398,4 +398,35 @@ describe("probe results", () => {
       '{"target":"remote","online":true,"durationMs":0,"scannedCount":0,"failedCount":0,"workspaces":[]}',
     );
   });
+
+  it("routes all POSIX probes over wsl.exe -d <distro> --exec sh -lc for wsl-exec targets", async () => {
+    const target: TargetConfig = {
+      name: "own-wsl",
+      label: "Own (WSL)",
+      transport: "wsl-exec",
+      sshCommand: "ssh",
+      wslDistro: "Ubuntu-26.04",
+      wslCommand: "wsl.exe",
+      os: "linux",
+      reposRoot: "/srv/repos",
+      worktreeRoots: ["/srv/worktrees"],
+      timeoutMs: 5000,
+    };
+    const { exec, calls } = recordingExec();
+
+    await probeHostHealth(target, { exec });
+    await probeActiveProcesses(target, { exec });
+    await probeGitWorkspaces(target, { exec });
+    await probeHostHygiene(target, { exec });
+
+    assert.equal(calls.length, 4);
+    for (const call of calls) {
+      assert.deepEqual(call.slice(0, 6), ["wsl.exe", "-d", "Ubuntu-26.04", "--exec", "sh", "-lc"]);
+      assert.ok((call[6] ?? "").length > 0);
+    }
+    assert.ok((calls[0]?.[6] ?? "").includes("HOSTNAME="));
+    assert.ok((calls[1]?.[6] ?? "").startsWith("ps -eo "));
+    assert.ok((calls[2]?.[6] ?? "").includes("base64 -d | sh -s -- '/srv/repos' '/srv/worktrees'"));
+    assert.ok((calls[3]?.[6] ?? "").includes("base64 -d | sh -s -- '/srv/repos'"));
+  });
 });

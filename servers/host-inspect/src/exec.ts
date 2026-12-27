@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { statSync } from "node:fs";
 import os from "node:os";
 
-import type { TargetConfig } from "./config.ts";
+import { DEFAULT_WSL_COMMAND, type TargetConfig } from "./config.ts";
 
 interface ExecOptions {
   readonly timeoutMs: number;
@@ -150,23 +150,71 @@ export async function runSshProbe(
   target: TargetConfig,
   remoteCommand: string,
 ): Promise<ExecResult> {
+  if (target.transport === "wsl-exec") {
+    return await runWslExecProbe(exec, target, remoteCommand);
+  }
   const args = buildSshArgs(target, remoteCommand);
   return await exec.execFile(target.sshCommand, args, { timeoutMs: target.timeoutMs });
 }
 
-export function formatExecError(result: ExecResult): string {
+async function runWslExecProbe(
+  exec: ExecPort,
+  target: TargetConfig,
+  remoteCommand: string,
+): Promise<ExecResult> {
+  if (target.wslDistro === undefined) {
+    throw new Error(`Target "${target.name}" is missing wslDistro.`);
+  }
+  const wslCommand = target.wslCommand ?? DEFAULT_WSL_COMMAND;
+  const result = await exec.execFile(
+    wslCommand,
+    ["-d", target.wslDistro, "--exec", "sh", "-lc", remoteCommand],
+    { timeoutMs: target.timeoutMs, env: { WSL_UTF8: "1" } },
+  );
+  if (result.exitCode !== 0 && !result.timedOut && result.stderr.trim() === "") {
+    const stdoutDetail = firstNonEmptyLine(result.stdout);
+    if (stdoutDetail !== undefined) {
+      return { ...result, stderr: stdoutDetail };
+    }
+  }
+  return result;
+}
+
+export async function runRemotePosixProbe(
+  exec: ExecPort,
+  target: TargetConfig,
+  remoteCommand: string,
+): Promise<ExecResult> {
+  return await runSshProbe(exec, target, remoteCommand);
+}
+
+function firstNonEmptyLine(text: string): string | undefined {
+  return text
+    .trim()
+    .split(/\r?\n/)
+    .find((line) => line.trim() !== "");
+}
+
+export interface FormatExecErrorOptions {
+  readonly includeStdoutFallback?: boolean | undefined;
+}
+
+export function formatExecError(result: ExecResult, options: FormatExecErrorOptions = {}): string {
   if (result.timedOut) {
     return "Probe timed out before target responded.";
   }
   if (result.truncated) {
     return "Probe output exceeded maximum buffer limit and was truncated.";
   }
-  const detail = result.stderr
-    .trim()
-    .split(/\r?\n/)
-    .find((line) => line.trim() !== "");
-  if (detail !== undefined) {
-    return detail;
+  const stderrDetail = firstNonEmptyLine(result.stderr);
+  if (stderrDetail !== undefined) {
+    return stderrDetail;
+  }
+  if (options.includeStdoutFallback) {
+    const stdoutDetail = firstNonEmptyLine(result.stdout);
+    if (stdoutDetail !== undefined) {
+      return stdoutDetail;
+    }
   }
   return `Probe exited with code ${result.exitCode ?? "unknown"}.`;
 }

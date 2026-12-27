@@ -8,7 +8,7 @@ import {
   type ExecResult,
   formatExecError,
   nodeExecPort,
-  runSshProbe,
+  runRemotePosixProbe,
 } from "../exec.ts";
 import { execFailed, runPowerShellProbe, shellSingleQuote } from "./support.ts";
 
@@ -406,7 +406,7 @@ export async function probeHostHealth(
     }
 
     const remoteCmd = target.os === "darwin" ? DARWIN_HEALTH_COMMAND : LINUX_HEALTH_COMMAND;
-    const res = await runSshProbe(exec, target, remoteCmd);
+    const res = await runRemotePosixProbe(exec, target, remoteCmd);
     return healthFromExec(target, res, startedAt);
   } catch (error) {
     const durationMs = Date.now() - startedAt;

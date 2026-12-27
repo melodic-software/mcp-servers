@@ -25,6 +25,7 @@ Supported transports:
 - `local`: Inspects the current host directly.
 - `ssh`: Inspects a remote host over non-interactive SSH (`BatchMode=yes`). Requires `sshHost`.
 - `wsl-interop`: Inspects the Windows host directly from a Linux WSL environment by invoking `pwsh.exe` (falling back to `powershell.exe` when `powershellCommand` is not pinned) without SSH. Always targets `os: "windows"`.
+- `wsl-exec`: Inspects a local Linux WSL distribution from a native Windows host by invoking `wsl.exe -d <wslDistro> --exec sh -lc <cmd>` with `WSL_UTF8=1` and zero SSH self-loop. Requires `wslDistro` (`[A-Za-z0-9._-]+`), optionally overrides `wslCommand` (default `wsl.exe`), and always targets `os: "linux"`.
 
 Optional `powershellCommand` (top-level or per-target) overrides the PowerShell executable name/path used for Windows targets (e.g. `pwsh`, `pwsh.exe`, `powershell`).
 
@@ -75,6 +76,19 @@ Example `targets.json`:
   ]
 }
 ```
+
+## CLI (`host-inspect-cli`)
+
+The package also ships a read-only JSON CLI (`host-inspect-cli`, backed by the same `probeGitWorkspaces` engine as the MCP server) for standalone use and external workspace-probe integrations such as `preflight.workspace-probe.v1`:
+
+```bash
+host-inspect-cli targets [--config <path>]
+host-inspect-cli workspaces [--format preflight-v1|json] [--target <name>] \
+  [--repo-slug <owner/repo>] [--include-clean] [--max-repos <n>] [--timeout-ms <ms>]
+```
+
+- `--format preflight-v1` (default) emits `{ schemaVersion: "preflight.workspace-probe.v1", workspaces, failures }` and exits `0` even when individual targets are offline or capped (`--max-repos`), recording degraded targets in `failures[]`.
+- `--format json` emits raw per-target `GitWorkspacesResult` objects (filtering by `--repo-slug` when set and exposing `omittedUnderivableCount` if any workspaces could not be matched).
 
 ## Security Model
 

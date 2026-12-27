@@ -292,4 +292,59 @@ describe("loadHostInspectConfig", () => {
     assert.equal(loaded.sshCommand, "/usr/bin/ssh");
     assert.equal(loaded.targets[0]?.name, "box-a");
   });
+
+  it("validates wsl-exec transport, wslDistro, wslCommand, and linux-only os", () => {
+    const parsed = parseHostInspectConfig(
+      JSON.stringify({
+        wslCommand: "C:\\Windows\\System32\\wsl.exe",
+        targets: [
+          {
+            name: "own-wsl",
+            transport: "wsl-exec",
+            wslDistro: "Ubuntu-26.04",
+            reposRoot: "/srv/repos",
+            worktreeRoots: ["/srv/worktrees"],
+          },
+        ],
+      }),
+      "win32",
+    );
+
+    assert.equal(parsed.wslCommand, "C:\\Windows\\System32\\wsl.exe");
+    assert.equal(parsed.targets[0]?.transport, "wsl-exec");
+    assert.equal(parsed.targets[0]?.os, "linux");
+    assert.equal(parsed.targets[0]?.wslDistro, "Ubuntu-26.04");
+    assert.equal(parsed.targets[0]?.wslCommand, "C:\\Windows\\System32\\wsl.exe");
+
+    assert.throws(() => parseTargets({ name: "no-distro", transport: "wsl-exec" }), /wslDistro/i);
+    assert.throws(
+      () =>
+        parseTargets({
+          name: "bad-distro",
+          transport: "wsl-exec",
+          wslDistro: "Ubuntu;id",
+        }),
+      /wslDistro/i,
+    );
+    assert.throws(
+      () =>
+        parseTargets({
+          name: "wrong-transport",
+          transport: "ssh",
+          sshHost: "box-1",
+          wslDistro: "Ubuntu-26.04",
+        }),
+      /wslDistro/i,
+    );
+    assert.throws(
+      () =>
+        parseTargets({
+          name: "wrong-os",
+          transport: "wsl-exec",
+          wslDistro: "Ubuntu-26.04",
+          os: "windows",
+        }),
+      /wsl-exec transport only supports os "linux"/i,
+    );
+  });
 });
