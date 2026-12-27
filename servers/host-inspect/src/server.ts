@@ -16,6 +16,7 @@ import {
 import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "./exec.ts";
 import { probeHostHealth } from "./probes/health.ts";
 import { probeHostHygiene } from "./probes/hygiene.ts";
+import { DEFAULT_SYSTEMD_UNIT_TYPES, SYSTEMD_UNIT_TYPES } from "./probes/hygiene-scripts.ts";
 import { probeActiveProcesses } from "./probes/processes.ts";
 import { execFailed, runPowerShellProbe } from "./probes/support.ts";
 import { probeGitWorkspaces } from "./probes/workspaces.ts";
@@ -230,9 +231,17 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
     "get_host_hygiene",
     {
       description:
-        "Returns on-demand read-only host hygiene summaries: systemd user timers and failed units on Linux, WSL/Docker VHDX files and Scheduled Tasks on Windows, and stale [gone] local Git branches across configured reposRoot with zero network fetches.",
+        "Returns on-demand read-only host hygiene summaries: systemd user timers, failed units, and 24-hour journal errors (scoped by systemdUnitTypes) on Linux, WSL/Docker VHDX files and Scheduled Tasks on Windows, and stale [gone] local Git branches across configured reposRoot with zero network fetches.",
       inputSchema: {
         target: z.string().optional().describe("Optional target name from list_targets."),
+        systemdUnitTypes: z
+          .array(z.enum(SYSTEMD_UNIT_TYPES))
+          .min(1)
+          .max(SYSTEMD_UNIT_TYPES.length)
+          .optional()
+          .describe(
+            `Optional Linux systemd user unit types to include in failed-unit and 24-hour journal error checks (default: ${DEFAULT_SYSTEMD_UNIT_TYPES.join(", ")}). Deduplicated in canonical order (${SYSTEMD_UNIT_TYPES.join(", ")}). Ignored on non-Linux targets.`,
+          ),
         taskAuthor: z
           .string()
           .max(120)
@@ -249,9 +258,9 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
-    ({ target, taskAuthor, includeHealthyTasks }) =>
+    ({ target, systemdUnitTypes, taskAuthor, includeHealthyTasks }) =>
       probeTargets(target, (item) =>
-        probeHostHygiene(item, { exec, taskAuthor, includeHealthyTasks }),
+        probeHostHygiene(item, { exec, systemdUnitTypes, taskAuthor, includeHealthyTasks }),
       ),
   );
 

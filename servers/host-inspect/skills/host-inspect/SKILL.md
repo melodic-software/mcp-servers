@@ -34,8 +34,9 @@ with `host-inspect-mcp`.
      repositories, non-default branches, unpushed commits, stale `[gone]`
      branches (`goneBranchCount`), and active linked worktrees without
      performing any Git network fetch.
-   - Call `get_host_hygiene` (optionally with `target`, `taskAuthor`, and
-     `includeHealthyTasks`) to check Linux systemd user timers/failed units,
+   - Call `get_host_hygiene` (optionally with `target`, `systemdUnitTypes`,
+     `taskAuthor`, and `includeHealthyTasks`) to check Linux systemd user
+     timers/failed units/journal errors (defaulting to `["service", "timer"]`),
      Windows WSL/Docker VHDX sizes and sparse status, Windows Scheduled Tasks,
      and stale `[gone]` local branch sprawl across configured `reposRoot`.
 

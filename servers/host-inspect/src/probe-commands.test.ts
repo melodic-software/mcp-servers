@@ -9,6 +9,13 @@ import type { TargetConfig } from "./config.ts";
 import type { ExecPort, ExecResult } from "./exec.ts";
 import { probeHostHealth } from "./probes/health.ts";
 import { probeHostHygiene } from "./probes/hygiene.ts";
+import {
+  buildJournalctlRecentErrorArgs,
+  buildPosixHygieneCommand,
+  buildSystemdFailedUnitsArgs,
+  DEFAULT_SYSTEMD_UNIT_TYPES,
+  type SystemdUnitType,
+} from "./probes/hygiene-scripts.ts";
 import { probeActiveProcesses } from "./probes/processes.ts";
 import { probeGitWorkspaces } from "./probes/workspaces.ts";
 
@@ -397,6 +404,51 @@ describe("probe results", () => {
       JSON.stringify({ ...noRoots, durationMs: 0 }),
       '{"target":"remote","online":true,"durationMs":0,"scannedCount":0,"failedCount":0,"workspaces":[]}',
     );
+  });
+
+  it("emits symmetric systemd unit-type filters across local argv, SSH, and wsl-exec hygiene commands", () => {
+    const cases: ReadonlyArray<{
+      readonly input?: readonly SystemdUnitType[];
+      readonly expected: readonly SystemdUnitType[];
+    }> = [
+      { expected: DEFAULT_SYSTEMD_UNIT_TYPES },
+      { input: ["scope", "service", "timer", "scope"], expected: ["service", "timer", "scope"] },
+    ];
+
+    for (const testCase of cases) {
+      const unitTypesCsv = testCase.expected.join(",");
+      const failedArgs = buildSystemdFailedUnitsArgs(testCase.input ?? DEFAULT_SYSTEMD_UNIT_TYPES);
+      const journalArgs = buildJournalctlRecentErrorArgs(
+        testCase.input ?? DEFAULT_SYSTEMD_UNIT_TYPES,
+      );
+
+      assert.equal(failedArgs.includes(`--type=${unitTypesCsv}`), true);
+      for (const unitType of testCase.expected) {
+        assert.equal(journalArgs.includes(`--unit=*.${unitType}`), true);
+      }
+
+      const cmd = buildPosixHygieneCommand(
+        sshTarget("linux"),
+        testCase.input === undefined ? {} : { systemdUnitTypes: testCase.input },
+      );
+      const b64Match = /printf %s ([A-Za-z0-9+/=]+)/.exec(cmd);
+      assert.ok(b64Match?.[1] !== undefined);
+      const decoded = Buffer.from(b64Match[1], "base64").toString("utf8");
+      assert.ok(
+        decoded.includes(
+          `systemctl --user list-units --failed --type=${unitTypesCsv} --no-legend --no-pager --plain`,
+        ),
+      );
+      const expectedJournalUnits = testCase.expected
+        .map((unitType) => `--unit='*.${unitType}'`)
+        .join(" ");
+      assert.ok(
+        decoded.includes(
+          `journalctl --user --since '24 hours ago' -p err ${expectedJournalUnits} --no-pager -q -n 1000 -o json --output-fields=PRIORITY`,
+        ),
+      );
+      assert.ok(decoded.includes(`printf "===SYSTEMD_UNIT_TYPES===\\t%s\\n" '${unitTypesCsv}'`));
+    }
   });
 
   it("routes all POSIX probes over wsl.exe -d <distro> --exec sh -lc for wsl-exec targets", async () => {

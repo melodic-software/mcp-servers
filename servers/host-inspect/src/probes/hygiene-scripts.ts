@@ -10,7 +10,83 @@ export const MAX_HYGIENE_REPOS = 500;
 export const JOURNAL_ERR_CAP = 1000;
 const MAX_RETURNED_TASKS = 100;
 
-function buildPosixSystemdSnippet(): string {
+export const SYSTEMD_UNIT_TYPES = ["service", "timer", "socket", "path", "scope"] as const;
+export type SystemdUnitType = (typeof SYSTEMD_UNIT_TYPES)[number];
+export const DEFAULT_SYSTEMD_UNIT_TYPES: readonly SystemdUnitType[] = ["service", "timer"];
+
+export const SYSTEMD_MARKERS = {
+  available: "===SYSTEMD_AVAIL===",
+  unitTypes: "===SYSTEMD_UNIT_TYPES===",
+  timers: "===SYSTEMD_TIMERS===",
+  failed: "===SYSTEMD_FAILED===",
+  recentErr: "===SYSTEMD_RECENT_ERR===",
+} as const;
+
+const SYSTEMD_JOURNAL_SINCE = "24 hours ago";
+const SYSTEMD_JOURNAL_PRIORITY = "err";
+const SYSTEMD_JOURNAL_OUTPUT_FORMAT = "json";
+const SYSTEMD_JOURNAL_OUTPUT_FIELDS = "PRIORITY";
+
+export function isSystemdUnitType(value: string): value is SystemdUnitType {
+  return (SYSTEMD_UNIT_TYPES as readonly string[]).includes(value);
+}
+
+export function normalizeSystemdUnitTypes(
+  input?: readonly SystemdUnitType[],
+): readonly SystemdUnitType[] {
+  if (input === undefined || input.length === 0) {
+    return [...DEFAULT_SYSTEMD_UNIT_TYPES];
+  }
+  const selected = new Set<SystemdUnitType>(input);
+  const normalized = SYSTEMD_UNIT_TYPES.filter((unitType) => selected.has(unitType));
+  return normalized.length > 0 ? normalized : [...DEFAULT_SYSTEMD_UNIT_TYPES];
+}
+
+export function buildSystemdFailedUnitsArgs(
+  unitTypes: readonly SystemdUnitType[],
+): readonly string[] {
+  const normalized = normalizeSystemdUnitTypes(unitTypes);
+  return [
+    "--user",
+    "list-units",
+    "--failed",
+    `--type=${normalized.join(",")}`,
+    "--no-legend",
+    "--no-pager",
+    "--plain",
+  ];
+}
+
+export function buildJournalctlRecentErrorArgs(
+  unitTypes: readonly SystemdUnitType[],
+): readonly string[] {
+  const normalized = normalizeSystemdUnitTypes(unitTypes);
+  return [
+    "--user",
+    "--since",
+    SYSTEMD_JOURNAL_SINCE,
+    "-p",
+    SYSTEMD_JOURNAL_PRIORITY,
+    ...normalized.map((unitType) => `--unit=*.${unitType}`),
+    "--no-pager",
+    "-q",
+    "-n",
+    String(JOURNAL_ERR_CAP),
+    "-o",
+    SYSTEMD_JOURNAL_OUTPUT_FORMAT,
+    `--output-fields=${SYSTEMD_JOURNAL_OUTPUT_FIELDS}`,
+  ];
+}
+
+function buildPosixSystemdSnippet(
+  unitTypes: readonly SystemdUnitType[] = DEFAULT_SYSTEMD_UNIT_TYPES,
+): string {
+  const normalized = normalizeSystemdUnitTypes(unitTypes);
+  const unitTypesCsv = normalized.join(",");
+  const journalUnitFlags = normalized
+    .map((unitType) => `--unit=${shellSingleQuote(`*.${unitType}`)}`)
+    .join(" ");
+
   return [
     'if [ -z "$XDG_RUNTIME_DIR" ] && [ -d "/run/user/$(id -u)" ]; then',
     '  export XDG_RUNTIME_DIR="/run/user/$(id -u)"',
@@ -20,24 +96,25 @@ function buildPosixSystemdSnippet(): string {
     '  timer_out="$(systemctl --user list-timers --all --no-legend --no-pager 2>"$timer_err")"',
     "  trc=$?",
     '  if [ "$trc" -eq 0 ]; then',
-    '    printf "===SYSTEMD_AVAIL===\\t1\\n"',
+    `    printf "${SYSTEMD_MARKERS.available}\\t1\\n"`,
+    `    printf "${SYSTEMD_MARKERS.unitTypes}\\t%s\\n" ${shellSingleQuote(unitTypesCsv)}`,
     '    tcount="$(printf "%s\\n" "$timer_out" | awk \'NF>0{c++} END{print c+0}\')"',
-    '    printf "===SYSTEMD_TIMERS===\\t%s\\n" "$tcount"',
-    "    systemctl --user --failed --no-legend --no-pager --plain 2>/dev/null | awk 'NF>0{printf \"===SYSTEMD_FAILED===\\t%s\\n\", $1}'",
+    `    printf "${SYSTEMD_MARKERS.timers}\\t%s\\n" "$tcount"`,
+    `    systemctl --user list-units --failed --type=${unitTypesCsv} --no-legend --no-pager --plain 2>/dev/null | awk 'NF>0{printf "${SYSTEMD_MARKERS.failed}\\t%s\\n", $1}'`,
     "    if command -v journalctl >/dev/null 2>&1; then",
-    `      jout="$(journalctl --user --since '24 hours ago' -p err --no-pager -q -n ${JOURNAL_ERR_CAP} -o json --output-fields=PRIORITY 2>/dev/null)"`,
+    `      jout="$(journalctl --user --since ${shellSingleQuote(SYSTEMD_JOURNAL_SINCE)} -p ${SYSTEMD_JOURNAL_PRIORITY} ${journalUnitFlags} --no-pager -q -n ${JOURNAL_ERR_CAP} -o ${SYSTEMD_JOURNAL_OUTPUT_FORMAT} --output-fields=${SYSTEMD_JOURNAL_OUTPUT_FIELDS} 2>/dev/null)"`,
     "      if [ $? -eq 0 ]; then",
     '        jcount="$(printf "%s\\n" "$jout" | awk \'NF>0{c++} END{print c+0}\')"',
-    '        printf "===SYSTEMD_RECENT_ERR===\\t%s\\n" "$jcount"',
+    `        printf "${SYSTEMD_MARKERS.recentErr}\\t%s\\n" "$jcount"`,
     "      fi",
     "    fi",
     "  else",
     "    tnote=\"$(head -n 1 \"$timer_err\" 2>/dev/null | tr '\\t\\r\\n' '   ')\"",
-    '    printf "===SYSTEMD_AVAIL===\\t0\\t%s\\n" "$tnote"',
+    `    printf "${SYSTEMD_MARKERS.available}\\t0\\t%s\\n" "$tnote"`,
     "  fi",
     '  rm -f "$timer_err"',
     "else",
-    '  printf "===SYSTEMD_AVAIL===\\t0\\tsystemctl not found\\n"',
+    `  printf "${SYSTEMD_MARKERS.available}\\t0\\tsystemctl not found\\n"`,
     "fi",
   ].join("\n");
 }
@@ -155,10 +232,17 @@ function buildPosixGoneBranchSnippet(allowCrossUser: boolean): string {
   ].join("\n");
 }
 
-export function buildPosixHygieneCommand(target: TargetConfig): string {
+export interface PosixHygieneCommandOptions {
+  readonly systemdUnitTypes?: readonly SystemdUnitType[] | undefined;
+}
+
+export function buildPosixHygieneCommand(
+  target: TargetConfig,
+  options: PosixHygieneCommandOptions = {},
+): string {
   const parts: string[] = [];
   if (target.os === "linux") {
-    parts.push(buildPosixSystemdSnippet());
+    parts.push(buildPosixSystemdSnippet(normalizeSystemdUnitTypes(options.systemdUnitTypes)));
   }
   if (target.reposRoot !== undefined) {
     parts.push(buildPosixGoneBranchSnippet(Boolean(target.allowCrossUserGitRepos)));
