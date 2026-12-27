@@ -8,6 +8,8 @@ import { RegistrarError } from "./descriptor.ts";
 import type { AdapterPorts, EnvPort, ExecOptions, ExecPort, FsPort } from "./ports.ts";
 
 export const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
+export const STDIO_MCP_ADD_TIMEOUT_MS = 60_000;
+export const HTTP_MCP_ADD_TIMEOUT_MS = 120_000;
 
 export function createNodeExecPort(defaultTimeoutMs: number = DEFAULT_EXEC_TIMEOUT_MS): ExecPort {
   return {
@@ -32,7 +34,7 @@ export function createNodeExecPort(defaultTimeoutMs: number = DEFAULT_EXEC_TIMEO
               reject(
                 new RegistrarError(
                   "COMMAND_FAILED",
-                  `Command "${command}" timed out after ${timeoutMs}ms.`,
+                  `Command "${command}" timed out after ${timeoutMs}ms. The registration may already have been written; check existing registrations before retrying.`,
                 ),
               );
               return;

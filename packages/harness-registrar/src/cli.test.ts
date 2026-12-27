@@ -208,6 +208,7 @@ describe("mcp-register CLI", () => {
       ctx.io,
     );
     assert.equal(code, 0);
+    assert.match(ctx.getStderr(), /Unverified read-only claim/);
     assert.deepEqual(JSON.parse(ctx.getStdout()), {
       mcpServers: {
         miro: {
@@ -230,7 +231,15 @@ describe("mcp-register CLI", () => {
   it("warns about flags that do not apply to the chosen transport", async () => {
     const register = async (...flags: string[]) => {
       const ctx = makeIo();
-      const args = ["register", "--harness", "json", "--name", "demo", "--read-only", ...flags];
+      const args = [
+        "register",
+        "--harness",
+        "claude-code",
+        "--name",
+        "demo",
+        "--read-only",
+        ...flags,
+      ];
       assert.equal(await runCli(args, ctx.io), 0);
       return ctx.getStderr();
     };
@@ -362,6 +371,22 @@ describe("mcp-register CLI", () => {
     );
     assert.ok(omittedCapsBlocked.getStdout().includes("BLOCKED:"));
     assert.ok(omittedCapsBlocked.getStdout().includes("--read-only"));
+    assert.match(omittedCapsBlocked.getStdout(), /Confirm this server exposes no mutating/);
+
+    const omittedCapsClaimed = makeIo({
+      stdinText: JSON.stringify({
+        name: "http-demo",
+        transport: { kind: "http", url: "https://mcp.example.com/mcp" },
+      }),
+    });
+    assert.equal(
+      await runCli(
+        ["register", "--harness", "codex", "--descriptor", "-", "--read-only", "--dry-run"],
+        omittedCapsClaimed.io,
+      ),
+      0,
+    );
+    assert.match(omittedCapsClaimed.getStdout(), /WARNING: Unverified read-only claim/);
 
     const readOnlyDescriptor = JSON.stringify({
       name: "ro-stdio",
@@ -378,6 +403,7 @@ describe("mcp-register CLI", () => {
       ),
       0,
     );
+    assert.equal(roAllowed.getStderr(), "");
 
     const roEnvOverrideBlocked = makeIo({
       descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
@@ -398,8 +424,9 @@ describe("mcp-register CLI", () => {
       1,
     );
     assert.ok(roEnvOverrideBlocked.getStderr().includes("--unsafe-allow-unverified-write"));
+    assert.equal(roEnvOverrideBlocked.getStderr().includes("--read-only"), false);
 
-    const roEnvOverrideExplicit = makeIo({
+    const roEnvOverrideReadOnlyRefused = makeIo({
       descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
     });
     assert.equal(
@@ -414,10 +441,35 @@ describe("mcp-register CLI", () => {
           "LOG_LEVEL=debug",
           "--read-only",
         ],
-        roEnvOverrideExplicit.io,
+        roEnvOverrideReadOnlyRefused.io,
+      ),
+      1,
+    );
+    assert.match(
+      roEnvOverrideReadOnlyRefused.getStderr(),
+      /Cannot use --read-only when overriding stdio --env/,
+    );
+
+    const roEnvOverrideUnsafeAllowed = makeIo({
+      descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
+    });
+    assert.equal(
+      await runCli(
+        [
+          "register",
+          "--harness",
+          "codex",
+          "--descriptor",
+          "/virtual/ro.json",
+          "--env",
+          "LOG_LEVEL=debug",
+          "--unsafe-allow-unverified-write",
+        ],
+        roEnvOverrideUnsafeAllowed.io,
       ),
       0,
     );
+    assert.match(roEnvOverrideUnsafeAllowed.getStderr(), /WARNING: Unsafe override/);
 
     const fromStdin = makeIo({
       stdinText: JSON.stringify({

@@ -33,9 +33,11 @@ export {
   createNodeExecPort,
   createNodePorts,
   DEFAULT_EXEC_TIMEOUT_MS,
+  HTTP_MCP_ADD_TIMEOUT_MS,
   nodeEnvPort,
   nodeExecPort,
   nodeFsPort,
+  STDIO_MCP_ADD_TIMEOUT_MS,
 } from "./node-ports.ts";
 export {
   type AdapterPorts,

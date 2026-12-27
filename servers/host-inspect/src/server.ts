@@ -291,6 +291,7 @@ export function createHostInspectDescriptor(
     description:
       "Read-only, pull-on-demand host health, redacted process, Git workspace, and host hygiene inspection across local, SSH, and WSL-interop targets.",
     capabilities: {
+      requiresInteractiveApproval: false,
       eagerContextWarning: true,
     },
   });

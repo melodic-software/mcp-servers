@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { createHttpDescriptor, createStdioDescriptor, RegistrarError } from "../descriptor.ts";
-import type { EnvPort, ExecPort, ExecResult, FsPort, HarnessAdapter } from "../ports.ts";
+import { HTTP_MCP_ADD_TIMEOUT_MS, STDIO_MCP_ADD_TIMEOUT_MS } from "../node-ports.ts";
+import type {
+  EnvPort,
+  ExecOptions,
+  ExecPort,
+  ExecResult,
+  FsPort,
+  HarnessAdapter,
+} from "../ports.ts";
 import { createRegistrar } from "../registrar.ts";
 
 interface RecordedCall {
   readonly command: string;
   readonly args: readonly string[];
+  readonly options?: ExecOptions;
 }
 
 type ExecResponder = (command: string, args: readonly string[], index: number) => ExecResult;
@@ -21,9 +30,9 @@ function createFakeExec(
 ): { readonly port: ExecPort; readonly calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
   const port: ExecPort = {
-    async exec(command, args) {
+    async exec(command, args, options) {
       const index = calls.length;
-      calls.push({ command, args: [...args] });
+      calls.push({ command, args: [...args], ...(options === undefined ? {} : { options }) });
       return responder(command, args, index);
     },
   };
@@ -118,6 +127,7 @@ describe("claude-code adapter", () => {
           "dist/index.js",
           "--readonly",
         ],
+        options: { timeoutMs: STDIO_MCP_ADD_TIMEOUT_MS },
       },
     ]);
   });
@@ -185,6 +195,18 @@ describe("claude-code adapter", () => {
     assert.equal(calls.length, 1);
   });
 
+  it("passes longer HTTP mcp add timeout for claude-code HTTP registrations", async () => {
+    const { registrar, calls } = execRegistrar();
+    const descriptor = createHttpDescriptor({
+      name: "remote-http",
+      url: "https://mcp.example.com/mcp",
+    });
+
+    const result = await registrar.apply("claude-code", descriptor);
+    assert.equal(result.applied, true);
+    assert.deepEqual(calls[0]?.options, { timeoutMs: HTTP_MCP_ADD_TIMEOUT_MS });
+  });
+
   it("removes a registered server via claude mcp remove", async () => {
     const { registrar, calls } = execRegistrar();
     const result = await registrar.remove("claude-code", "demo", { scope: "local" });
@@ -222,6 +244,7 @@ describe("codex adapter", () => {
           "node",
           "srv.js",
         ],
+        options: { timeoutMs: STDIO_MCP_ADD_TIMEOUT_MS },
       },
     ]);
   });
@@ -239,6 +262,7 @@ describe("codex adapter", () => {
     assert.deepEqual(calls[0], {
       command: "codex",
       args: ["mcp", "add", "miro", "--url", "https://mcp.example.com/mcp"],
+      options: { timeoutMs: HTTP_MCP_ADD_TIMEOUT_MS },
     });
     assert.ok(result.plan.notes.some((note) => note.includes("codex mcp login miro")));
 

@@ -6,7 +6,12 @@ import {
   validateDescriptor,
   validateServerName,
 } from "../descriptor.ts";
-import { nodeEnvPort, nodeFsPort } from "../node-ports.ts";
+import {
+  HTTP_MCP_ADD_TIMEOUT_MS,
+  nodeEnvPort,
+  nodeFsPort,
+  STDIO_MCP_ADD_TIMEOUT_MS,
+} from "../node-ports.ts";
 import type {
   ApplyResult,
   AuditHardeningOptions,
@@ -597,13 +602,19 @@ export function createClaudeCodeAdapter(
         throw new RegistrarError("COMMAND_FAILED", "Missing planned claude command.");
       }
 
-      let result = await exec.exec(commandAction.command, commandAction.args);
+      const addTimeoutMs =
+        descriptor.transport.kind === "http" ? HTTP_MCP_ADD_TIMEOUT_MS : STDIO_MCP_ADD_TIMEOUT_MS;
+      let result = await exec.exec(commandAction.command, commandAction.args, {
+        timeoutMs: addTimeoutMs,
+      });
       if (result.exitCode !== 0 && isAlreadyExistsFailure(result.stderr, result.stdout)) {
         const removeArgs = buildRemoveArgs(descriptor.name, {
           scope: resolveScope(options.scope),
         });
         await exec.exec("claude", removeArgs);
-        result = await exec.exec(commandAction.command, commandAction.args);
+        result = await exec.exec(commandAction.command, commandAction.args, {
+          timeoutMs: addTimeoutMs,
+        });
       }
 
       if (result.exitCode !== 0) {

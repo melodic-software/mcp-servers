@@ -4,6 +4,7 @@ import {
   validateDescriptor,
   validateServerName,
 } from "../descriptor.ts";
+import { HTTP_MCP_ADD_TIMEOUT_MS, STDIO_MCP_ADD_TIMEOUT_MS } from "../node-ports.ts";
 import type {
   ApplyResult,
   ExecPort,
@@ -106,10 +107,16 @@ export function createCodexAdapter(
         throw new RegistrarError("COMMAND_FAILED", "Missing planned codex command.");
       }
 
-      let result = await exec.exec(commandAction.command, commandAction.args);
+      const addTimeoutMs =
+        descriptor.transport.kind === "http" ? HTTP_MCP_ADD_TIMEOUT_MS : STDIO_MCP_ADD_TIMEOUT_MS;
+      let result = await exec.exec(commandAction.command, commandAction.args, {
+        timeoutMs: addTimeoutMs,
+      });
       if (result.exitCode !== 0 && isAlreadyExistsFailure(result.stderr, result.stdout)) {
         await exec.exec("codex", ["mcp", "remove", descriptor.name]);
-        result = await exec.exec(commandAction.command, commandAction.args);
+        result = await exec.exec(commandAction.command, commandAction.args, {
+          timeoutMs: addTimeoutMs,
+        });
       }
 
       if (result.exitCode !== 0) {

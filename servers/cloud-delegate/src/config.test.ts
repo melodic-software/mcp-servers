@@ -35,6 +35,21 @@ describe("parseCloudDelegateConfig", () => {
     );
   });
 
+  it("accepts explicit empty allowedWorkflows array identically to omitting it", () => {
+    const parsed = parseCloudDelegateConfig(
+      JSON.stringify({
+        repositories: ["acme/demo-app"],
+        allowedWorkflows: [],
+      }),
+    );
+    assert.deepEqual(parsed.allowedWorkflows, []);
+    const resolved = { ...parsed, source: "file" as const };
+    assert.throws(
+      () => assertWorkflowAllowed(resolved, "deploy.yml"),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "ALLOWLIST_DENIED",
+    );
+  });
+
   it("uses a generic loopback placeholder without org-specific ports on invalid consoleUrl", () => {
     assert.throws(
       () =>

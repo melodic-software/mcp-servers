@@ -39,7 +39,7 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
 }
 ```
 
-- `allowedWorkflows` defaults to `[]` (fail-closed) when omitted so workflow dispatch and issue-triggered dispatch are denied unless explicitly configured.
+- `allowedWorkflows` defaults to `[]` (fail-closed) when omitted or set to `[]`, gating explicit workflow dispatches (`dispatch` and `delegate --workflow`). Note that `delegate --trigger-label` applies repository labels to the created issue and is not gated by `allowedWorkflows`.
 - `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, SSE event waits, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
 - When no config file exists at the default path, the server starts cleanly with an empty allowlist (all repo-scoped calls fail closed). If an explicit `CLOUD_DELEGATE_CONFIG` or `--config` path is missing or invalid, startup fails immediately.
 

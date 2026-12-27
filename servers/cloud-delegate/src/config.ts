@@ -81,7 +81,6 @@ const RawConfigSchema = z.object({
     .min(1, "At least one allowlisted repository is required."),
   allowedWorkflows: z
     .array(z.string().regex(VALID_WORKFLOW, "Workflow must be a .yml or .yaml filename."))
-    .min(1)
     .optional(),
   consoleUrl: z.string().min(1).optional(),
   ghCommand: z.string().min(1).optional(),

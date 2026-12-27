@@ -53,6 +53,7 @@ it("nodeExecPort enforces configurable timeoutMs and resolves normal exit codes"
     (error: unknown) =>
       error instanceof RegistrarError &&
       error.code === "COMMAND_FAILED" &&
-      /timed out after 100ms/i.test(error.message),
+      /timed out after 100ms/i.test(error.message) &&
+      /check existing registrations before retrying/i.test(error.message),
   );
 });
