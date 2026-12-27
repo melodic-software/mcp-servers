@@ -83,7 +83,8 @@ const READ_ONLY_AMBIGUOUS_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "U
 function extractNetworkErrorCode(error: unknown): string {
   if (typeof error !== "object" || error === null) return "";
   const rec = error as { readonly code?: unknown; readonly cause?: unknown };
-  if (typeof rec.code === "string" && rec.code !== "") return rec.code;
+  const isNetworkError = !(error instanceof CloudDelegateError);
+  if (isNetworkError && typeof rec.code === "string" && rec.code !== "") return rec.code;
   if (rec.cause !== undefined && rec.cause !== error) {
     return extractNetworkErrorCode(rec.cause);
   }

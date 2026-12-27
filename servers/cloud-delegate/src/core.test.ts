@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { buildGitHubResourceUrl, CloudDelegateError, createCloudDelegateService } from "./core.ts";
+import { toUnsentError } from "./errors.ts";
 import type { ConsolePort, GitHubPort } from "./port-types.ts";
 import { TEST_CONFIG, TEST_REF } from "./test-support/config.ts";
 import { createFakeGitHub } from "./test-support/github-port.ts";
@@ -217,7 +218,7 @@ describe("createCloudDelegateService", () => {
     });
     const unreachableConsole: ConsolePort = {
       async dispatchWorkflow() {
-        throw econnRefused;
+        throw toUnsentError(econnRefused);
       },
       async cancelRun() {
         throw econnRefused;
