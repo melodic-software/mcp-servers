@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { deflateRawSync } from "node:zlib";
 
-import { extractSafeZipEntries, normalizeSafeZipEntryPath } from "./artifact-zip.ts";
+import {
+  extractSafeZipEntries,
+  normalizeSafeZipEntryPath,
+  readRunArtifactPayloadText,
+} from "./artifact-zip.ts";
 import { createHttpConsolePort } from "./console-port.ts";
 import { CloudDelegateError } from "./errors.ts";
 import { createGhGitHubPort } from "./github-port.ts";
@@ -531,6 +535,142 @@ describe("createGhGitHubPort", () => {
     assert.throws(
       () => extractSafeZipEntries(validZip, { maxEntryBytes: 5 }),
       (err: unknown) => err instanceof CloudDelegateError && err.code === "UPSTREAM_FAILED",
+    );
+  });
+
+  it("supports raw uncompressed archive:false single-file artifacts while rejecting oversized, binary/NUL, invalid UTF-8, and corrupt PK payloads", async () => {
+    const rawJson = '{"status":"findings-reported","count":3}\n';
+    const rawBuf = Buffer.from(rawJson, "utf8");
+    const nulBuf = Buffer.from([0x7b, 0x00, 0x7d]);
+    const badUtf8Buf = Buffer.from([0xff, 0xfe, 0x80]);
+    const truncatedPkBuf = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00]);
+    const strayPkBuf = Buffer.from("PK corrupt header without eocd", "utf8");
+
+    const buffersByEndpoint = new Map<string, Buffer>([
+      ["/repos/acme/demo-app/actions/artifacts/801/zip", rawBuf],
+      ["/repos/acme/demo-app/actions/artifacts/802/zip", nulBuf],
+      ["/repos/acme/demo-app/actions/artifacts/803/zip", badUtf8Buf],
+      ["/repos/acme/demo-app/actions/artifacts/804/zip", truncatedPkBuf],
+      ["/repos/acme/demo-app/actions/artifacts/805/zip", strayPkBuf],
+    ]);
+
+    const port = createGhGitHubPort({
+      exec: {
+        async execFile(_cmd, args) {
+          if ((args.at(-1) ?? "").includes("/artifacts")) {
+            return {
+              stdout: JSON.stringify([
+                {
+                  artifacts: [
+                    { id: 801, name: "structured-output.json", size_in_bytes: rawBuf.length },
+                    { id: 802, name: "binary.bin", size_in_bytes: nulBuf.length },
+                    { id: 803, name: "bad-utf8.txt", size_in_bytes: badUtf8Buf.length },
+                    { id: 804, name: "truncated.zip", size_in_bytes: truncatedPkBuf.length },
+                    { id: 805, name: "stray-pk.zip", size_in_bytes: strayPkBuf.length },
+                  ],
+                },
+              ]),
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return { stdout: "{}", stderr: "", exitCode: 0 };
+        },
+        async execFileBuffer(_cmd, args) {
+          const buf = buffersByEndpoint.get(args.at(-1) ?? "");
+          return buf === undefined
+            ? { stdout: Buffer.alloc(0), stderr: "not found", exitCode: 1 }
+            : { stdout: buf, stderr: "", exitCode: 0 };
+        },
+      },
+    });
+
+    assert.equal(
+      await port.fetchRunArtifactText?.({
+        repository: "acme/demo-app",
+        runId: 55,
+        artifactId: 801,
+      }),
+      rawJson,
+    );
+    assert.equal(
+      await port.fetchRunArtifactText?.({
+        repository: "acme/demo-app",
+        runId: 55,
+        artifactId: 801,
+        entry: "structured-output.json",
+      }),
+      rawJson,
+    );
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 801,
+          entry: "other.json",
+        }) ?? Promise.resolve(""),
+      (err: unknown) => err instanceof CloudDelegateError && err.code === "UPSTREAM_FAILED",
+    );
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 802,
+        }) ?? Promise.resolve(""),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        /NUL/i.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 803,
+        }) ?? Promise.resolve(""),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        /UTF-8/i.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 804,
+        }) ?? Promise.resolve(""),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        /EOCD/i.test(err.message),
+    );
+    await assert.rejects(
+      () =>
+        port.fetchRunArtifactText?.({
+          repository: "acme/demo-app",
+          runId: 55,
+          artifactId: 805,
+        }) ?? Promise.resolve(""),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        /PK/i.test(err.message),
+    );
+    assert.throws(
+      () =>
+        readRunArtifactPayloadText({
+          bytes: new Uint8Array(rawBuf),
+          artifactName: "structured-output.json",
+          limits: { maxEntryBytes: 8 },
+        }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "UPSTREAM_FAILED" &&
+        /exceeds limit/i.test(err.message),
     );
   });
 });
