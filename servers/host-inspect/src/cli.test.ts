@@ -346,6 +346,128 @@ describe("host-inspect-cli", () => {
     assert.match(decoded.failures[0]?.reason ?? "", /1 workspace\(s\) omitted from --repo-slug/);
   });
 
+  it("matches owner/repo pairs across direct roots, unlisted hosts, and owner/repo/branch worktrees while rejecting repos/<repo>/<other>", async () => {
+    const exec: ExecPort = {
+      async execFile() {
+        return {
+          stdout: [
+            "===REPO===\t/srv/repos/acme/widget\t0\tok\tfeat/direct\t\t0\t0\t1\t0",
+            "===REPO===\t/srv/repos/git.example.com/acme/widget\t0\tok\tfeat/host\t\t0\t0\t1\t0",
+            "===REPO===\t/srv/worktrees/acme/widget/feat-wt\t1\tok\tfeat/wt\t\t0\t0\t1\t",
+            "===REPO===\t/srv/repos/widget/other\t0\tok\tfeat/wrong\t\t0\t0\t1\t0",
+            "===REPO===\t/srv/worktrees/feat-orphan\t1\tok\tfeat/orphan\t\t0\t0\t1\t",
+            "",
+          ].join("\n"),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+
+    const preflightCap = captureIo();
+    assert.equal(
+      await runCli(
+        [
+          "workspaces",
+          "--format",
+          "preflight-v1",
+          "--target",
+          "dev-wsl",
+          "--repo-slug",
+          "acme/widget",
+        ],
+        { config: sampleConfig(), exec, io: preflightCap.io },
+      ),
+      0,
+    );
+    const preflight = JSON.parse(preflightCap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.deepEqual(
+      preflight.workspaces.map((ws) => ws.path),
+      [
+        "/srv/repos/acme/widget",
+        "/srv/repos/git.example.com/acme/widget",
+        "/srv/worktrees/acme/widget/feat-wt",
+      ],
+    );
+    assert.equal(preflight.failures.length, 1);
+    assert.match(preflight.failures[0]?.reason ?? "", /1 workspace\(s\) omitted from --repo-slug/);
+
+    const jsonCap = captureIo();
+    assert.equal(
+      await runCli(
+        ["workspaces", "--format", "json", "--target", "dev-wsl", "--repo-slug", "acme/widget"],
+        { config: sampleConfig(), exec, io: jsonCap.io },
+      ),
+      0,
+    );
+    const jsonOut = JSON.parse(jsonCap.getStdout()) as {
+      results: { workspaces: { path: string }[]; omittedUnderivableCount?: number }[];
+    };
+    assert.deepEqual(
+      jsonOut.results[0]?.workspaces.map((ws) => ws.path),
+      preflight.workspaces.map((ws) => ws.path),
+    );
+    assert.equal(jsonOut.results[0]?.omittedUnderivableCount, 1);
+  });
+
+  it("reports capped scans and targets with no configured roots in preflight-v1 failures", async () => {
+    const exec: ExecPort = {
+      async execFile() {
+        return {
+          stdout: [
+            "===REPO===\t/srv/repos/github.com/acme/one\t0\tok\tfeat/1\t\t0\t0\t1\t0",
+            "===REPO===\t/srv/repos/github.com/acme/two\t0\tok\tfeat/2\t\t0\t0\t1\t0",
+            "",
+          ].join("\n"),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+    const cfg: ResolvedHostInspectConfig = {
+      source: "file",
+      sshCommand: "ssh",
+      defaultTimeoutMs: 5000,
+      targets: [
+        {
+          name: "capped-box",
+          transport: "ssh",
+          sshHost: "capped-box",
+          sshCommand: "ssh",
+          os: "linux",
+          reposRoot: "/srv/repos",
+          worktreeRoots: [],
+          timeoutMs: 5000,
+        },
+        {
+          name: "implicit-local",
+          transport: "local",
+          sshCommand: "ssh",
+          os: "linux",
+          worktreeRoots: [],
+          timeoutMs: 5000,
+        },
+      ],
+    };
+
+    const cap = captureIo();
+    assert.equal(
+      await runCli(["workspaces", "--format", "preflight-v1", "--max-repos", "2"], {
+        config: cfg,
+        exec,
+        io: cap.io,
+      }),
+      0,
+    );
+    const decoded = JSON.parse(cap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.deepEqual(decoded.failures, [
+      { source: "capped-box", reason: "scan stopped at 2 repositories; raise --max-repos" },
+      { source: "implicit-local", reason: "no repository roots configured" },
+    ]);
+  });
+
   it("returns exit 1 when an unknown --target is requested", async () => {
     const cap = captureIo();
     const code = await runCli(["workspaces", "--target", "does-not-exist"], {

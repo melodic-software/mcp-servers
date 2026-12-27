@@ -10,6 +10,7 @@ import { type GitWorkspacesResult, probeGitWorkspaces } from "./probes/workspace
 
 export const CLI_VERSION = "0.1.0";
 export const WORKSPACE_PROBE_SCHEMA_VERSION = "preflight.workspace-probe.v1";
+const DEFAULT_MAX_REPOS = 100;
 
 export interface CliIo {
   readonly stdout: (text: string) => void;
@@ -185,65 +186,141 @@ export function deriveRepoSlugFromPath(workspacePath: string): string | undefine
 }
 
 type RepoSlugMatchResult = "match" | "mismatch" | "underivable";
+type ConfiguredRootKind = "repos" | "worktree";
+
+interface ConfiguredRootEntry {
+  readonly path: string;
+  readonly kind: ConfiguredRootKind;
+}
+
+export interface TargetFilterMetadata {
+  readonly roots: readonly ConfiguredRootEntry[];
+  readonly hasConfiguredRoots: boolean;
+}
+
+export interface PreflightProbeMapOptions {
+  readonly repoSlugFilter?: string | undefined;
+  readonly targetMetaByName?: ReadonlyMap<string, TargetFilterMetadata> | undefined;
+  readonly maxRepos?: number | undefined;
+}
+
+interface FilteredTargetResult {
+  readonly result: GitWorkspacesResult;
+  readonly entries: readonly PreflightWorkspaceEntry[];
+  readonly omittedUnderivableCount: number;
+}
 
 function normalizeSlashPath(value: string): string {
   return value.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
 }
 
-function relativeSegmentsUnderRoots(
+function findRelativeSegments(
   workspacePath: string,
-  configuredRoots: readonly string[] | undefined,
-): readonly string[] | undefined {
+  roots: readonly ConfiguredRootEntry[] | undefined,
+): { readonly segments: readonly string[]; readonly kind: ConfiguredRootKind } | undefined {
   const normalizedPath = normalizeSlashPath(workspacePath);
-  if (configuredRoots !== undefined && configuredRoots.length > 0) {
-    let bestRoot = "";
-    for (const root of configuredRoots) {
-      const normalizedRoot = normalizeSlashPath(root);
+  if (roots !== undefined && roots.length > 0) {
+    let best: ConfiguredRootEntry | undefined;
+    let bestNorm = "";
+    for (const entry of roots) {
+      const normalizedRoot = normalizeSlashPath(entry.path);
       if (
-        normalizedRoot.length > bestRoot.length &&
+        normalizedRoot.length > bestNorm.length &&
         (normalizedPath === normalizedRoot || normalizedPath.startsWith(`${normalizedRoot}/`))
       ) {
-        bestRoot = normalizedRoot;
+        best = entry;
+        bestNorm = normalizedRoot;
       }
     }
-    if (bestRoot === "") return undefined;
-    const rel = normalizedPath.slice(bestRoot.length).replace(/^\/+/, "");
-    return rel === "" ? [] : rel.split("/");
+    if (best === undefined) return undefined;
+    const rel = normalizedPath.slice(bestNorm.length).replace(/^\/+/, "");
+    return { segments: rel === "" ? [] : rel.split("/"), kind: best.kind };
   }
   const allSegments = normalizedPath.split("/").filter((segment) => segment !== "");
-  return allSegments.slice(-2);
+  const fallbackKind: ConfiguredRootKind = allSegments.includes("worktrees") ? "worktree" : "repos";
+  return { segments: allSegments.slice(-2), kind: fallbackKind };
+}
+
+function hasConsecutivePair(segments: readonly string[], first: string, second: string): boolean {
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    if (segments[i] === first && segments[i + 1] === second) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function classifyWorktreeSegments(
+  segments: readonly string[],
+  repoName: string,
+): RepoSlugMatchResult {
+  if (segments.length === 2) {
+    return segments[0] === repoName ? "match" : "mismatch";
+  }
+  if (segments.length === 1) {
+    return segments[0] === repoName ? "match" : "underivable";
+  }
+  return "underivable";
+}
+
+function classifyReposSegments(segments: readonly string[], repoName: string): RepoSlugMatchResult {
+  if (segments.length === 2) {
+    return "mismatch";
+  }
+  if (segments.length === 1 && segments[0] === repoName) {
+    return "match";
+  }
+  return "underivable";
 }
 
 function classifyRepoSlugMatch(
   workspacePath: string,
   derivedSlug: string | undefined,
   filterSlug: string,
-  configuredRoots?: readonly string[],
+  configuredRoots?: readonly ConfiguredRootEntry[],
 ): RepoSlugMatchResult {
   const normalizedFilter = filterSlug.trim().toLowerCase();
   if (normalizedFilter === "") return "match";
   if (derivedSlug !== undefined) {
     return derivedSlug.toLowerCase() === normalizedFilter ? "match" : "mismatch";
   }
-  const repoName = normalizedFilter.split("/").at(-1) ?? "";
+  const filterParts = normalizedFilter.split("/").filter((part) => part !== "");
+  const filterOwner = filterParts.length >= 2 ? filterParts.at(-2) : undefined;
+  const repoName = filterParts.at(-1) ?? "";
   if (repoName === "") return "mismatch";
-  const relSegments = relativeSegmentsUnderRoots(workspacePath, configuredRoots);
-  if (relSegments === undefined || relSegments.length === 0) return "underivable";
-  if (relSegments.length >= 2) {
-    return relSegments[0] === repoName ? "match" : "mismatch";
+
+  const located = findRelativeSegments(workspacePath, configuredRoots);
+  if (located === undefined || located.segments.length === 0) return "underivable";
+  if (filterOwner !== undefined && hasConsecutivePair(located.segments, filterOwner, repoName)) {
+    return "match";
   }
-  return relSegments[0] === repoName ? "match" : "underivable";
+  return located.kind === "worktree"
+    ? classifyWorktreeSegments(located.segments, repoName)
+    : classifyReposSegments(located.segments, repoName);
 }
 
-function collectTargetFailures(result: GitWorkspacesResult): PreflightProbeFailure[] {
+function collectTargetFailures(
+  result: GitWorkspacesResult,
+  meta: TargetFilterMetadata | undefined,
+  effectiveMaxRepos: number,
+): PreflightProbeFailure[] {
   if (!result.online) {
     return [{ source: result.target, reason: result.error ?? "target offline" }];
   }
   const failures: PreflightProbeFailure[] = [];
+  if (meta !== undefined && !meta.hasConfiguredRoots) {
+    failures.push({ source: result.target, reason: "no repository roots configured" });
+  }
   if (result.unavailableRoots !== undefined && result.unavailableRoots.length > 0) {
     failures.push({
       source: result.target,
       reason: `unavailable roots: ${result.unavailableRoots.join(", ")}`,
+    });
+  }
+  if (result.scannedCount >= effectiveMaxRepos) {
+    failures.push({
+      source: result.target,
+      reason: `scan stopped at ${effectiveMaxRepos} repositories; raise --max-repos`,
     });
   }
   if (result.error !== undefined) {
@@ -278,52 +355,75 @@ function toPreflightWorkspaceEntry(
   };
 }
 
-function collectFilteredWorkspaces(
+function filterSingleTargetWorkspaces(
   result: GitWorkspacesResult,
   repoSlugFilter: string | undefined,
-  targetRoots: readonly string[] | undefined,
-): { readonly entries: PreflightWorkspaceEntry[]; readonly underivableCount: number } {
-  const entries: PreflightWorkspaceEntry[] = [];
+  configuredRoots: readonly ConfiguredRootEntry[] | undefined,
+): FilteredTargetResult {
+  if (!result.online) {
+    return { result, entries: [], omittedUnderivableCount: 0 };
+  }
   const hasFilter = repoSlugFilter !== undefined && repoSlugFilter.trim() !== "";
-  let underivableCount = 0;
+  const matchedWorkspaces: GitWorkspacesResult["workspaces"][number][] = [];
+  const entries: PreflightWorkspaceEntry[] = [];
+  let omittedUnderivableCount = 0;
 
   for (const ws of result.workspaces) {
     const repoSlug = deriveRepoSlugFromPath(ws.path);
     if (hasFilter) {
-      const verdict = classifyRepoSlugMatch(ws.path, repoSlug, repoSlugFilter, targetRoots);
+      const verdict = classifyRepoSlugMatch(ws.path, repoSlug, repoSlugFilter, configuredRoots);
       if (verdict === "mismatch") continue;
       if (verdict === "underivable") {
-        underivableCount += 1;
+        omittedUnderivableCount += 1;
         continue;
       }
     }
+    matchedWorkspaces.push(ws);
     entries.push(toPreflightWorkspaceEntry(result.target, ws, repoSlug));
   }
-  return { entries, underivableCount };
+
+  return {
+    result: hasFilter ? { ...result, workspaces: matchedWorkspaces } : result,
+    entries,
+    omittedUnderivableCount,
+  };
+}
+
+function filterTargetResults(
+  results: readonly GitWorkspacesResult[],
+  repoSlugFilter: string | undefined,
+  targetMetaByName?: ReadonlyMap<string, TargetFilterMetadata>,
+): readonly FilteredTargetResult[] {
+  return results.map((result) =>
+    filterSingleTargetWorkspaces(
+      result,
+      repoSlugFilter,
+      targetMetaByName?.get(result.target)?.roots,
+    ),
+  );
 }
 
 export function toPreflightWorkspaceProbeV1(
   results: readonly GitWorkspacesResult[],
-  repoSlugFilter?: string,
-  rootsByTarget?: ReadonlyMap<string, readonly string[]>,
+  repoSlugFilterOrOptions?: string | PreflightProbeMapOptions,
 ): PreflightWorkspaceProbeResponse {
+  const options: PreflightProbeMapOptions =
+    typeof repoSlugFilterOrOptions === "string"
+      ? { repoSlugFilter: repoSlugFilterOrOptions }
+      : (repoSlugFilterOrOptions ?? {});
+  const effectiveMaxRepos = options.maxRepos ?? DEFAULT_MAX_REPOS;
+  const filtered = filterTargetResults(results, options.repoSlugFilter, options.targetMetaByName);
   const workspaces: PreflightWorkspaceEntry[] = [];
   const failures: PreflightProbeFailure[] = [];
 
-  for (const result of results) {
-    failures.push(...collectTargetFailures(result));
-    if (!result.online) continue;
-
-    const { entries, underivableCount } = collectFilteredWorkspaces(
-      result,
-      repoSlugFilter,
-      rootsByTarget?.get(result.target),
-    );
-    workspaces.push(...entries);
-    if (underivableCount > 0) {
+  for (const item of filtered) {
+    const meta = options.targetMetaByName?.get(item.result.target);
+    failures.push(...collectTargetFailures(item.result, meta, effectiveMaxRepos));
+    workspaces.push(...item.entries);
+    if (item.omittedUnderivableCount > 0) {
       failures.push({
-        source: result.target,
-        reason: `${underivableCount} workspace(s) omitted from --repo-slug filter (repo slug not derivable from path)`,
+        source: item.result.target,
+        reason: `${item.omittedUnderivableCount} workspace(s) omitted from --repo-slug filter (repo slug not derivable from path)`,
       });
     }
   }
@@ -373,41 +473,23 @@ function formatTargetsOutput(config: ResolvedHostInspectConfig): string {
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
-function buildRootsByTarget(
+function buildTargetMetaByName(
   targets: readonly TargetConfig[],
-): ReadonlyMap<string, readonly string[]> {
-  const map = new Map<string, readonly string[]>();
+): ReadonlyMap<string, TargetFilterMetadata> {
+  const map = new Map<string, TargetFilterMetadata>();
   for (const target of targets) {
-    const roots: string[] = [];
-    if (target.reposRoot !== undefined) roots.push(target.reposRoot);
-    for (const wt of target.worktreeRoots) {
-      if (!roots.includes(wt)) roots.push(wt);
+    const roots: ConfiguredRootEntry[] = [];
+    if (target.reposRoot !== undefined) {
+      roots.push({ path: target.reposRoot, kind: "repos" });
     }
-    map.set(target.name, roots);
+    for (const wt of target.worktreeRoots) {
+      if (!roots.some((entry) => entry.path === wt)) {
+        roots.push({ path: wt, kind: "worktree" });
+      }
+    }
+    map.set(target.name, { roots, hasConfiguredRoots: roots.length > 0 });
   }
   return map;
-}
-
-function filterWorkspaceResultsByRepoSlug(
-  results: readonly GitWorkspacesResult[],
-  repoSlugFilter: string | undefined,
-  rootsByTarget: ReadonlyMap<string, readonly string[]>,
-): readonly GitWorkspacesResult[] {
-  if (repoSlugFilter === undefined || repoSlugFilter.trim() === "") return results;
-  return results.map((result) => {
-    if (!result.online) return result;
-    const targetRoots = rootsByTarget.get(result.target);
-    const workspaces = result.workspaces.filter(
-      (ws) =>
-        classifyRepoSlugMatch(
-          ws.path,
-          deriveRepoSlugFromPath(ws.path),
-          repoSlugFilter,
-          targetRoots,
-        ) === "match",
-    );
-    return { ...result, workspaces };
-  });
 }
 
 async function probeTargetSafely(
@@ -450,16 +532,24 @@ async function runWorkspacesCommand(
   const includeClean = flags.booleans.has("include-clean");
 
   const targets = selectTargets(config, targetName, timeoutMs);
-  const rootsByTarget = buildRootsByTarget(targets);
+  const targetMetaByName = buildTargetMetaByName(targets);
   const rawResults = await Promise.all(
     targets.map((target) => probeTargetSafely(target, { exec, includeClean, maxRepos })),
   );
 
   if (format === "json") {
-    const results = filterWorkspaceResultsByRepoSlug(rawResults, repoSlug, rootsByTarget);
+    const filtered = filterTargetResults(rawResults, repoSlug, targetMetaByName);
+    const results = filtered.map(({ result, omittedUnderivableCount }) => ({
+      ...result,
+      ...(omittedUnderivableCount > 0 ? { omittedUnderivableCount } : {}),
+    }));
     return `${JSON.stringify({ probedAt: new Date().toISOString(), results }, null, 2)}\n`;
   }
-  const payload = toPreflightWorkspaceProbeV1(rawResults, repoSlug, rootsByTarget);
+  const payload = toPreflightWorkspaceProbeV1(rawResults, {
+    repoSlugFilter: repoSlug,
+    targetMetaByName,
+    maxRepos,
+  });
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 

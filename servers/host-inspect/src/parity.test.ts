@@ -145,13 +145,37 @@ describe("host-inspect CLI and MCP parity", () => {
 
       assert.equal(
         formatExecError({
-          stdout: "There is no distribution with the supplied name.\n",
+          stdout: "local\tcredential.helper=store\n",
           stderr: "",
           exitCode: 1,
           timedOut: false,
         }),
+        "Probe exited with code 1.",
+      );
+      assert.equal(
+        formatExecError(
+          {
+            stdout: "There is no distribution with the supplied name.\n",
+            stderr: "",
+            exitCode: 1,
+            timedOut: false,
+          },
+          { includeStdoutFallback: true },
+        ),
         "There is no distribution with the supplied name.",
       );
+      const wslFailExec: ExecPort = {
+        async execFile() {
+          return {
+            stdout: "There is no distribution with the supplied name.\n",
+            stderr: "",
+            exitCode: 1,
+            timedOut: false,
+          };
+        },
+      };
+      const wslFailRes = await runSshProbe(wslFailExec, wslTarget, "echo host-inspect-ok");
+      assert.equal(formatExecError(wslFailRes), "There is no distribution with the supplied name.");
     } finally {
       await Promise.all([client.close(), server.close()]);
     }

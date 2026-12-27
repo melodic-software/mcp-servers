@@ -166,11 +166,18 @@ async function runWslExecProbe(
     throw new Error(`Target "${target.name}" is missing wslDistro.`);
   }
   const wslCommand = target.wslCommand ?? DEFAULT_WSL_COMMAND;
-  return await exec.execFile(
+  const result = await exec.execFile(
     wslCommand,
     ["-d", target.wslDistro, "--exec", "sh", "-lc", remoteCommand],
     { timeoutMs: target.timeoutMs, env: { WSL_UTF8: "1" } },
   );
+  if (result.exitCode !== 0 && !result.timedOut && result.stderr.trim() === "") {
+    const stdoutDetail = firstNonEmptyLine(result.stdout);
+    if (stdoutDetail !== undefined) {
+      return { ...result, stderr: stdoutDetail };
+    }
+  }
+  return result;
 }
 
 export async function runRemotePosixProbe(
@@ -188,16 +195,26 @@ function firstNonEmptyLine(text: string): string | undefined {
     .find((line) => line.trim() !== "");
 }
 
-export function formatExecError(result: ExecResult): string {
+export interface FormatExecErrorOptions {
+  readonly includeStdoutFallback?: boolean | undefined;
+}
+
+export function formatExecError(result: ExecResult, options: FormatExecErrorOptions = {}): string {
   if (result.timedOut) {
     return "Probe timed out before target responded.";
   }
   if (result.truncated) {
     return "Probe output exceeded maximum buffer limit and was truncated.";
   }
-  const detail = firstNonEmptyLine(result.stderr) ?? firstNonEmptyLine(result.stdout);
-  if (detail !== undefined) {
-    return detail;
+  const stderrDetail = firstNonEmptyLine(result.stderr);
+  if (stderrDetail !== undefined) {
+    return stderrDetail;
+  }
+  if (options.includeStdoutFallback) {
+    const stdoutDetail = firstNonEmptyLine(result.stdout);
+    if (stdoutDetail !== undefined) {
+      return stdoutDetail;
+    }
   }
   return `Probe exited with code ${result.exitCode ?? "unknown"}.`;
 }
