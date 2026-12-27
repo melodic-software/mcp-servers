@@ -210,7 +210,7 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         "wt=0",
         '[ -f "$d/.git" ] && wt=1',
         buildPosixCrossUserGuardSnippet(),
-        'priv="$(mktemp -d)"',
+        'priv="$(mktemp -d)" && [ -n "$priv" ] && [ -d "$priv" ] || { printf "===REPO===\\t%s\\t%s\\tunsafe-config\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"; exit 0; }',
         'chmod 700 "$priv" 2>/dev/null || true',
         "trap 'rm -rf \"$priv\"' EXIT",
         'if ! prepare_cross_user_gitdir "$d" "$priv"; then',

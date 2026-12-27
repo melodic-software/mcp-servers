@@ -47,9 +47,9 @@ function buildPosixGoneBranchSnippet(allowCrossUser: boolean): string {
     ? [
         'd="$1"',
         buildPosixCrossUserGuardSnippet(),
-        'priv="$(mktemp -d)"',
+        'priv="$(mktemp -d)" && [ -n "$priv" ] && [ -d "$priv" ] || { printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"; exit 0; }',
         'chmod 700 "$priv" 2>/dev/null || true',
-        'errf="$(mktemp)"',
+        'errf="$(mktemp)" && [ -n "$errf" ] && [ -f "$errf" ] || { rm -rf "$priv"; printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"; exit 0; }',
         'trap \'rm -rf "$priv" "$errf"\' EXIT',
         'if ! prepare_cross_user_gitdir "$d" "$priv"; then',
         '  printf "===GONE===\\t%s\\tfilter\\t0\\n" "$d"',

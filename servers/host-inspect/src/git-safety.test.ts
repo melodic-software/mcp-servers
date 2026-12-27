@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -163,10 +164,30 @@ describe("checkLocalCrossUserRepoSafety", () => {
 
       const uncWt = join(tmp, "unc-wt");
       mkdirSync(uncWt, { recursive: true });
-      writeFileSync(join(uncWt, ".git"), "gitdir: //server/share/repo.git\n");
-      assert.equal((await checkLocalCrossUserRepoSafety(uncWt)).safe, false);
-      writeFileSync(join(uncWt, ".git"), "gitdir: \\\\server\\share\\repo.git\n");
-      assert.equal((await checkLocalCrossUserRepoSafety(uncWt)).safe, false);
+      for (const badTarget of [
+        "//server/share/repo.git",
+        "\\\\server\\share\\repo.git",
+        "/\\server\\share\\repo.git",
+        "\\/server/share/repo.git",
+        "\\??\\X:\\repo.git",
+      ]) {
+        writeFileSync(join(uncWt, ".git"), `gitdir: ${badTarget}\n`);
+        assert.equal((await checkLocalCrossUserRepoSafety(uncWt)).safe, false);
+      }
+
+      const alternatesRepo = join(tmp, "alternates-repo");
+      git(env, "init", "-q", "-b", "main", alternatesRepo);
+      mkdirSync(join(alternatesRepo, ".git", "objects", "info"), { recursive: true });
+      writeFileSync(
+        join(alternatesRepo, ".git", "objects", "info", "alternates"),
+        "/srv/outside/objects\n",
+      );
+      const altValidated = await checkLocalCrossUserRepoSafety(alternatesRepo);
+      assert.equal(altValidated.safe, true);
+      if (altValidated.safe) {
+        const altRun = await withPrivateCrossUserGitDir(altValidated, async () => "should-not-run");
+        assert.equal(altRun, undefined);
+      }
 
       const symlinkParent = join(tmp, "parent-link");
       symlinkSync(tmp, symlinkParent);
@@ -363,6 +384,109 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       assert.equal(localHygiene.goneBranches?.scannedCount, 1);
       assert.equal(localHygiene.goneBranches?.skippedCount, 3);
       assert.deepEqual(sshHygiene.goneBranches, localHygiene.goneBranches);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves shallow boundaries and info/exclude across local and POSIX SSH private GIT_DIR scans", async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), "host-inspect-xuser-fid-"));
+    const fakeCfg = join(tmp, "empty.gitconfig");
+    writeFileSync(fakeCfg, "", "utf8");
+    const gitEnv = { GIT_CONFIG_GLOBAL: fakeCfg, GIT_CONFIG_NOSYSTEM: "1" };
+    const env = {
+      ...process.env,
+      ...gitEnv,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+
+    try {
+      const upstream = join(tmp, "upstream");
+      git(env, "init", "-q", "-b", "main", upstream);
+      writeFileSync(join(upstream, "a.txt"), "1\n");
+      git(env, "-C", upstream, "add", "a.txt");
+      git(env, "-C", upstream, "commit", "-q", "-m", "c1");
+      writeFileSync(join(upstream, "a.txt"), "2\n");
+      git(env, "-C", upstream, "add", "a.txt");
+      git(env, "-C", upstream, "commit", "-q", "-m", "c2");
+
+      const reposDir = join(tmp, "repos");
+      mkdirSync(reposDir, { recursive: true });
+      const shallowRepo = join(reposDir, "shallow-repo");
+      git(env, "clone", "-q", "--depth=1", `file://${upstream}`, shallowRepo);
+      writeFileSync(join(shallowRepo, "a.txt"), "3\n");
+      git(env, "-C", shallowRepo, "add", "a.txt");
+      git(env, "-C", shallowRepo, "commit", "-q", "-m", "ahead");
+
+      const excludeRepo = join(reposDir, "exclude-repo");
+      git(env, "init", "-q", "-b", "main", excludeRepo);
+      writeFileSync(join(excludeRepo, "README.md"), "ok\n");
+      git(env, "-C", excludeRepo, "add", "README.md");
+      git(env, "-C", excludeRepo, "commit", "-q", "-m", "init");
+      writeFileSync(join(excludeRepo, ".git", "info", "exclude"), "ignored.local\n");
+      writeFileSync(join(excludeRepo, "ignored.local"), "secret-scratch\n");
+
+      const unreadableHeadRepo = join(reposDir, "unreadable-head");
+      git(env, "init", "-q", "-b", "main", unreadableHeadRepo);
+      const headFile = join(unreadableHeadRepo, ".git", "HEAD");
+      chmodSync(headFile, 0o000);
+
+      try {
+        const localExec: ExecPort = {
+          execFile: (file, args, options) =>
+            nodeExecPort.execFile(file, args, {
+              ...options,
+              env: { ...(options.env ?? {}), ...gitEnv },
+            }),
+        };
+        const sshExec: ExecPort = {
+          execFile: (_file, args, options) =>
+            nodeExecPort.execFile("sh", ["-c", args.at(-1) ?? ""], {
+              ...options,
+              env: { ...(options.env ?? {}), ...gitEnv },
+            }),
+        };
+
+        const baseTarget: TargetConfig = {
+          name: "fid-local",
+          transport: "local",
+          sshCommand: "ssh",
+          os: "linux",
+          reposRoot: reposDir,
+          worktreeRoots: [],
+          allowCrossUserGitRepos: true,
+          timeoutMs: 5000,
+        };
+        const localWs = await probeGitWorkspaces(baseTarget, {
+          exec: localExec,
+          includeClean: true,
+        });
+        const sshWs = await probeGitWorkspaces(
+          { ...baseTarget, name: "fid-ssh", transport: "ssh", sshHost: "loopback" },
+          { exec: sshExec, includeClean: true },
+        );
+
+        assert.equal(localWs.online, true);
+        const shallowLocal = localWs.workspaces.find((w) => w.path === shallowRepo);
+        assert.equal(shallowLocal?.error, undefined);
+        assert.equal(shallowLocal?.branch, "main");
+        assert.equal(shallowLocal?.ahead, 1);
+        assert.equal(shallowLocal?.dirtyCount, 0);
+
+        const excludeLocal = localWs.workspaces.find((w) => w.path === excludeRepo);
+        assert.equal(excludeLocal?.error, undefined);
+        assert.equal(excludeLocal?.dirtyCount, 0);
+
+        const unreadableLocal = localWs.workspaces.find((w) => w.path === unreadableHeadRepo);
+        assert.equal(unreadableLocal?.skippedReason, UNSAFE_CROSS_USER_CONFIG_REASON);
+
+        assert.deepEqual(sshWs.workspaces, localWs.workspaces);
+      } finally {
+        chmodSync(headFile, 0o644);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
