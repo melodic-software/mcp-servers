@@ -6,7 +6,7 @@ import {
   nodeExecPort,
   runRemotePosixProbe,
 } from "../exec.ts";
-import { execFailed, runPowerShellProbe } from "./support.ts";
+import { execFailed, runPowerShellProbe } from "./shell-exec.ts";
 
 interface RedactedProcess {
   readonly pid: number;

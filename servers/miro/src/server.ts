@@ -5,12 +5,11 @@ import {
   createStdioDescriptor,
   type ServerDescriptor,
 } from "@melodic-software/harness-registrar";
-import { loadSkillCatalog, type SkillCatalog } from "@melodic-software/mcp-skills";
-import { registerSkillCatalog } from "@melodic-software/mcp-skills/sdk";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { SkillCatalog } from "@melodic-software/mcp-skills";
+import { createMcpServerWithSkills } from "@melodic-software/mcp-skills/sdk";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { createMiroClients, type MiroClients } from "./miro-client.ts";
-import { writeStderr } from "./stderr.ts";
 import { registerBoardTools } from "./tools/boards.ts";
 import { registerConnectorTools } from "./tools/connectors.ts";
 import { registerFrameTools } from "./tools/frames.ts";
@@ -47,36 +46,25 @@ export interface CreateMiroServerOptions {
 }
 
 export function createMiroServer(options: CreateMiroServerOptions = {}): McpServer {
-  const server = new McpServer(
-    { name: SERVER_NAME, version: SERVER_VERSION },
-    { instructions: SERVER_INSTRUCTIONS },
-  );
-
   const { api, lowLevel } = options.clients ?? createMiroClients(options.token);
 
-  registerBoardTools(server, api, lowLevel);
-  registerStickyNoteTools(server, api, lowLevel);
-  registerFrameTools(server, api);
-  registerTagTools(server, api);
-  registerConnectorTools(server, lowLevel);
-  registerOverlapTools(server, api);
-
-  const catalog =
-    options.skillCatalog ??
-    loadSkillCatalog(options.skillsDir ?? DEFAULT_SKILLS_DIR, {
-      log: options.log ?? writeStderr,
-      logPrefix: SERVER_NAME,
-    });
-
-  registerSkillCatalog(
-    server,
-    catalog,
-    options.enableSkillsExtension === undefined
-      ? {}
-      : { enableSkillsExtension: options.enableSkillsExtension },
+  return createMcpServerWithSkills(
+    {
+      name: SERVER_NAME,
+      version: SERVER_VERSION,
+      instructions: SERVER_INSTRUCTIONS,
+      defaultSkillsDir: DEFAULT_SKILLS_DIR,
+    },
+    options,
+    (server) => {
+      registerBoardTools(server, api, lowLevel);
+      registerStickyNoteTools(server, api, lowLevel);
+      registerFrameTools(server, api);
+      registerTagTools(server, api);
+      registerConnectorTools(server, lowLevel);
+      registerOverlapTools(server, api);
+    },
   );
-
-  return server;
 }
 
 export interface CreateMiroDescriptorOptions {

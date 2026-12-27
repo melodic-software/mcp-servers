@@ -1,6 +1,16 @@
 import type { TargetConfig } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runRemotePosixProbe } from "../exec.ts";
 import {
+  checkLocalRepoConfig,
+  type DiscoveryState,
+  discoverLocalGitDirs,
+  LOCAL_GIT_CONCURRENCY,
+  MAX_SCAN_DEPTH,
+  probeLocalGoneBranches,
+  type RepoLocation,
+  SKIP_DIRS,
+} from "./git-discovery.ts";
+import {
   checkLocalCrossUserRepoSafety,
   readTrustedGitLineEndingDefaults,
   type TrustedGitLineEndingDefaults,
@@ -11,16 +21,6 @@ import {
   buildPosixCrossUserGuardSnippet,
   buildWindowsCrossUserGuardSnippet,
 } from "./git-safety-scripts.ts";
-import {
-  checkLocalRepoConfig,
-  type DiscoveryState,
-  discoverLocalGitDirs,
-  LOCAL_GIT_CONCURRENCY,
-  MAX_SCAN_DEPTH,
-  probeLocalGoneBranches,
-  type RepoLocation,
-  SKIP_DIRS,
-} from "./git-support.ts";
 import {
   buildPosixConfigListSlugAwk,
   buildPosixIniSlugAwk,
@@ -33,7 +33,7 @@ import {
   quotePowerShellLiteral,
   runPowerShellProbe,
   shellSingleQuote,
-} from "./support.ts";
+} from "./shell-exec.ts";
 
 interface GitWorkspaceSummary {
   readonly path: string;

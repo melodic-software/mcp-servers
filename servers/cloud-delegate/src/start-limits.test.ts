@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import { CloudDelegateError, createCloudDelegateService } from "./core.ts";
+import { CloudDelegateError, createCloudDelegator } from "./core.ts";
 import type { BoundedRunKind } from "./dispatch-context.ts";
 import type { GitHubPort, ListedRun } from "./port-types.ts";
 import { TEST_CONFIG, TEST_REPOSITORY, TEST_RUN_ID, TEST_WORKFLOW } from "./test-support/config.ts";
@@ -36,7 +36,7 @@ function openService(options: {
     return { workflowRunId: TEST_RUN_ID + github.dispatched - 1, via: "github" };
   };
   const facts = { ...PUBLIC_FACTS, changeLimit: options.changeLimit ?? null };
-  const service = createCloudDelegateService({
+  const service = createCloudDelegator({
     config,
     github: {
       ...createFakeGitHub().port,

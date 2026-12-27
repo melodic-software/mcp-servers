@@ -11,7 +11,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { EMPTY_SKILL_CATALOG, loadSkillCatalog, SKILLS_EXTENSION_ID } from "./catalog.ts";
-import { registerSkillCatalog } from "./sdk-adapter.ts";
+import {
+  createMcpServerWithSkills,
+  errorResponse,
+  jsonResponse,
+  registerSkillCatalog,
+  structuredJsonResponse,
+} from "./sdk-adapter.ts";
 
 const sha256 = (text: string): string =>
   `sha256:${createHash("sha256").update(Buffer.from(text, "utf8")).digest("hex")}`;
@@ -228,6 +234,53 @@ describe("registerSkillCatalog with @modelcontextprotocol/sdk over InMemoryTrans
         assert.equal(resources.resources.length, 1);
       } finally {
         await close();
+      }
+    });
+  });
+
+  it("bootstraps an MCP server with tools, skills, and shared JSON/error responses", async () => {
+    const files = {
+      "alpha-guide/SKILL.md": "---\nname: alpha-guide\ndescription: Guide.\n---\n\nBody.\n",
+    };
+    await withSkillTree(files, async (catalog) => {
+      const server = createMcpServerWithSkills(
+        {
+          name: "shared-bootstrap-test",
+          version: "1.0.0",
+          instructions: "Test instructions",
+          defaultSkillsDir: "/unused",
+        },
+        { skillCatalog: catalog },
+        (s) => {
+          s.registerTool("ping", { description: "Ping" }, async () =>
+            structuredJsonResponse({ ok: true }),
+          );
+        },
+      );
+      const client = new Client({ name: "shared-bootstrap-client", version: "1.0.0" });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      try {
+        const listed = await client.listTools();
+        assert.deepEqual(
+          listed.tools.map((t) => t.name),
+          ["ping"],
+        );
+        const resources = await client.listResources();
+        assert.equal(resources.resources.length, 1);
+        assert.deepEqual(jsonResponse({ a: 1 }), {
+          content: [{ type: "text", text: '{"a":1}' }],
+        });
+        assert.deepEqual(errorResponse("boom"), {
+          content: [{ type: "text", text: "boom" }],
+          isError: true,
+        });
+        assert.deepEqual(errorResponse({ code: "ERR" }), {
+          content: [{ type: "text", text: '{"code":"ERR"}' }],
+          isError: true,
+        });
+      } finally {
+        await Promise.all([client.close(), server.close()]);
       }
     });
   });

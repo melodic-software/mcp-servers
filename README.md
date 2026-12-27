@@ -24,7 +24,7 @@ Local Miro REST API MCP server ([README](servers/miro/README.md)):
 
 Pull-on-demand, read-only local, SSH, and WSL-interop host inspection MCP server ([README](servers/host-inspect/README.md)):
 
-- Exposes 5 read-only tools (`list_targets`, `get_host_health`, `get_active_processes`, `get_git_workspaces`, `get_host_hygiene`) over an explicit target allowlist with zero idle overhead on remote machines.
+- Exposes 5 read-only tools (`host_inspect_list_targets`, `host_inspect_get_health`, `host_inspect_get_active_processes`, `host_inspect_get_git_workspaces`, `host_inspect_get_hygiene`) over an explicit target allowlist with zero idle overhead on remote machines.
 - Bundles the `host-inspect` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://host-inspect/SKILL.md` + `io.modelcontextprotocol/skills`).
 - Enforces fixed read-only probes (no arbitrary shell execution), strict SSH option-injection rejection, redacted process and scheduled-task output (no `argv` or environment variables), and read-only Git workspace and hygiene scans with zero network fetches.
 

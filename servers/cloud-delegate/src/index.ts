@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { writeStderr } from "@melodic-software/mcp-skills/sdk";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import {
@@ -9,7 +10,6 @@ import {
   loadCloudDelegateConfig,
 } from "./config.ts";
 import { createCloudDelegateServer } from "./server.ts";
-import { writeStderr } from "./stderr.ts";
 
 function parseStartupOptions(argv: readonly string[]): {
   readonly allowDispatch: boolean;

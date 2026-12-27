@@ -1,10 +1,10 @@
 import type { TargetConfig } from "../config.ts";
+import { MAX_SCAN_DEPTH, SKIP_DIRS } from "./git-discovery.ts";
 import {
   buildPosixCrossUserGuardSnippet,
   buildWindowsCrossUserGuardSnippet,
 } from "./git-safety-scripts.ts";
-import { MAX_SCAN_DEPTH, SKIP_DIRS } from "./git-support.ts";
-import { quotePowerShellLiteral, shellSingleQuote } from "./support.ts";
+import { quotePowerShellLiteral, shellSingleQuote } from "./shell-exec.ts";
 
 export const MAX_HYGIENE_REPOS = 500;
 export const JOURNAL_ERR_CAP = 1000;

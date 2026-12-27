@@ -35,7 +35,7 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
         true,
       );
 
-      const health = await client.callTool({ name: "get_host_health", arguments: {} });
+      const health = await client.callTool({ name: "host_inspect_get_health", arguments: {} });
       assert.equal(health.isError ?? false, false);
       const parsed = parseText<{
         configSource: string;
@@ -48,7 +48,7 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
       assert.ok((parsed.results[0]?.cpuCount ?? 0) >= 1);
 
       const procs = await client.callTool({
-        name: "get_active_processes",
+        name: "host_inspect_get_active_processes",
         arguments: { limit: 3 },
       });
       assert.equal(procs.isError ?? false, false);
@@ -59,7 +59,7 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
       assert.ok((procParsed.results[0]?.processes.length ?? 0) >= 1);
 
       const hygiene = await client.callTool({
-        name: "get_host_hygiene",
+        name: "host_inspect_get_hygiene",
         arguments: {},
       });
       assert.equal(hygiene.isError ?? false, false);

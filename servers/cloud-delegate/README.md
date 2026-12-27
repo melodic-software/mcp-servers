@@ -12,7 +12,7 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
   - `start_readonly_cloud_run` and `start_draft_pr_cloud_run` appear only when the config enables them (see [Starting runs](#starting-runs)).
   - Workflow/issue mutation (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`, and the CLI commands `dispatch`, `delegate`, `cancel`) requires explicit `--allow-dispatch` or `CLOUD_DELEGATE_DISPATCH_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DISPATCH=true` also accepted).
   - Irreversible run deletion (`delete_cloud_run` and the CLI command `delete`, which permanently destroy run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_DELETE_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DELETE=true` also accepted). The CLI also needs `--confirm`.
-  - The core checks these opt-ins, so MCP and the CLI give the same refusals. `createCloudDelegateService` enables neither by default.
+  - The core checks these opt-ins, so MCP and the CLI give the same refusals. `createCloudDelegator` enables neither by default.
   - `createCloudDelegateDescriptor` automatically sets `requiresInteractiveApproval: true` whenever `--allow-dispatch`, `--allow-delete`, or their env vars are present.
 
 ## Prerequisites

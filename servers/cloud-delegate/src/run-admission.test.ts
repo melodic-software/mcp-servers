@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import { CloudDelegateError, createCloudDelegateService } from "./core.ts";
+import { CloudDelegateError, createCloudDelegator } from "./core.ts";
 import type { ConsolePort } from "./port-types.ts";
 import {
   STARTED_RUN,
@@ -54,7 +54,7 @@ function openService(options: {
 }) {
   const github = options.github ?? createFakeGitHub();
   const localConsole = createRecordingConsole();
-  const service = createCloudDelegateService({
+  const service = createCloudDelegator({
     config: options.config ?? CONFIG,
     ...options.optIns,
     github: github.port,
@@ -225,7 +225,7 @@ describe("starting a run in a fixed mode", () => {
         mode: "pr",
         inputs: { mode: "pr" },
       };
-      const service = createCloudDelegateService({
+      const service = createCloudDelegator({
         config: { ...CONFIG, [kind]: tampered },
         github: github.port,
         exec: createFactsExec().exec,
@@ -242,7 +242,7 @@ describe("starting a run in a fixed mode", () => {
 
   it("passes verified context repositories on", async () => {
     const github = createFakeGitHub();
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: CONFIG,
       github: github.port,
       exec: createFactsExec().exec,
@@ -287,7 +287,7 @@ describe("starting a run in a fixed mode", () => {
   });
 
   it("says not to start again when GitHub returns no run ID", async () => {
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: CONFIG,
       github: createFakeGitHub({ workflowRunId: undefined }).port,
       exec: createFactsExec().exec,

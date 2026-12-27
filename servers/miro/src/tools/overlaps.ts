@@ -1,8 +1,8 @@
+import { jsonResponse } from "@melodic-software/mcp-skills/sdk";
 import type { MiroApi } from "@mirohq/miro-api";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { jsonResponse } from "../response.ts";
 import { collectUpTo, MAX_PAGE_SIZE, type PaginatedItems } from "./pagination.ts";
 
 const DEFAULT_OVERLAP_THRESHOLD = 195;
@@ -167,25 +167,28 @@ async function collectFrameTransforms(
 }
 
 export function registerOverlapTools(server: McpServer, api: MiroApi): void {
-  server.tool(
+  server.registerTool(
     "miro_detect_overlaps",
-    "Find sticky notes that cover each other on a Miro board. Use this after placing multiple notes with miro_create_sticky_notes, then move the overlapping ones with miro_update_sticky_note. Parent-relative coordinates inside frames are normalized to board coordinates before comparing. Returns { total_items, hasMore, overlap_count, overlaps }, where hasMore is true when additional sticky notes exist past max_items (default 500, max 2000) and each overlap is a pair a/b of { id, content, x, y } (content cut to 60 characters) with center distances dx and dy. A pair overlaps when its centers are closer than threshold on both axes. The default threshold of 195px fits square notes (~199px wide); raise it on boards with many rectangle notes (~350px wide).",
     {
-      board_id: z.string().describe("The board ID"),
-      threshold: z
-        .number()
-        .min(1)
-        .max(500)
-        .default(DEFAULT_OVERLAP_THRESHOLD)
-        .describe("Overlap distance threshold in pixels (default 195 = sticky note width)"),
-      max_items: z
-        .number()
-        .min(1)
-        .max(2000)
-        .default(500)
-        .describe("Maximum sticky notes to scan (default 500, max 2000)"),
+      description:
+        "Find sticky notes that cover each other on a Miro board. Use this after placing multiple notes with miro_create_sticky_notes, then move the overlapping ones with miro_update_sticky_note. Parent-relative coordinates inside frames are normalized to board coordinates before comparing. Returns { total_items, hasMore, overlap_count, overlaps }, where hasMore is true when additional sticky notes exist past max_items (default 500, max 2000) and each overlap is a pair a/b of { id, content, x, y } (content cut to 60 characters) with center distances dx and dy. A pair overlaps when its centers are closer than threshold on both axes. The default threshold of 195px fits square notes (~199px wide); raise it on boards with many rectangle notes (~350px wide).",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+        threshold: z
+          .number()
+          .min(1)
+          .max(500)
+          .default(DEFAULT_OVERLAP_THRESHOLD)
+          .describe("Overlap distance threshold in pixels (default 195 = sticky note width)"),
+        max_items: z
+          .number()
+          .min(1)
+          .max(2000)
+          .default(500)
+          .describe("Maximum sticky notes to scan (default 500, max 2000)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    { readOnlyHint: true, openWorldHint: true },
     async ({ board_id, threshold, max_items }) => {
       const board = await api.getBoard(board_id);
       const { items: rawItems, hasMore } = await collectRawStickyItems(board, max_items);

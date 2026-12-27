@@ -1,13 +1,13 @@
 import { detectLocalOs, type TargetConfig, type TargetOs } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runRemotePosixProbe } from "../exec.ts";
-import { checkLocalCrossUserRepoSafety, withPrivateCrossUserGitDir } from "./git-safety.ts";
 import {
   checkLocalRepoConfig,
   type DiscoveryState,
   discoverLocalGitDirs,
   LOCAL_GIT_CONCURRENCY,
   probeLocalGoneBranches,
-} from "./git-support.ts";
+} from "./git-discovery.ts";
+import { checkLocalCrossUserRepoSafety, withPrivateCrossUserGitDir } from "./git-safety.ts";
 import {
   buildJournalctlRecentErrorArgs,
   buildPosixHygieneCommand,
@@ -21,7 +21,7 @@ import {
   SYSTEMD_MARKERS,
   type SystemdUnitType,
 } from "./hygiene-scripts.ts";
-import { execFailed, runPowerShellProbe } from "./support.ts";
+import { execFailed, runPowerShellProbe } from "./shell-exec.ts";
 
 interface GoneBranchRepoSummary {
   readonly path: string;

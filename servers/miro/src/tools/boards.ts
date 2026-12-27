@@ -1,8 +1,8 @@
+import { jsonResponse } from "@melodic-software/mcp-skills/sdk";
 import type { MiroApi, MiroLowlevelApi } from "@mirohq/miro-api";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { jsonResponse } from "../response.ts";
 import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { collectUpTo } from "./pagination.ts";
 
@@ -67,22 +67,25 @@ export function registerBoardTools(
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_list_boards",
-    "List Miro boards the token can access. Use this to find a board's ID or check that a board exists before reading or changing it. Returns { items, hasMore }, where items are { id, name, viewLink } and hasMore is true when additional matching boards exist past limit (default 10, max 50).",
     {
-      query: z
-        .string()
-        .optional()
-        .describe("Optional search text to filter boards by name; omit to list all"),
-      limit: z
-        .number()
-        .min(1)
-        .max(50)
-        .default(10)
-        .describe("Max boards to return (default 10, max 50)"),
+      description:
+        "List Miro boards the token can access. Use this to find a board's ID or check that a board exists before reading or changing it. Returns { items, hasMore }, where items are { id, name, viewLink } and hasMore is true when additional matching boards exist past limit (default 10, max 50).",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe("Optional search text to filter boards by name; omit to list all"),
+        limit: z
+          .number()
+          .min(1)
+          .max(50)
+          .default(10)
+          .describe("Max boards to return (default 10, max 50)"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    { readOnlyHint: true, openWorldHint: true },
     async ({ query, limit }) => {
       const page = await collectUpTo(api.getAllBoards({ query }), limit, (board) => ({
         id: board.id ?? "",
@@ -93,13 +96,16 @@ export function registerBoardTools(
     },
   );
 
-  server.tool(
+  server.registerTool(
     "miro_get_board",
-    "Get one Miro board's metadata by ID. Use this to check a board's name, description or when it was last modified. Returns { id, name, description, viewLink, createdAt, modifiedAt }. It does not return sharing settings, owner or members, or the board's items; list items with miro_list_board_items.",
     {
-      board_id: z.string().describe("The board ID"),
+      description:
+        "Get one Miro board's metadata by ID. Use this to check a board's name, description or when it was last modified. Returns { id, name, description, viewLink, createdAt, modifiedAt }. It does not return sharing settings, owner or members, or the board's items; list items with miro_list_board_items.",
+      inputSchema: {
+        board_id: z.string().describe("The board ID"),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    { readOnlyHint: true, openWorldHint: true },
     async ({ board_id }) => {
       const board = await api.getBoard(board_id);
       return jsonResponse({

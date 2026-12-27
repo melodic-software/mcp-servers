@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { buildGitHubResourceUrl, CloudDelegateError, createCloudDelegateService } from "./core.ts";
+import { buildGitHubResourceUrl, CloudDelegateError, createCloudDelegator } from "./core.ts";
 import { toUnsentError } from "./errors.ts";
 import type { ConsolePort, GitHubPort } from "./port-types.ts";
 import { TEST_CONFIG, TEST_REF } from "./test-support/config.ts";
@@ -9,10 +9,10 @@ import { createFakeGitHub } from "./test-support/github-port.ts";
 
 const OPT_INS = { allowDispatch: true, allowDelete: true };
 
-describe("createCloudDelegateService", () => {
+describe("createCloudDelegator", () => {
   it("enforces repository and workflow allowlists before calling any port", async () => {
     const { port, calls } = createFakeGitHub();
-    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
+    const service = createCloudDelegator({ config: TEST_CONFIG, ...OPT_INS, github: port });
 
     await assert.rejects(
       () =>
@@ -31,7 +31,7 @@ describe("createCloudDelegateService", () => {
 
   it("delegates an issue with native Sub-Issue linking, trigger labels, and kebab-case issue-number", async () => {
     const { port, calls } = createFakeGitHub();
-    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
+    const service = createCloudDelegator({ config: TEST_CONFIG, ...OPT_INS, github: port });
 
     const result = await service.delegateIssue({
       repository: "acme/demo-app",
@@ -55,7 +55,7 @@ describe("createCloudDelegateService", () => {
 
   it("returns a completed run with its jobs, reading the run only once", async () => {
     const { port, calls } = createFakeGitHub({ runStatus: "completed" });
-    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
+    const service = createCloudDelegator({ config: TEST_CONFIG, ...OPT_INS, github: port });
     const waited = await service.awaitEvent({
       repository: "acme/demo-app",
       kind: "run",
@@ -72,7 +72,7 @@ describe("createCloudDelegateService", () => {
 
   it("returns the last run state without reading jobs when the wait times out", async () => {
     const { port, calls } = createFakeGitHub();
-    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
+    const service = createCloudDelegator({ config: TEST_CONFIG, ...OPT_INS, github: port });
     const waited = await service.awaitEvent({ repository: "acme/demo-app", kind: "run", id: 4001 });
     assert.equal(waited.timedOut, true);
     assert.ok(waited.status !== undefined && "status" in waited.status);
@@ -82,7 +82,7 @@ describe("createCloudDelegateService", () => {
 
   it("keeps a finished wait when the follow-up read fails", async () => {
     const { port } = createFakeGitHub({ runStatus: "completed" });
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: {
@@ -101,7 +101,7 @@ describe("createCloudDelegateService", () => {
 
   it("returns a pull request that is already merged without listening", async () => {
     const { port, calls } = createFakeGitHub();
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: {
@@ -141,7 +141,7 @@ describe("createCloudDelegateService", () => {
       },
     };
 
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: port,
@@ -186,7 +186,7 @@ describe("createCloudDelegateService", () => {
 
   it("includes gh run download fallback hint when fetching run artifact without ConsolePort or GitHub binary download", async () => {
     const { port } = createFakeGitHub();
-    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
+    const service = createCloudDelegator({ config: TEST_CONFIG, ...OPT_INS, github: port });
     await assert.rejects(
       () =>
         service.fetchArtifact({
@@ -234,7 +234,7 @@ describe("createCloudDelegateService", () => {
       },
     };
 
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: ghWithFetch,
@@ -309,7 +309,7 @@ describe("createCloudDelegateService", () => {
         );
       },
     };
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: port,
@@ -374,7 +374,7 @@ describe("createCloudDelegateService", () => {
         throw socketClosed;
       },
     };
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: port,
@@ -409,7 +409,7 @@ describe("createCloudDelegateService", () => {
 
   it("rejects prompt/task/instructions inputs exceeding 4,000 characters fail-fast before dispatch or issue creation", async () => {
     const { port, calls } = createFakeGitHub();
-    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
+    const service = createCloudDelegator({ config: TEST_CONFIG, ...OPT_INS, github: port });
     const exactMax = "a".repeat(4_000);
     const tooLong = "a".repeat(4_001);
 
@@ -469,7 +469,7 @@ describe("createCloudDelegateService", () => {
         "acme/.github": { id: 202, visibility: "public", isPrivate: false },
       },
     });
-    const privService = createCloudDelegateService({
+    const privService = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: privPort,
@@ -495,7 +495,7 @@ describe("createCloudDelegateService", () => {
         "acme/secret-lib": { id: 302, visibility: "private", isPrivate: true },
       },
     });
-    const pubService = createCloudDelegateService({
+    const pubService = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: pubPort,
@@ -569,7 +569,7 @@ describe("createCloudDelegateService", () => {
         "acme/public-lib": { id: 301, visibility: "public", isPrivate: false },
       },
     });
-    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
+    const service = createCloudDelegator({ config: TEST_CONFIG, ...OPT_INS, github: port });
 
     await assert.rejects(
       () =>
@@ -626,7 +626,7 @@ describe("createCloudDelegateService", () => {
         return bigPayload;
       },
     };
-    const service = createCloudDelegateService({
+    const service = createCloudDelegator({
       config: TEST_CONFIG,
       ...OPT_INS,
       github: customPort,
