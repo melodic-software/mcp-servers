@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import type { TargetConfig } from "./config.ts";
 import type { ExecPort, ExecResult } from "./exec.ts";
 import { probeHostHealth } from "./probes/health.ts";
+import { probeHostHygiene } from "./probes/hygiene.ts";
 import { probeActiveProcesses } from "./probes/processes.ts";
 import { probeGitWorkspaces } from "./probes/workspaces.ts";
 
@@ -61,6 +62,74 @@ describe("probe commands", () => {
         "$skip = @('node_modules','.git','dist','bin','obj','target','.work','.venv','__pycache__')\n",
       ),
     );
+    assert.ok(script.includes("for-each-ref --format=%(worktreepath)%09%(upstream:track)"));
+    assert.ok(script.includes("access-denied"));
+  });
+
+  it("invokes pwsh.exe directly for wsl-interop and falls back to powershell.exe on ENOENT", async () => {
+    const target: TargetConfig = {
+      name: "win-host",
+      transport: "wsl-interop",
+      sshCommand: "ssh",
+      os: "windows",
+      reposRoot: "X:\\workspace",
+      worktreeRoots: [],
+      timeoutMs: 5000,
+    };
+
+    const calls: string[][] = [];
+    const fallbackExec: ExecPort = {
+      async execFile(file, args) {
+        calls.push([file, ...args]);
+        if (file === "pwsh.exe") {
+          return { stdout: "", stderr: "spawn pwsh.exe ENOENT", exitCode: null, timedOut: false };
+        }
+        return {
+          stdout: JSON.stringify({
+            vhdx: [],
+            scheduledTasks: {
+              available: true,
+              totalCount: 0,
+              runningCount: 0,
+              unhealthyCount: 0,
+              tasks: [],
+            },
+            goneBranches: {
+              scannedCount: 0,
+              totalGoneBranches: 0,
+              skippedCount: 0,
+              accessDeniedCount: 0,
+              failedCount: 0,
+              repos: [],
+            },
+          }),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+
+    const res = await probeHostHygiene(target, { exec: fallbackExec });
+    assert.equal(res.online, true);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0]?.[0], "pwsh.exe");
+    assert.equal(calls[1]?.[0], "powershell.exe");
+
+    const pinnedCalls: string[][] = [];
+    const pinnedExec: ExecPort = {
+      async execFile(file, args) {
+        pinnedCalls.push([file, ...args]);
+        return { stdout: "", stderr: "spawn custom-pwsh ENOENT", exitCode: null, timedOut: false };
+      },
+    };
+    const pinnedRes = await probeHostHealth(
+      { ...target, powershellCommand: "custom-pwsh" },
+      { exec: pinnedExec },
+    );
+    assert.equal(pinnedRes.online, false);
+    assert.equal(pinnedCalls.length, 1);
+    assert.equal(pinnedCalls[0]?.[0], "custom-pwsh");
   });
 
   it("skips the same directories in the POSIX script and quotes the roots", async () => {

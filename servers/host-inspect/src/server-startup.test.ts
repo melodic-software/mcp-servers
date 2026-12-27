@@ -14,7 +14,7 @@ function parseText<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
 }
 
 describe("host-inspect-mcp stdio entrypoint without config file", () => {
-  it("starts cleanly with implicit local fallback, lists 4 tools, and inspects local health", async () => {
+  it("starts cleanly with implicit local fallback, lists 5 tools, and inspects local health and hygiene", async () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [ENTRYPOINT],
@@ -27,7 +27,7 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
     await client.connect(transport);
     try {
       const tools = await client.listTools();
-      assert.equal(tools.tools.length, 4);
+      assert.equal(tools.tools.length, 5);
 
       const resources = await client.listResources();
       assert.equal(
@@ -57,6 +57,17 @@ describe("host-inspect-mcp stdio entrypoint without config file", () => {
       }>(procs);
       assert.equal(procParsed.results[0]?.online, true);
       assert.ok((procParsed.results[0]?.processes.length ?? 0) >= 1);
+
+      const hygiene = await client.callTool({
+        name: "get_host_hygiene",
+        arguments: {},
+      });
+      assert.equal(hygiene.isError ?? false, false);
+      const hygieneParsed = parseText<{
+        results: Array<{ target: string; online: boolean }>;
+      }>(hygiene);
+      assert.equal(hygieneParsed.results[0]?.target, "local");
+      assert.equal(hygieneParsed.results[0]?.online, true);
     } finally {
       await client.close();
     }

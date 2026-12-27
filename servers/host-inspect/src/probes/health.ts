@@ -10,7 +10,7 @@ import {
   nodeExecPort,
   runSshProbe,
 } from "../exec.ts";
-import { execFailed, powerShellArgs, powerShellCommand, shellSingleQuote } from "./support.ts";
+import { execFailed, runPowerShellProbe, shellSingleQuote } from "./support.ts";
 
 interface MemoryHealth {
   readonly totalMb: number;
@@ -346,9 +346,7 @@ async function probeLocalHealth(
   startedAt: number,
 ): Promise<HostHealthResult> {
   if (target.os === "windows" && process.platform === "win32") {
-    const res = await exec.execFile("powershell", powerShellArgs(WINDOWS_HEALTH_PS), {
-      timeoutMs: target.timeoutMs,
-    });
+    const res = await runPowerShellProbe(exec, target, WINDOWS_HEALTH_PS);
     return healthFromExec(target, res, startedAt);
   }
   if (target.os === "darwin" && process.platform === "darwin") {
@@ -402,14 +400,12 @@ export async function probeHostHealth(
     if (target.transport === "local") {
       return await probeLocalHealth(target, exec, startedAt);
     }
+    if (target.transport === "wsl-interop" || target.os === "windows") {
+      const res = await runPowerShellProbe(exec, target, WINDOWS_HEALTH_PS);
+      return healthFromExec(target, res, startedAt);
+    }
 
-    const remoteCmd =
-      target.os === "windows"
-        ? powerShellCommand(WINDOWS_HEALTH_PS)
-        : target.os === "darwin"
-          ? DARWIN_HEALTH_COMMAND
-          : LINUX_HEALTH_COMMAND;
-
+    const remoteCmd = target.os === "darwin" ? DARWIN_HEALTH_COMMAND : LINUX_HEALTH_COMMAND;
     const res = await runSshProbe(exec, target, remoteCmd);
     return healthFromExec(target, res, startedAt);
   } catch (error) {

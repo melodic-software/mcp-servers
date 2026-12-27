@@ -133,6 +133,57 @@ describe("parseHostInspectConfig", () => {
       /sshHost/i,
     );
   });
+
+  it("parses wsl-interop targets with windows defaults and optional powershellCommand", () => {
+    const parsed = parseHostInspectConfig(
+      JSON.stringify({
+        powershellCommand: "pwsh.exe",
+        targets: [
+          {
+            name: "win-host",
+            label: "Windows Host",
+            transport: "wsl-interop",
+            reposRoot: "X:\\workspace",
+            worktreeRoots: ["X:\\worktrees"],
+          },
+          {
+            name: "win-ssh",
+            transport: "ssh",
+            sshHost: "win-box",
+            os: "windows",
+            powershellCommand: "pwsh",
+          },
+        ],
+      }),
+      "linux",
+    );
+
+    assert.equal(parsed.powershellCommand, "pwsh.exe");
+    assert.equal(parsed.targets[0]?.transport, "wsl-interop");
+    assert.equal(parsed.targets[0]?.os, "windows");
+    assert.equal(parsed.targets[0]?.powershellCommand, "pwsh.exe");
+    assert.equal(parsed.targets[0]?.reposRoot, "X:\\workspace");
+    assert.equal(parsed.targets[1]?.powershellCommand, "pwsh");
+  });
+
+  it("rejects non-windows os on wsl-interop and unsafe powershellCommand values", () => {
+    assert.throws(
+      () => parseTargets({ name: "bad-wsl", transport: "wsl-interop", os: "linux" }),
+      /wsl-interop/i,
+    );
+
+    for (const badCmd of ["pwsh;whoami", "pwsh -NoExit", "pwsh$(id)"]) {
+      assert.throws(
+        () =>
+          parseTargets({
+            name: "bad-ps",
+            transport: "wsl-interop",
+            powershellCommand: badCmd,
+          }),
+        /powershellCommand/i,
+      );
+    }
+  });
 });
 
 describe("loadHostInspectConfig", () => {

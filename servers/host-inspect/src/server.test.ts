@@ -46,45 +46,117 @@ const TEST_CONFIG: ResolvedHostInspectConfig = {
       worktreeRoots: [],
       timeoutMs: 5000,
     },
+    {
+      name: "win-interop",
+      label: "Windows Host",
+      transport: "wsl-interop",
+      sshCommand: "/usr/bin/ssh",
+      os: "windows",
+      reposRoot: "X:\\workspace",
+      worktreeRoots: [],
+      timeoutMs: 5000,
+    },
   ],
 };
 
+function okExec(stdout: string): ExecResult {
+  return { stdout, stderr: "", exitCode: 0, timedOut: false };
+}
+
+function handleFakePwshExec(args: readonly string[]): ExecResult {
+  const encoded = args[args.indexOf("-EncodedCommand") + 1] ?? "";
+  const script = Buffer.from(encoded, "base64").toString("utf16le");
+  if (script.includes("host-inspect-ok")) {
+    return okExec("host-inspect-ok\n");
+  }
+  if (script.includes("Win32_OperatingSystem")) {
+    return okExec(
+      JSON.stringify({
+        hostname: "WIN-HOST",
+        osCaption: "Microsoft Windows 11 Pro",
+        osVersion: "10.0.26100",
+        uptimeSeconds: 9000,
+        cpuCount: 16,
+        cpuLoadPercent: 8,
+        memTotalMb: 32768,
+        memAvailableMb: 20480,
+        disks: [{ mount: "C:", totalGb: 900, availableGb: 500, usedPercent: 44.4 }],
+        battery: null,
+      }),
+    );
+  }
+  if (script.includes("Get-ScheduledTask")) {
+    return okExec(
+      JSON.stringify({
+        vhdx: [{ label: "Ubuntu", fileName: "ext4.vhdx", sizeGb: 24.5, sparse: true }],
+        scheduledTasks: {
+          available: true,
+          totalCount: 2,
+          runningCount: 0,
+          unhealthyCount: 0,
+          tasks: [],
+          note: null,
+        },
+        goneBranches: {
+          scannedCount: 1,
+          totalGoneBranches: 2,
+          skippedCount: 0,
+          accessDeniedCount: 0,
+          failedCount: 0,
+          unavailableRoot: null,
+          repos: [{ path: "X:\\workspace\\demo", goneCount: 2 }],
+        },
+      }),
+    );
+  }
+  return okExec("===REPO===\tX:\\workspace\\demo\t0\tok\tmain\torigin/main\t0\t0\t0\t2\n");
+}
+
+function handleFakeSshExec(args: readonly string[]): ExecResult {
+  const hostIndex = args.indexOf("--");
+  const host = hostIndex >= 0 ? args[hostIndex + 1] : args.at(-2);
+  if (host === "box-offline") {
+    return { stdout: "", stderr: "Connection refused", exitCode: 255, timedOut: false };
+  }
+  const cmd = args.at(-1) ?? "";
+  if (cmd.includes("echo host-inspect-ok")) {
+    return okExec("host-inspect-ok\n");
+  }
+  if (cmd.includes("MEM_TOTAL_KB")) {
+    return okExec(
+      [
+        "HOSTNAME=box-online",
+        "UNAME=Linux 6.6.0 x86_64",
+        "UPTIME=3600.0 7200.0",
+        "LOADAVG=0.10 0.20 0.30 1/100 42",
+        "CPUS=8",
+        "MEM_TOTAL_KB=16384000",
+        "MEM_AVAIL_KB=8192000",
+        "DISK_ROOT=500000000 100000000 400000000 20%",
+      ].join("\n"),
+    );
+  }
+  if (cmd.includes("ps -eo")) {
+    return okExec("100 node 12.3 131072 00:10:00\n");
+  }
+  const b64Match = /printf %s ([A-Za-z0-9+/=]+)/.exec(cmd);
+  const decoded = b64Match?.[1] ? Buffer.from(b64Match[1], "base64").toString("utf8") : "";
+  if (decoded.includes("SYSTEMD_AVAIL")) {
+    return okExec(
+      [
+        "===SYSTEMD_AVAIL===\t1",
+        "===SYSTEMD_TIMERS===\t3",
+        "===GONE===\t/srv/repos/demo\tok\t1",
+      ].join("\n"),
+    );
+  }
+  return okExec("===REPO===\t/srv/repos/demo\t0\tok\tfeat/test\t\t1\t0\t0\t1\n");
+}
+
 function createFakeExec(): ExecPort {
-  const ok = (stdout: string): ExecResult => ({
-    stdout,
-    stderr: "",
-    exitCode: 0,
-    timedOut: false,
-  });
   return {
-    async execFile(_file, args) {
-      const hostIndex = args.indexOf("--");
-      const host = hostIndex >= 0 ? args[hostIndex + 1] : args.at(-2);
-      if (host === "box-offline") {
-        return { stdout: "", stderr: "Connection refused", exitCode: 255, timedOut: false };
-      }
-      const cmd = args.at(-1) ?? "";
-      if (cmd.includes("echo host-inspect-ok")) {
-        return ok("host-inspect-ok\n");
-      }
-      if (cmd.includes("MEM_TOTAL_KB")) {
-        return ok(
-          [
-            "HOSTNAME=box-online",
-            "UNAME=Linux 6.6.0 x86_64",
-            "UPTIME=3600.0 7200.0",
-            "LOADAVG=0.10 0.20 0.30 1/100 42",
-            "CPUS=8",
-            "MEM_TOTAL_KB=16384000",
-            "MEM_AVAIL_KB=8192000",
-            "DISK_ROOT=500000000 100000000 400000000 20%",
-          ].join("\n"),
-        );
-      }
-      if (cmd.includes("ps -eo")) {
-        return ok("100 node 12.3 131072 00:10:00\n");
-      }
-      return ok("===REPO===\t/srv/repos/demo\t0\tok\tfeat/test\t\t1\t0\t0\t\n");
+    async execFile(file, args) {
+      return file === "pwsh.exe" ? handleFakePwshExec(args) : handleFakeSshExec(args);
     },
   };
 }
@@ -123,7 +195,7 @@ async function callToolJson<T>(
 }
 
 describe("createHostInspectServer", () => {
-  it("registers all 4 read-only tools, SEP-2640 skill, and skill:// resource", async () => {
+  it("registers all 5 read-only tools, SEP-2640 skill, and skill:// resource", async () => {
     const { client, logs, close } = await connectTestServer();
     try {
       assert.deepEqual(logs, []);
@@ -135,7 +207,13 @@ describe("createHostInspectServer", () => {
       const listed = await client.listTools();
       assert.deepEqual(
         listed.tools.map((t) => t.name).sort((a, b) => a.localeCompare(b)),
-        ["get_active_processes", "get_git_workspaces", "get_host_health", "list_targets"],
+        [
+          "get_active_processes",
+          "get_git_workspaces",
+          "get_host_health",
+          "get_host_hygiene",
+          "list_targets",
+        ],
       );
       for (const tool of listed.tools) {
         assert.equal(tool.annotations?.readOnlyHint, true);
@@ -167,13 +245,15 @@ describe("createHostInspectServer", () => {
       };
       assert.equal(targetsJson.targets.find((t) => t.name === "box-online")?.reachable, true);
       assert.equal(targetsJson.targets.find((t) => t.name === "box-offline")?.reachable, false);
+      assert.equal(targetsJson.targets.find((t) => t.name === "win-interop")?.reachable, true);
 
       const healthJson = await callToolJson<{
         results: Array<{ target: string; online: boolean }>;
       }>(client, "get_host_health", {});
-      assert.equal(healthJson.results.length, 2);
+      assert.equal(healthJson.results.length, 3);
       assert.equal(healthJson.results[0]?.online, true);
       assert.equal(healthJson.results[1]?.online, false);
+      assert.equal(healthJson.results[2]?.online, true);
 
       const procJson = await callToolJson<{
         results: Array<{ processes: Array<{ name: string }> }>;
@@ -181,9 +261,26 @@ describe("createHostInspectServer", () => {
       assert.equal(procJson.results[0]?.processes[0]?.name, "node");
 
       const wsJson = await callToolJson<{
-        results: Array<{ workspaces: Array<{ branch: string }> }>;
+        results: Array<{ workspaces: Array<{ branch: string; goneBranchCount?: number }> }>;
       }>(client, "get_git_workspaces", { target: "box-online" });
       assert.equal(wsJson.results[0]?.workspaces[0]?.branch, "feat/test");
+      assert.equal(wsJson.results[0]?.workspaces[0]?.goneBranchCount, 1);
+
+      const hygieneJson = await callToolJson<{
+        results: Array<{
+          target: string;
+          online: boolean;
+          systemdUser?: { totalTimers: number };
+          vhdx?: { totalCount: number };
+          goneBranches?: { totalGoneBranches: number };
+        }>;
+      }>(client, "get_host_hygiene", {});
+      assert.equal(hygieneJson.results.length, 3);
+      assert.equal(hygieneJson.results[0]?.systemdUser?.totalTimers, 3);
+      assert.equal(hygieneJson.results[0]?.goneBranches?.totalGoneBranches, 1);
+      assert.equal(hygieneJson.results[1]?.online, false);
+      assert.equal(hygieneJson.results[2]?.vhdx?.totalCount, 1);
+      assert.equal(hygieneJson.results[2]?.goneBranches?.totalGoneBranches, 2);
     } finally {
       await close();
     }

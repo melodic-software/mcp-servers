@@ -9,7 +9,7 @@ export const DEFAULT_TIMEOUT_MS = 8000;
 export const CONFIG_ENV_VAR = "HOST_INSPECT_CONFIG";
 
 export type TargetOs = "linux" | "windows" | "darwin";
-type TargetTransport = "local" | "ssh";
+type TargetTransport = "local" | "ssh" | "wsl-interop";
 
 export interface TargetConfig {
   readonly name: string;
@@ -17,6 +17,7 @@ export interface TargetConfig {
   readonly transport: TargetTransport;
   readonly sshHost?: string | undefined;
   readonly sshCommand: string;
+  readonly powershellCommand?: string | undefined;
   readonly os: TargetOs;
   readonly reposRoot?: string | undefined;
   readonly worktreeRoots: readonly string[];
@@ -27,6 +28,7 @@ export interface ResolvedHostInspectConfig {
   readonly source: "file" | "implicit-local";
   readonly configPath?: string | undefined;
   readonly sshCommand: string;
+  readonly powershellCommand?: string | undefined;
   readonly defaultTimeoutMs: number;
   readonly targets: readonly TargetConfig[];
 }
@@ -43,6 +45,7 @@ export interface ConfigEnvPort {
 
 const VALID_TARGET_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const VALID_SSH_HOST = /^[a-zA-Z0-9][a-zA-Z0-9._:@-]{0,127}$/;
+const VALID_PS_COMMAND = /^[a-zA-Z0-9._:/\\-]+$/;
 const UNSAFE_PATH_CHARS = /[\0\r\n;|&$`<>]/;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
 
@@ -77,14 +80,25 @@ function validateCommandString(value: string, context: string): string {
   return trimmed;
 }
 
+function validatePowerShellCommand(value: string, context: string): string {
+  const trimmed = value.trim();
+  if (trimmed === "" || !VALID_PS_COMMAND.test(trimmed)) {
+    throw new Error(
+      `Invalid powershellCommand ${context}: must be a simple executable name or path without whitespace or shell metacharacters.`,
+    );
+  }
+  return trimmed;
+}
+
 const RawTargetSchema = z.object({
   name: z
     .string()
     .regex(VALID_TARGET_NAME, "Target name must start with an alphanumeric character."),
   label: z.string().min(1).max(120).optional(),
-  transport: z.enum(["local", "ssh"]),
+  transport: z.enum(["local", "ssh", "wsl-interop"]),
   sshHost: z.string().optional(),
   sshCommand: z.string().min(1).optional(),
+  powershellCommand: z.string().min(1).optional(),
   os: z.enum(["linux", "windows", "darwin"]).optional(),
   reposRoot: z.string().min(1).optional(),
   worktreeRoots: z.array(z.string().min(1)).optional(),
@@ -93,16 +107,30 @@ const RawTargetSchema = z.object({
 
 const RawConfigSchema = z.object({
   sshCommand: z.string().min(1).optional(),
+  powershellCommand: z.string().min(1).optional(),
   defaultTimeoutMs: z.number().int().min(1000).max(60000).optional(),
   targets: z.array(RawTargetSchema).min(1),
 });
 
 type RawTarget = z.infer<typeof RawTargetSchema>;
 
+function resolveTargetOs(raw: RawTarget, platform: NodeJS.Platform): TargetOs {
+  if (raw.transport === "wsl-interop") {
+    if (raw.os !== undefined && raw.os !== "windows") {
+      throw new Error(
+        `Invalid os for target "${raw.name}": wsl-interop transport only supports os "windows".`,
+      );
+    }
+    return "windows";
+  }
+  return raw.os ?? (raw.transport === "local" ? detectLocalOs(platform) : "linux");
+}
+
 function normalizeTarget(
   raw: RawTarget,
   defaults: {
     readonly topSshCommand: string;
+    readonly topPowerShellCommand?: string | undefined;
     readonly defaultTimeoutMs: number;
     readonly platform: NodeJS.Platform;
   },
@@ -113,8 +141,7 @@ function normalizeTarget(
     );
   }
 
-  const resolvedOs: TargetOs =
-    raw.os ?? (raw.transport === "local" ? detectLocalOs(defaults.platform) : "linux");
+  const resolvedOs = resolveTargetOs(raw, defaults.platform);
 
   if (raw.reposRoot !== undefined) {
     validateSafePath(raw.reposRoot, "reposRoot", resolvedOs);
@@ -129,6 +156,11 @@ function normalizeTarget(
     raw.sshCommand ?? defaults.topSshCommand,
     `for target "${raw.name}"`,
   );
+  const rawPsCommand = raw.powershellCommand ?? defaults.topPowerShellCommand;
+  const targetPowerShellCommand =
+    rawPsCommand === undefined
+      ? undefined
+      : validatePowerShellCommand(rawPsCommand, `for target "${raw.name}"`);
 
   return {
     name: raw.name,
@@ -136,6 +168,9 @@ function normalizeTarget(
     transport: raw.transport,
     ...(raw.sshHost === undefined ? {} : { sshHost: raw.sshHost }),
     sshCommand: targetSshCommand,
+    ...(targetPowerShellCommand === undefined
+      ? {}
+      : { powershellCommand: targetPowerShellCommand }),
     os: resolvedOs,
     ...(raw.reposRoot === undefined ? {} : { reposRoot: raw.reposRoot }),
     worktreeRoots,
@@ -164,6 +199,10 @@ export function parseHostInspectConfig(
     parsed.data.sshCommand ?? DEFAULT_SSH_COMMAND,
     "in host-inspect config",
   );
+  const topPowerShellCommand =
+    parsed.data.powershellCommand === undefined
+      ? undefined
+      : validatePowerShellCommand(parsed.data.powershellCommand, "in host-inspect config");
   const defaultTimeoutMs = parsed.data.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   const seenNames = new Set<string>();
   const targets: TargetConfig[] = [];
@@ -174,10 +213,17 @@ export function parseHostInspectConfig(
       throw new Error(`Duplicate target name in host-inspect config: ${raw.name}`);
     }
     seenNames.add(lowered);
-    targets.push(normalizeTarget(raw, { topSshCommand, defaultTimeoutMs, platform }));
+    targets.push(
+      normalizeTarget(raw, { topSshCommand, topPowerShellCommand, defaultTimeoutMs, platform }),
+    );
   }
 
-  return { sshCommand: topSshCommand, defaultTimeoutMs, targets };
+  return {
+    sshCommand: topSshCommand,
+    ...(topPowerShellCommand === undefined ? {} : { powershellCommand: topPowerShellCommand }),
+    defaultTimeoutMs,
+    targets,
+  };
 }
 
 const defaultConfigFsPort: ConfigFsPort = {

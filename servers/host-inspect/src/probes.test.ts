@@ -263,8 +263,9 @@ describe("probeGitWorkspaces", () => {
       okResult(
         [
           "===UNAVAILABLE===\t/srv/missing-root",
-          "===REPO===\t/srv/workspace/acme/clean-repo\t0\tok\tmain\torigin/main\t0\t0\t0\t",
-          "===REPO===\t/srv/workspace/acme/dirty-repo\t0\tok\tfeat/new-ui\torigin/feat/new-ui\t2\t1\t2\t",
+          "===REPO===\t/srv/workspace/acme/clean-repo\t0\tok\tmain\torigin/main\t0\t0\t0\t0",
+          "===REPO===\t/srv/workspace/acme/stale-clean\t0\tok\tmain\torigin/main\t0\t0\t0\t3",
+          "===REPO===\t/srv/workspace/acme/dirty-repo\t0\tok\tfeat/new-ui\torigin/feat/new-ui\t2\t1\t2\t1",
           "===REPO===\t/srv/worktrees/acme/wt-fix\t1\tok\tfix/hotfix\t\t0\t0\t0\t",
           "===REPO===\t/srv/workspace/acme/broken\t0\texit-128\t\t\t0\t0\t0\t",
         ].join("\n"),
@@ -276,10 +277,16 @@ describe("probeGitWorkspaces", () => {
       includeClean: false,
     });
     assert.equal(filtered.online, true);
-    assert.equal(filtered.scannedCount, 4);
+    assert.equal(filtered.scannedCount, 5);
     assert.equal(filtered.failedCount, 1);
     assert.deepEqual(filtered.unavailableRoots, ["/srv/missing-root"]);
-    assert.equal(filtered.workspaces.length, 3);
+    assert.equal(filtered.workspaces.length, 4);
+    const staleClean = filtered.workspaces.find(
+      (w) => w.path === "/srv/workspace/acme/stale-clean",
+    );
+    assert.equal(staleClean?.goneBranchCount, 3);
+    const wtFix = filtered.workspaces.find((w) => w.path === "/srv/worktrees/acme/wt-fix");
+    assert.equal(wtFix?.goneBranchCount, undefined);
 
     const remoteCmd = calls[0]?.args.at(-1) ?? "";
     assert.ok(!remoteCmd.includes("\n"));
@@ -290,6 +297,8 @@ describe("probeGitWorkspaces", () => {
     assert.ok(decoded.includes("config --show-scope --list --includes"));
     assert.ok(decoded.includes("-c core.fsmonitor=false"));
     assert.ok(decoded.includes("--ignore-submodules=all"));
+    assert.ok(decoded.includes("for-each-ref --format="));
+    assert.ok(decoded.includes("%(worktreepath)%09%(upstream:track)"));
     assert.ok(decoded.includes('[ ! -L "$child" ]'));
     assert.ok(!decoded.includes("head -z"));
     assert.ok(!decoded.includes("sort -z"));
@@ -312,9 +321,14 @@ describe("probeGitWorkspaces", () => {
     assert.equal(partialRes.workspaces.length, 1);
   });
 
-  it("emits valid PowerShell walk, prefix filter guard, and maxRepos for Windows SSH", async () => {
+  it("emits valid PowerShell walk, prefix filter guard, gone-branch count, and maxRepos for Windows SSH", async () => {
     const { port, calls } = mockExec(() =>
-      okResult("===REPO===\tX:\\workspace\\demo\t0\tok\tfeat/win\torigin/feat/win\t1\t0\t1\t\n"),
+      okResult(
+        [
+          "===REPO===\tX:\\workspace\\demo\t0\tok\tfeat/win\torigin/feat/win\t1\t0\t1\t2",
+          "===REPO===\tX:\\workspace\\denied\t0\taccess-denied\t\t\t0\t0\t0\t",
+        ].join("\n"),
+      ),
     );
 
     const result = await probeGitWorkspaces(WINDOWS_SSH_TARGET, {
@@ -323,6 +337,9 @@ describe("probeGitWorkspaces", () => {
     });
     assert.equal(result.online, true);
     assert.equal(result.workspaces[0]?.path, "X:\\workspace\\demo");
+    assert.equal(result.workspaces[0]?.goneBranchCount, 2);
+    assert.equal(result.workspaces[1]?.error, "git probe failed (access-denied)");
+    assert.equal(result.failedCount, 1);
 
     const ps = decodePowerShell(calls);
     assert.ok(ps.includes("$roots = @('X:\\workspace')"));
@@ -330,6 +347,7 @@ describe("probeGitWorkspaces", () => {
     assert.ok(ps.includes("config --show-scope --list --includes"));
     assert.ok(ps.includes("(filter\\.|lfs\\.extension\\.)"));
     assert.ok(ps.includes("-c core.fsmonitor=false"));
+    assert.ok(ps.includes("for-each-ref --format=%(worktreepath)%09%(upstream:track)"));
     assert.ok(ps.includes("if ($script:count -ge 25)"));
   });
 
@@ -362,6 +380,23 @@ describe("probeGitWorkspaces", () => {
       const dirtyRepo = join(reposDir, "dirty");
       git(env, "init", "-q", "-b", "feat/work", dirtyRepo);
       writeFileSync(join(dirtyRepo, "untracked.txt"), "x\n", "utf8");
+
+      const goneRepo = join(reposDir, "gone-branches");
+      git(env, "init", "-q", "-b", "main", goneRepo);
+      writeFileSync(join(goneRepo, "README.md"), "hello\n", "utf8");
+      git(env, "-C", goneRepo, "add", "README.md");
+      git(env, "-C", goneRepo, "commit", "-q", "-m", "init");
+      git(env, "-C", goneRepo, "remote", "add", "origin", originBare);
+      git(env, "-C", goneRepo, "push", "-q", "-u", "origin", "main");
+      git(env, "-C", goneRepo, "checkout", "-q", "-b", "feat/stale-one");
+      git(env, "-C", goneRepo, "push", "-q", "-u", "origin", "feat/stale-one");
+      git(env, "-C", goneRepo, "checkout", "-q", "-b", "feat/stale-wt");
+      git(env, "-C", goneRepo, "push", "-q", "-u", "origin", "feat/stale-wt");
+      git(env, "-C", goneRepo, "checkout", "-q", "main");
+      const linkedWt = join(tmpRoot, "linked-wt");
+      git(env, "-C", goneRepo, "worktree", "add", "-q", linkedWt, "feat/stale-wt");
+      git(env, "-C", goneRepo, "update-ref", "-d", "refs/remotes/origin/feat/stale-one");
+      git(env, "-C", goneRepo, "update-ref", "-d", "refs/remotes/origin/feat/stale-wt");
 
       const localExec = execWithEnv(gitEnv);
       const sshLoopbackExec: ExecPort = {
@@ -396,12 +431,16 @@ describe("probeGitWorkspaces", () => {
         { exec: sshLoopbackExec, includeClean: false },
       );
 
-      assert.equal(localRes.scannedCount, 2);
-      assert.equal(remoteRes.scannedCount, 2);
-      assert.equal(localRes.workspaces.length, 1);
-      assert.equal(remoteRes.workspaces.length, 1);
-      assert.equal(remoteRes.workspaces[0]?.path, dirtyRepo);
-      assert.equal(remoteRes.workspaces[0]?.dirtyCount, 1);
+      assert.equal(localRes.scannedCount, 3);
+      assert.equal(remoteRes.scannedCount, 3);
+      assert.equal(localRes.workspaces.length, 2);
+      assert.equal(remoteRes.workspaces.length, 2);
+      const dirtySummary = remoteRes.workspaces.find((w) => w.path === dirtyRepo);
+      assert.equal(dirtySummary?.dirtyCount, 1);
+      assert.equal(dirtySummary?.goneBranchCount, 0);
+      const goneSummary = remoteRes.workspaces.find((w) => w.path === goneRepo);
+      assert.equal(goneSummary?.branch, "main");
+      assert.equal(goneSummary?.goneBranchCount, 1);
       assert.deepEqual(remoteRes.workspaces, localRes.workspaces);
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
