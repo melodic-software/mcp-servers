@@ -1,12 +1,15 @@
 name: PR Require Checks
+run-name: >-
+  ${{ vars.QUEUE_REUSE_ENABLED == 'true' && github.event_name == 'pull_request'
+  && format('{0}: {1}', github.sha, github.workflow) || '' }}
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
     types: [checks_requested]
   schedule:
-    - cron: "47 7 * * *"
+    - cron: "31 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,37 +20,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  detect-changes:
+    name: Detect Changes
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-slim' }}
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run-url: ${{ steps.earlier-pass.outputs.run-url }}
+      results: ${{ steps.detect.outputs.results }}
+    steps:
+      - name: Detect a pass of the same checks on the same files
+        id: earlier-pass
+        if: ${{ vars.QUEUE_REUSE_ENABLED == 'true' && github.event_name == 'merge_group' }}
+        continue-on-error: true
+        uses: melodic-software/ci-workflows/.github/actions/detect-earlier-pass@main
+        with:
+          skippable-jobs: Check Workspace
+      - name: Detect relevant jobs
+        id: detect
+        if: ${{ !cancelled() && steps.earlier-pass.outputs.run-url == '' }}
+        uses: melodic-software/ci-workflows/.github/actions/detect-changes@main
+        with:
+          filters: |
+            workspace:
+              .github/standards/tsconfig/**
+              .node-version
+              .npmrc
+              automation.json
+              biome.json
+              package.json
+              package-lock.json
+              tsconfig.json
+              tsconfig.base.json
+              packages/**
+              servers/**
+              docs/**
+              scripts/**
+              README.md
+              .github/workflows/pr-require-checks.yml
+
   run-checks:
     name: Run Checks
+    needs: detect-changes
+    if: ${{ !cancelled() && needs.detect-changes.outputs.run-url == '' }}
     permissions:
       contents: read
       pull-requests: read
     uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@main
     with:
       options-json: '{"managed-files-guard":true}'
-      filters: |
-        workspace:
-          .github/standards/tsconfig/**
-          .node-version
-          .npmrc
-          automation.json
-          biome.json
-          package.json
-          package-lock.json
-          tsconfig.json
-          tsconfig.base.json
-          packages/**
-          servers/**
-          docs/**
-          scripts/**
-          README.md
-          .github/workflows/pr-require-checks.yml
 
   check-workspace:
     name: Check Workspace
-    needs: run-checks
-    if: ${{ !cancelled() && needs.run-checks.result != 'skipped' && !contains(needs.run-checks.outputs.results, '"workspace":"false"') }}
-    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
+    needs: detect-changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.detect-changes.outputs.run-url == '' && !contains(needs.detect-changes.outputs.results, '"workspace":"false"') }}
+    runs-on: ${{ vars.RUNNER_ROLE_BUILD || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -76,9 +107,10 @@ jobs:
     name: CI Status
     if: ${{ always() }}
     needs:
+      - detect-changes
       - run-checks
       - check-workspace
-    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-slim' }}
     timeout-minutes: 5
     cache-mode: none
     permissions:
@@ -88,14 +120,12 @@ jobs:
         id: report
         uses: melodic-software/ci-workflows/.github/actions/pr-require-checks/report-ci-status@main
         with:
+          draft: refuse
           options-json: |
             {
-              "needs-status": {
-                "run-checks": ${{ toJSON(needs.run-checks.result) }},
-                "check-workspace": ${{ toJSON(needs.check-workspace.result) }}
-              },
-              "scope-job": "run-checks",
-              "scope-outputs": ${{ needs.run-checks.outputs.results }},
+              "needs-status": ${{ toJSON(needs) }},
+              "earlier-pass-job": "detect-changes",
+              "scope-job": "detect-changes",
               "scope-map": {
                 "check-workspace": "workspace"
               }
