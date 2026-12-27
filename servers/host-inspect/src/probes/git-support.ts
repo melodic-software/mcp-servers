@@ -77,7 +77,7 @@ export async function discoverLocalGitDirs(
 
 export type LocalRepoConfigCheck =
   | { readonly kind: "ok"; readonly repoSlug?: string | undefined }
-  | { readonly kind: "filter" }
+  | { readonly kind: "filter"; readonly repoSlug?: string | undefined }
   | { readonly kind: "access-denied"; readonly detail: string }
   | { readonly kind: "error"; readonly detail: string };
 
@@ -98,10 +98,10 @@ export async function checkLocalRepoConfig(
     }
     return { kind: "error", detail };
   }
-  if (REPO_FILTER_HOOK_PATTERN.test(cfg.stdout)) {
-    return { kind: "filter" };
-  }
   const repoSlug = extractOriginSlugFromGitConfigList(cfg.stdout);
+  if (REPO_FILTER_HOOK_PATTERN.test(cfg.stdout)) {
+    return repoSlug === undefined ? { kind: "filter" } : { kind: "filter", repoSlug };
+  }
   return repoSlug === undefined ? { kind: "ok" } : { kind: "ok", repoSlug };
 }
 

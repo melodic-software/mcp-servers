@@ -277,4 +277,124 @@ describe("repo-slug parsing and sanitization", () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it("preserves origin repoSlug on filter-skipped flat worktrees without running git status across local, POSIX, and Windows paths", async () => {
+    const tmp = await mkdtemp(join(os.tmpdir(), "host-inspect-filter-slug-"));
+    const mainRepo = join(tmp, "repos", "knowledge-corpus");
+    const flatWorktree = join(tmp, "worktrees", "knowledge-corpus-ci-win");
+    const authUrl = syntheticUserinfoUrl("https", "example.test/acme/knowledge-corpus.git");
+
+    try {
+      await execFileAsync("git", ["init", "-b", "main", mainRepo], { timeout: 5000 });
+      await execFileAsync("git", ["-C", mainRepo, "config", "user.email", "test@example.com"]);
+      await execFileAsync("git", ["-C", mainRepo, "config", "user.name", "Test"]);
+      await execFileAsync("git", ["-C", mainRepo, "remote", "add", "origin", authUrl]);
+      await execFileAsync("git", [
+        "-C",
+        mainRepo,
+        "config",
+        "filter.lfs.clean",
+        "git-lfs clean -- %f",
+      ]);
+      await execFileAsync("git", ["-C", mainRepo, "commit", "--allow-empty", "-m", "init"]);
+      await execFileAsync("git", [
+        "-C",
+        mainRepo,
+        "worktree",
+        "add",
+        "-b",
+        "feat/ci-win",
+        flatWorktree,
+      ]);
+
+      const invokedGitArgs: string[][] = [];
+      const trackingLocalExec: ExecPort = {
+        async execFile(file, args, options) {
+          if (file === "git") invokedGitArgs.push([...args]);
+          return await nodeExecPort.execFile(file, args, options);
+        },
+      };
+      const localTarget: TargetConfig = {
+        name: "local-box",
+        transport: "local",
+        sshCommand: "ssh",
+        os: "linux",
+        reposRoot: join(tmp, "repos"),
+        worktreeRoots: [join(tmp, "worktrees")],
+        timeoutMs: 10000,
+      };
+
+      const localRes = await probeGitWorkspaces(localTarget, {
+        exec: trackingLocalExec,
+        includeClean: true,
+      });
+      assert.equal(localRes.online, true);
+      assert.equal(localRes.workspaces.length, 2);
+      assert.equal(
+        invokedGitArgs.some((args) => args.includes("status")),
+        false,
+        "git status must never run on filter-skipped repositories",
+      );
+      for (const ws of localRes.workspaces) {
+        assert.equal(ws.branch, "(skipped)");
+        assert.ok(ws.skippedReason?.includes("filter.*"));
+        assert.equal(ws.repoSlug, "acme/knowledge-corpus");
+      }
+      assert.equal(JSON.stringify(localRes).includes(SAMPLE_MARKER), false);
+
+      let posixWireStdout = "";
+      const sshAsLocalExec: ExecPort = {
+        async execFile(_file, args, options) {
+          const remoteCmd = args.at(-1) ?? "";
+          const res = await nodeExecPort.execFile("sh", ["-c", remoteCmd], options);
+          posixWireStdout += res.stdout;
+          return res;
+        },
+      };
+      const posixRes = await probeGitWorkspaces(
+        { ...localTarget, transport: "ssh", sshHost: "fake-box" },
+        { exec: sshAsLocalExec, includeClean: true },
+      );
+      assert.equal(posixRes.online, true);
+      assert.equal(posixRes.workspaces.length, 2);
+      for (const ws of posixRes.workspaces) {
+        assert.equal(ws.branch, "(skipped)");
+        assert.ok(ws.skippedReason?.includes("filter.*"));
+        assert.equal(ws.repoSlug, "acme/knowledge-corpus");
+      }
+      assert.equal(posixWireStdout.includes(SAMPLE_MARKER), false);
+
+      const pwshTarget: TargetConfig = {
+        ...localTarget,
+        transport: "wsl-interop",
+        os: "windows",
+        powershellCommand: "pwsh",
+      };
+      const pwshCheck = await runPwshIfAvailable("Write-Output 'ok'");
+      if (pwshCheck === "ok") {
+        let winWireStdout = "";
+        const trackingPwshExec: ExecPort = {
+          async execFile(file, args, options) {
+            const res = await nodeExecPort.execFile(file, args, options);
+            winWireStdout += res.stdout;
+            return res;
+          },
+        };
+        const winRes = await probeGitWorkspaces(pwshTarget, {
+          exec: trackingPwshExec,
+          includeClean: true,
+        });
+        assert.equal(winRes.online, true);
+        assert.equal(winRes.workspaces.length, 2);
+        for (const ws of winRes.workspaces) {
+          assert.equal(ws.branch, "(skipped)");
+          assert.ok(ws.skippedReason?.includes("filter.*"));
+          assert.equal(ws.repoSlug, "acme/knowledge-corpus");
+        }
+        assert.equal(winWireStdout.includes(SAMPLE_MARKER), false);
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
 });

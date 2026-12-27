@@ -538,6 +538,70 @@ describe("host-inspect-cli", () => {
     assert.equal(slashOut.workspaces[0]?.path, "/srv/worktrees/widget/feat/demo");
   });
 
+  it("classifies filter-skipped flat worktrees cleanly by origin repoSlug without omitted warnings", async () => {
+    const exec: ExecPort = {
+      async execFile() {
+        return {
+          stdout: [
+            "===REPO===\t/srv/worktrees/control-hub-ci-win\t1\tok\tfeat/ci-win\t\t0\t0\t1\t\tacme/control-hub",
+            "===REPO===\t/srv/worktrees/knowledge-corpus-ci-win\t1\tfilter\t\t\t0\t0\t0\t\tacme/knowledge-corpus",
+            "",
+          ].join("\n"),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+
+    const otherRepoCap = captureIo();
+    assert.equal(
+      await runCli(
+        [
+          "workspaces",
+          "--format",
+          "preflight-v1",
+          "--target",
+          "dev-wsl",
+          "--repo-slug",
+          "acme/control-hub",
+        ],
+        { config: sampleConfig(), exec, io: otherRepoCap.io },
+      ),
+      0,
+    );
+    const otherRepoOut = JSON.parse(otherRepoCap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.deepEqual(otherRepoOut.failures, []);
+    assert.equal(otherRepoOut.workspaces.length, 1);
+    assert.equal(otherRepoOut.workspaces[0]?.path, "/srv/worktrees/control-hub-ci-win");
+
+    const skippedRepoCap = captureIo();
+    assert.equal(
+      await runCli(
+        [
+          "workspaces",
+          "--format",
+          "preflight-v1",
+          "--target",
+          "dev-wsl",
+          "--repo-slug",
+          "acme/knowledge-corpus",
+        ],
+        { config: sampleConfig(), exec, io: skippedRepoCap.io },
+      ),
+      0,
+    );
+    const skippedRepoOut = JSON.parse(
+      skippedRepoCap.getStdout(),
+    ) as PreflightWorkspaceProbeResponse;
+    assert.deepEqual(skippedRepoOut.failures, []);
+    assert.equal(skippedRepoOut.workspaces.length, 1);
+    assert.equal(skippedRepoOut.workspaces[0]?.path, "/srv/worktrees/knowledge-corpus-ci-win");
+    assert.equal(skippedRepoOut.workspaces[0]?.repoSlug, "acme/knowledge-corpus");
+    assert.equal(skippedRepoOut.workspaces[0]?.branch, "(skipped)");
+    assert.match(skippedRepoOut.workspaces[0]?.error ?? "", /filter\.\*/);
+  });
+
   it("rejects malformed --repo-slug values with exit code 2", async () => {
     for (const badSlug of [
       "widget",

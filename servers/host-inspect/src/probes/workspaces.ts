@@ -168,8 +168,21 @@ function makeErrorSummary(item: RepoLocation, error: string): GitWorkspaceSummar
   return { ...emptySummary(item, "(error)"), error };
 }
 
-function makeSkippedSummary(item: RepoLocation, reason = FILTER_SKIP_REASON): GitWorkspaceSummary {
-  return { ...emptySummary(item, "(skipped)"), skippedReason: reason };
+function makeSkippedSummary(
+  item: RepoLocation,
+  reason = FILTER_SKIP_REASON,
+  repoSlug?: string,
+): GitWorkspaceSummary {
+  return {
+    ...emptySummary(item, "(skipped)"),
+    ...(repoSlug === undefined ? {} : { repoSlug }),
+    skippedReason: reason,
+  };
+}
+
+function parseOptionalRepoSlug(raw: string | undefined): string | undefined {
+  const trimmed = (raw ?? "").trim();
+  return trimmed !== "" && isValidRepoSlug(trimmed) ? trimmed : undefined;
 }
 
 function parseOkSummary(
@@ -186,8 +199,7 @@ function parseOkSummary(
   const parsedGone = goneRaw === "" ? undefined : Number(goneRaw);
   const goneBranchCount =
     !isWorktree && parsedGone !== undefined && Number.isFinite(parsedGone) ? parsedGone : undefined;
-  const rawSlug = (parts[10] ?? "").trim();
-  const repoSlug = rawSlug !== "" && isValidRepoSlug(rawSlug) ? rawSlug : undefined;
+  const repoSlug = parseOptionalRepoSlug(parts[10]);
   return {
     path: repoPath,
     ...(repoSlug === undefined ? {} : { repoSlug }),
@@ -210,9 +222,16 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
 
   const isWorktree = parts[2] === "1";
   const statusKind = parts[3] ?? "ok";
-  if (statusKind === "filter") return makeSkippedSummary({ path: repoPath, isWorktree });
+  const repoSlug = parseOptionalRepoSlug(parts[10]);
+  if (statusKind === "filter") {
+    return makeSkippedSummary({ path: repoPath, isWorktree }, FILTER_SKIP_REASON, repoSlug);
+  }
   if (statusKind === "unsafe-config") {
-    return makeSkippedSummary({ path: repoPath, isWorktree }, UNSAFE_CROSS_USER_CONFIG_REASON);
+    return makeSkippedSummary(
+      { path: repoPath, isWorktree },
+      UNSAFE_CROSS_USER_CONFIG_REASON,
+      repoSlug,
+    );
   }
   if (statusKind !== "ok") {
     return makeErrorSummary({ path: repoPath, isWorktree }, `git probe failed (${statusKind})`);
@@ -292,17 +311,17 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         '  printf "===REPO===\\t%s\\t%s\\tconfig-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$crc"',
         "  exit 0",
         "fi",
+        `slug="$(printf "%s\\n" "$cfg" | LC_ALL=C awk -F '\\t' '${buildPosixConfigListSlugAwk()}')"`,
         'printf "%s\\n" "$cfg" | LC_ALL=C grep -Eq "^(local|worktree)[[:space:]]+(filter\\.|lfs\\.extension\\.)"',
         "grc=$?",
         'if [ "$grc" -eq 0 ]; then',
-        '  printf "===REPO===\\t%s\\t%s\\tfilter\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
+        '  printf "===REPO===\\t%s\\t%s\\tfilter\\t\\t\\t0\\t0\\t0\\t\\t%s\\n" "$d" "$wt" "$slug"',
         "  exit 0",
         "fi",
         'if [ "$grc" -gt 1 ]; then',
         '  printf "===REPO===\\t%s\\t%s\\tfilter-check-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$grc"',
         "  exit 0",
         "fi",
-        `slug="$(printf "%s\\n" "$cfg" | LC_ALL=C awk -F '\\t' '${buildPosixConfigListSlugAwk()}')"`,
         'out="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -c core.fsmonitor=false -C "$d" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
         "rc=$?",
         'if [ "$rc" -ne 0 ]; then',
@@ -411,11 +430,11 @@ function Inspect-Repo([string]$d, [string]$wt) {
     return
   }
   $cfg = $cfgRes.out -join "\`n"
+  $slug = Get-OriginSlugFromCfgLines $cfgRes.out
   if ($cfg -match '(?m)^(local|worktree)\\t(filter\\.|lfs\\.extension\\.)') {
-    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t")
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t\`t" + $slug)
     return
   }
-  $slug = Get-OriginSlugFromCfgLines $cfgRes.out
   $global:LASTEXITCODE = 1
   $stRes = Split-GitOutput @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
   if ($LASTEXITCODE -ne 0) {
@@ -668,7 +687,9 @@ async function inspectLocalRepo(
   }
 
   const cfgCheck = await checkLocalRepoConfig(item.path, exec, timeoutMs);
-  if (cfgCheck.kind === "filter") return makeSkippedSummary(item);
+  if (cfgCheck.kind === "filter") {
+    return makeSkippedSummary(item, FILTER_SKIP_REASON, cfgCheck.repoSlug);
+  }
   if (cfgCheck.kind !== "ok") {
     return makeErrorSummary(item, `git config check failed: ${cfgCheck.detail}`);
   }
