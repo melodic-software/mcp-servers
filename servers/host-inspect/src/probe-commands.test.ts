@@ -12,8 +12,9 @@ import { probeHostHygiene } from "./probes/hygiene.ts";
 import { probeActiveProcesses } from "./probes/processes.ts";
 import { probeGitWorkspaces } from "./probes/workspaces.ts";
 
-const POWERSHELL_PREFIX =
-  "powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand ";
+const POWERSHELL_BASE_PREFIX = "powershell -NoProfile -NonInteractive -InputFormat None ";
+const POWERSHELL_ENCODED_PREFIX = `${POWERSHELL_BASE_PREFIX}-EncodedCommand `;
+const POWERSHELL_COMPRESSED_PREFIX = `${POWERSHELL_BASE_PREFIX}-Command "[scriptblock]::Create(`;
 
 function sshTarget(os: TargetConfig["os"]): TargetConfig {
   return {
@@ -41,14 +42,15 @@ function recordingExec(overrides: Partial<ExecResult> = {}) {
 }
 
 function decodePowerShell(command: string): string {
-  assert.ok(command.startsWith(POWERSHELL_PREFIX));
-  const raw = Buffer.from(command.slice(POWERSHELL_PREFIX.length), "base64").toString("utf16le");
-  const compressed =
-    /FromBase64String\('([A-Za-z0-9+/=]+)'\)\);\$d=\[IO\.Compression\.DeflateStream\]/.exec(raw);
-  if (compressed?.[1] !== undefined) {
-    return inflateRawSync(Buffer.from(compressed[1], "base64")).toString("utf8");
+  if (command.startsWith(POWERSHELL_ENCODED_PREFIX)) {
+    return Buffer.from(command.slice(POWERSHELL_ENCODED_PREFIX.length), "base64").toString(
+      "utf16le",
+    );
   }
-  return raw;
+  assert.ok(command.startsWith(POWERSHELL_COMPRESSED_PREFIX));
+  const compressed = /FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(command);
+  assert.ok(compressed?.[1] !== undefined);
+  return inflateRawSync(Buffer.from(compressed[1], "base64")).toString("utf8");
 }
 
 describe("probe commands", () => {
@@ -77,10 +79,13 @@ describe("probe commands", () => {
   it("keeps every Windows SSH command below Windows cmd.exe 8191-char limit and escapes Unicode quotes", async () => {
     const unicodeQuotes = ["'", "\u2018", "\u2019", "\u201A", "\u201B"];
     const payload = `${unicodeQuotes.join("")}; Start-Process calc; $x=`;
+    const vhdxRoots = [`X:\\profile\\${unicodeQuotes.join("")}wsl`, "X:\\profile\\Docker\\wsl"];
     const target: TargetConfig = {
       ...sshTarget("windows"),
       reposRoot: `X:\\ws\\${unicodeQuotes.join("")}dir`,
       worktreeRoots: ["X:\\wt\\one", "X:\\wt\\two"],
+      vhdxSearchRoots: vhdxRoots,
+      allowCrossUserGitRepos: true,
     };
     const { exec, calls } = recordingExec();
 
@@ -96,21 +101,31 @@ describe("probe commands", () => {
         remoteCmd.length < 8191,
         `SSH Windows command exceeded 8191 chars (${remoteCmd.length})`,
       );
+      assert.equal(remoteCmd.includes("safe.directory=*"), false);
     }
 
     const wsScript = decodePowerShell(calls[2]?.at(-1) ?? "");
     const expectedEscaped = unicodeQuotes.map((q) => `${q}${q}`).join("");
     assert.ok(wsScript.includes(`$roots = @('X:\\ws\\${expectedEscaped}dir'`));
     assert.ok(wsScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
+    assert.ok(wsScript.includes("Test-SafeCrossUserRepo"));
+    assert.equal(wsScript.includes("safe.directory=*"), false);
 
     const hygieneHostScript = decodePowerShell(calls[3]?.at(-1) ?? "");
     assert.ok(!hygieneHostScript.includes("Start-Process calc"));
     assert.ok(hygieneHostScript.includes(Buffer.from(payload, "utf8").toString("base64")));
+    assert.ok(
+      hygieneHostScript.includes(Buffer.from(JSON.stringify(vhdxRoots), "utf8").toString("base64")),
+    );
+    assert.ok(hygieneHostScript.includes("Scan-VhdxDir"));
+    assert.ok(hygieneHostScript.includes("ReparsePoint"));
 
     const hygieneGoneScript = decodePowerShell(calls[4]?.at(-1) ?? "");
     assert.ok(hygieneGoneScript.includes(`$reposRoot = 'X:\\ws\\${expectedEscaped}dir'`));
     assert.ok(hygieneGoneScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
     assert.ok(hygieneGoneScript.includes("$global:LASTEXITCODE = 1"));
+    assert.ok(hygieneGoneScript.includes("Test-SafeCrossUserRepo"));
+    assert.equal(hygieneGoneScript.includes("safe.directory=*"), false);
   });
 
   it("invokes pwsh.exe directly for wsl-interop and falls back to powershell.exe on ENOENT", async () => {

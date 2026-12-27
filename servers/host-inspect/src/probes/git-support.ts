@@ -80,14 +80,28 @@ export type LocalRepoConfigCheck =
   | { readonly kind: "access-denied"; readonly detail: string }
   | { readonly kind: "error"; readonly detail: string };
 
+function safeDirArgs(safeDir: string | undefined): readonly string[] {
+  return safeDir === undefined ? [] : ["-c", `safe.directory=${safeDir}`];
+}
+
 export async function checkLocalRepoConfig(
   repoPath: string,
   exec: ExecPort,
   timeoutMs: number,
+  safeDir?: string,
 ): Promise<LocalRepoConfigCheck> {
   const cfg = await exec.execFile(
     "git",
-    ["--no-optional-locks", "-C", repoPath, "config", "--show-scope", "--list", "--includes"],
+    [
+      ...safeDirArgs(safeDir),
+      "--no-optional-locks",
+      "-C",
+      repoPath,
+      "config",
+      "--show-scope",
+      "--list",
+      "--includes",
+    ],
     { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1" } },
   );
   if (execFailed(cfg)) {
@@ -117,6 +131,7 @@ export async function probeLocalGoneBranches(
   repoPath: string,
   exec: ExecPort,
   timeoutMs: number,
+  safeDir?: string,
 ): Promise<
   | { readonly ok: true; readonly count: number }
   | { readonly ok: false; readonly accessDenied: boolean; readonly detail: string }
@@ -124,6 +139,7 @@ export async function probeLocalGoneBranches(
   const res = await exec.execFile(
     "git",
     [
+      ...safeDirArgs(safeDir),
       "--no-optional-locks",
       "-c",
       "core.fsmonitor=false",

@@ -29,14 +29,15 @@ function powerShellArgs(script: string): readonly string[] {
   ];
 }
 
-function compressPowerShellBootstrap(script: string): string {
+function compressPowerShellCommand(script: string, command: string): string {
   const compact = script
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "")
     .join("\n");
   const deflated = deflateRawSync(Buffer.from(compact, "utf8"), { level: 9 }).toString("base64");
-  return `$m=[IO.MemoryStream]::new([Convert]::FromBase64String('${deflated}'));$d=[IO.Compression.DeflateStream]::new($m,[IO.Compression.CompressionMode]::Decompress);$r=[IO.StreamReader]::new($d,[Text.Encoding]::UTF8);&([scriptblock]::Create($r.ReadToEnd()))`;
+  const expr = `[scriptblock]::Create([IO.StreamReader]::new([IO.Compression.DeflateStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('${deflated}')),[IO.Compression.CompressionMode]::Decompress),[Text.Encoding]::UTF8).ReadToEnd()).Invoke()`;
+  return `${command} -NoProfile -NonInteractive -InputFormat None -Command "${expr}"`;
 }
 
 function powerShellCommand(script: string, command = DEFAULT_POWERSHELL_COMMAND): string {
@@ -44,7 +45,7 @@ function powerShellCommand(script: string, command = DEFAULT_POWERSHELL_COMMAND)
   if (direct.length <= MAX_UNCOMPRESSED_SSH_CMD_LEN) {
     return direct;
   }
-  return [command, ...powerShellArgs(compressPowerShellBootstrap(script))].join(" ");
+  return compressPowerShellCommand(script, command);
 }
 
 export async function runPowerShellProbe(

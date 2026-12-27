@@ -21,6 +21,8 @@ export interface TargetConfig {
   readonly os: TargetOs;
   readonly reposRoot?: string | undefined;
   readonly worktreeRoots: readonly string[];
+  readonly vhdxSearchRoots?: readonly string[] | undefined;
+  readonly allowCrossUserGitRepos?: boolean | undefined;
   readonly timeoutMs: number;
 }
 
@@ -102,6 +104,8 @@ const RawTargetSchema = z.object({
   os: z.enum(["linux", "windows", "darwin"]).optional(),
   reposRoot: z.string().min(1).optional(),
   worktreeRoots: z.array(z.string().min(1)).optional(),
+  vhdxSearchRoots: z.array(z.string().min(1)).max(16).optional(),
+  allowCrossUserGitRepos: z.boolean().optional(),
   timeoutMs: z.number().int().min(1000).max(60000).optional(),
 });
 
@@ -126,6 +130,37 @@ function resolveTargetOs(raw: RawTarget, platform: NodeJS.Platform): TargetOs {
   return raw.os ?? (raw.transport === "local" ? detectLocalOs(platform) : "linux");
 }
 
+function validateTargetRoots(
+  raw: RawTarget,
+  resolvedOs: TargetOs,
+): { readonly worktreeRoots: readonly string[]; readonly vhdxSearchRoots?: readonly string[] } {
+  if (raw.reposRoot !== undefined) {
+    validateSafePath(raw.reposRoot, "reposRoot", resolvedOs);
+  }
+
+  const worktreeRoots = raw.worktreeRoots ?? [];
+  for (const root of worktreeRoots) {
+    validateSafePath(root, "worktreeRoots", resolvedOs);
+  }
+
+  const vhdxSearchRoots = raw.vhdxSearchRoots;
+  if (vhdxSearchRoots !== undefined) {
+    if (resolvedOs !== "windows") {
+      throw new Error(
+        `Invalid vhdxSearchRoots for target "${raw.name}": vhdxSearchRoots is only supported for Windows targets.`,
+      );
+    }
+    for (const root of vhdxSearchRoots) {
+      validateSafePath(root, "vhdxSearchRoots", "windows");
+    }
+  }
+
+  return {
+    worktreeRoots,
+    ...(vhdxSearchRoots === undefined ? {} : { vhdxSearchRoots }),
+  };
+}
+
 function normalizeTarget(
   raw: RawTarget,
   defaults: {
@@ -142,15 +177,7 @@ function normalizeTarget(
   }
 
   const resolvedOs = resolveTargetOs(raw, defaults.platform);
-
-  if (raw.reposRoot !== undefined) {
-    validateSafePath(raw.reposRoot, "reposRoot", resolvedOs);
-  }
-
-  const worktreeRoots = raw.worktreeRoots ?? [];
-  for (const root of worktreeRoots) {
-    validateSafePath(root, "worktreeRoots", resolvedOs);
-  }
+  const { worktreeRoots, vhdxSearchRoots } = validateTargetRoots(raw, resolvedOs);
 
   const targetSshCommand = validateCommandString(
     raw.sshCommand ?? defaults.topSshCommand,
@@ -174,6 +201,8 @@ function normalizeTarget(
     os: resolvedOs,
     ...(raw.reposRoot === undefined ? {} : { reposRoot: raw.reposRoot }),
     worktreeRoots,
+    ...(vhdxSearchRoots === undefined ? {} : { vhdxSearchRoots }),
+    ...(raw.allowCrossUserGitRepos ? { allowCrossUserGitRepos: true } : {}),
     timeoutMs: raw.timeoutMs ?? defaults.defaultTimeoutMs,
   };
 }

@@ -1,5 +1,6 @@
 import { detectLocalOs, type TargetConfig, type TargetOs } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
+import { checkLocalCrossUserRepoSafety } from "./git-safety.ts";
 import {
   checkLocalRepoConfig,
   type DiscoveryState,
@@ -507,13 +508,27 @@ async function probeLocalSystemd(exec: ExecPort, timeoutMs: number): Promise<Sys
   };
 }
 
+interface LocalGoneContext {
+  readonly exec: ExecPort;
+  readonly timeoutMs: number;
+  readonly allowCrossUser: boolean;
+}
+
 async function inspectLocalGoneRepo(
   repoPath: string,
-  exec: ExecPort,
-  timeoutMs: number,
+  ctx: LocalGoneContext,
   acc: PosixGoneAccumulator,
 ): Promise<void> {
-  const cfg = await checkLocalRepoConfig(repoPath, exec, timeoutMs);
+  let safeDir: string | undefined;
+  if (ctx.allowCrossUser) {
+    const safety = await checkLocalCrossUserRepoSafety(repoPath);
+    if (!safety.safe) {
+      acc.skippedCount += 1;
+      return;
+    }
+    safeDir = safety.safeDir;
+  }
+  const cfg = await checkLocalRepoConfig(repoPath, ctx.exec, ctx.timeoutMs, safeDir);
   if (cfg.kind === "filter") {
     acc.skippedCount += 1;
     return;
@@ -526,7 +541,7 @@ async function inspectLocalGoneRepo(
     acc.failedCount += 1;
     return;
   }
-  const gone = await probeLocalGoneBranches(repoPath, exec, timeoutMs);
+  const gone = await probeLocalGoneBranches(repoPath, ctx.exec, ctx.timeoutMs, safeDir);
   if (!gone.ok) {
     if (gone.accessDenied) acc.accessDeniedCount += 1;
     else acc.failedCount += 1;
@@ -541,8 +556,7 @@ async function inspectLocalGoneRepo(
 
 async function probeLocalGoneRoot(
   reposRoot: string,
-  exec: ExecPort,
-  timeoutMs: number,
+  ctx: LocalGoneContext,
 ): Promise<GoneBranchesHygiene> {
   const state: DiscoveryState = { seen: new Set(), out: [], limit: MAX_HYGIENE_REPOS };
   const ok = await discoverLocalGitDirs(reposRoot, 0, state);
@@ -567,7 +581,10 @@ async function probeLocalGoneRoot(
     failedCount: 0,
     repos: [],
   };
-  const perRepoTimeout = Math.min(4000, timeoutMs);
+  const perRepoCtx: LocalGoneContext = {
+    ...ctx,
+    timeoutMs: Math.min(4000, ctx.timeoutMs),
+  };
   let cursor = 0;
   const workerCount = Math.min(LOCAL_GIT_CONCURRENCY, canonical.length);
   const workers = Array.from({ length: workerCount }, async () => {
@@ -576,7 +593,7 @@ async function probeLocalGoneRoot(
       cursor += 1;
       const item = canonical[index];
       if (item !== undefined) {
-        await inspectLocalGoneRepo(item.path, exec, perRepoTimeout, acc);
+        await inspectLocalGoneRepo(item.path, perRepoCtx, acc);
       }
     }
   });
@@ -601,12 +618,18 @@ async function probeWindowsHygiene(
   const hostScript = buildWindowsHostHygieneScript({
     taskAuthor: options.taskAuthor,
     includeHealthyTasks: options.includeHealthyTasks,
+    vhdxSearchRoots: target.vhdxSearchRoots,
   });
+  const allowCrossUser = Boolean(target.allowCrossUserGitRepos);
   const [hostRes, goneRes] = await Promise.all([
     runPowerShellProbe(exec, target, hostScript),
     target.reposRoot === undefined
       ? undefined
-      : runPowerShellProbe(exec, target, buildWindowsGoneBranchesScript(target.reposRoot)),
+      : runPowerShellProbe(
+          exec,
+          target,
+          buildWindowsGoneBranchesScript(target.reposRoot, allowCrossUser),
+        ),
   ]);
   const durationMs = Date.now() - startedAt;
   if (execFailed(hostRes)) {
@@ -628,7 +651,11 @@ async function probeLocalPosixHygiene(
     target.os === "linux" ? probeLocalSystemd(exec, target.timeoutMs) : undefined,
     target.reposRoot === undefined
       ? undefined
-      : probeLocalGoneRoot(target.reposRoot, exec, target.timeoutMs),
+      : probeLocalGoneRoot(target.reposRoot, {
+          exec,
+          timeoutMs: target.timeoutMs,
+          allowCrossUser: Boolean(target.allowCrossUserGitRepos),
+        }),
   ]);
   return {
     ...hygieneIdentity(target),
