@@ -3,6 +3,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import { type ExecPort, formatExecError } from "../exec.ts";
+import { extractOriginSlugFromGitConfigList } from "./repo-slug.ts";
 import { execFailed } from "./support.ts";
 
 export const MAX_SCAN_DEPTH = 4;
@@ -75,7 +76,7 @@ export async function discoverLocalGitDirs(
 }
 
 export type LocalRepoConfigCheck =
-  | { readonly kind: "ok" }
+  | { readonly kind: "ok"; readonly repoSlug?: string | undefined }
   | { readonly kind: "filter" }
   | { readonly kind: "access-denied"; readonly detail: string }
   | { readonly kind: "error"; readonly detail: string };
@@ -100,7 +101,8 @@ export async function checkLocalRepoConfig(
   if (REPO_FILTER_HOOK_PATTERN.test(cfg.stdout)) {
     return { kind: "filter" };
   }
-  return { kind: "ok" };
+  const repoSlug = extractOriginSlugFromGitConfigList(cfg.stdout);
+  return repoSlug === undefined ? { kind: "ok" } : { kind: "ok", repoSlug };
 }
 
 function countGoneBranchesFromOutput(stdout: string): number {

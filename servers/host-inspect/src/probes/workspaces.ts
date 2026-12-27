@@ -22,6 +22,13 @@ import {
   SKIP_DIRS,
 } from "./git-support.ts";
 import {
+  buildPosixConfigListSlugAwk,
+  buildPosixIniSlugAwk,
+  buildWindowsOriginSlugPsHelper,
+  extractOriginSlugFromSanitizedConfig,
+  isValidRepoSlug,
+} from "./repo-slug.ts";
+import {
   execFailed,
   quotePowerShellLiteral,
   runPowerShellProbe,
@@ -30,6 +37,7 @@ import {
 
 interface GitWorkspaceSummary {
   readonly path: string;
+  readonly repoSlug?: string | undefined;
   readonly branch: string;
   readonly upstream?: string | undefined;
   readonly ahead: number;
@@ -84,40 +92,62 @@ function parseAheadBehind(line: string): readonly [number, number] | undefined {
   return [Number(match[1]) || 0, Number(match[2]) || 0];
 }
 
+function applyPorcelainLine(
+  line: string,
+  state: {
+    branch: string;
+    upstream?: string | undefined;
+    ahead: number;
+    behind: number;
+    dirtyCount: number;
+  },
+): void {
+  if (line.startsWith("# branch.head ")) {
+    state.branch = line.slice("# branch.head ".length).trim();
+    return;
+  }
+  if (line.startsWith("# branch.upstream ")) {
+    state.upstream = line.slice("# branch.upstream ".length).trim();
+    return;
+  }
+  if (line.startsWith("# branch.ab ")) {
+    const ab = parseAheadBehind(line);
+    if (ab !== undefined) [state.ahead, state.behind] = ab;
+    return;
+  }
+  if (!line.startsWith("#") && line.trim() !== "") {
+    state.dirtyCount += 1;
+  }
+}
+
 function parsePorcelainBlock(
   repoPath: string,
   isWorktree: boolean,
   lines: readonly string[],
-  goneBranchCount?: number,
+  meta?: { readonly goneBranchCount?: number | undefined; readonly repoSlug?: string | undefined },
 ): GitWorkspaceSummary {
-  let branch = "(unknown)";
-  let upstream: string | undefined;
-  let ahead = 0;
-  let behind = 0;
-  let dirtyCount = 0;
+  const state: {
+    branch: string;
+    upstream?: string | undefined;
+    ahead: number;
+    behind: number;
+    dirtyCount: number;
+  } = { branch: "(unknown)", ahead: 0, behind: 0, dirtyCount: 0 };
 
   for (const line of lines) {
-    if (line.startsWith("# branch.head ")) {
-      branch = line.slice("# branch.head ".length).trim();
-    } else if (line.startsWith("# branch.upstream ")) {
-      upstream = line.slice("# branch.upstream ".length).trim();
-    } else if (line.startsWith("# branch.ab ")) {
-      const ab = parseAheadBehind(line);
-      if (ab !== undefined) [ahead, behind] = ab;
-    } else if (!line.startsWith("#") && line.trim() !== "") {
-      dirtyCount += 1;
-    }
+    applyPorcelainLine(line, state);
   }
 
   return {
     path: repoPath,
-    branch,
-    ...(upstream === undefined ? {} : { upstream }),
-    ahead,
-    behind,
-    dirtyCount,
-    ...(goneBranchCount === undefined ? {} : { goneBranchCount }),
-    isDetached: branch === "(detached)",
+    ...(meta?.repoSlug === undefined ? {} : { repoSlug: meta.repoSlug }),
+    branch: state.branch,
+    ...(state.upstream === undefined ? {} : { upstream: state.upstream }),
+    ahead: state.ahead,
+    behind: state.behind,
+    dirtyCount: state.dirtyCount,
+    ...(meta?.goneBranchCount === undefined ? {} : { goneBranchCount: meta.goneBranchCount }),
+    isDetached: state.branch === "(detached)",
     isWorktree,
   };
 }
@@ -156,8 +186,11 @@ function parseOkSummary(
   const parsedGone = goneRaw === "" ? undefined : Number(goneRaw);
   const goneBranchCount =
     !isWorktree && parsedGone !== undefined && Number.isFinite(parsedGone) ? parsedGone : undefined;
+  const rawSlug = (parts[10] ?? "").trim();
+  const repoSlug = rawSlug !== "" && isValidRepoSlug(rawSlug) ? rawSlug : undefined;
   return {
     path: repoPath,
+    ...(repoSlug === undefined ? {} : { repoSlug }),
     branch,
     ...(upstream === undefined ? {} : { upstream }),
     ahead,
@@ -242,7 +275,12 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
         "  fi",
         "fi",
-        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\n", p, w, b, u, a, bh, dc, g}\'',
+        'if [ -f "$priv/config.worktree" ]; then',
+        `  slug="$(LC_ALL=C awk '${buildPosixIniSlugAwk()}' "$priv/config" "$priv/config.worktree" 2>/dev/null)"`,
+        "else",
+        `  slug="$(LC_ALL=C awk '${buildPosixIniSlugAwk()}' "$priv/config" 2>/dev/null)"`,
+        "fi",
+        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" -v sl="$slug" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\t%s\\n", p, w, b, u, a, bh, dc, g, sl}\'',
       ].join("\n")
     : [
         'd="$1"',
@@ -264,6 +302,7 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         '  printf "===REPO===\\t%s\\t%s\\tfilter-check-exit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$grc"',
         "  exit 0",
         "fi",
+        `slug="$(printf "%s\\n" "$cfg" | LC_ALL=C awk -F '\\t' '${buildPosixConfigListSlugAwk()}')"`,
         'out="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -c core.fsmonitor=false -C "$d" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
         "rc=$?",
         'if [ "$rc" -ne 0 ]; then',
@@ -277,7 +316,7 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
         "  fi",
         "fi",
-        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\n", p, w, b, u, a, bh, dc, g}\'',
+        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" -v sl="$slug" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\t%s\\n", p, w, b, u, a, bh, dc, g, sl}\'',
       ].join("\n");
 
   const skipPattern = [...SKIP_DIRS]
@@ -376,6 +415,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t")
     return
   }
+  $slug = Get-OriginSlugFromCfgLines $cfgRes.out
   $global:LASTEXITCODE = 1
   $stRes = Split-GitOutput @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
   if ($LASTEXITCODE -ne 0) {
@@ -402,7 +442,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
       $gone = [string]$gc
     }
   }
-  Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone)
+  Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone + "\`t" + $slug)
 }`.trim();
   }
 
@@ -450,7 +490,8 @@ function Inspect-Repo([string]$d, [string]$wt) {
         $gone = [string]$gc
       }
     }
-    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone)
+    $slug = Get-OriginSlugFromIniFiles @((Join-Path $xu.priv 'config'), (Join-Path $xu.priv 'config.worktree'))
+    Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone + "\`t" + $slug)
   } finally {
     $env:GIT_CONFIG_NOSYSTEM = $null
     $env:GIT_CONFIG_GLOBAL = $null
@@ -499,6 +540,7 @@ function buildWindowsWorkspaceScript(
       ].join("\n")
     : "";
   const inspectFn = buildWindowsWorkspaceInspectFn(allowCrossUser);
+  const slugHelper = buildWindowsOriginSlugPsHelper();
   return `
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Continue'
@@ -509,7 +551,8 @@ $skip = @(${skipList})
 $hasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
 $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $script:count = 0
-${crossUserHelper}function Split-GitOutput([object[]]$raw) {
+${crossUserHelper}${slugHelper}
+function Split-GitOutput([object[]]$raw) {
   $out = @($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
   $err = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "\`n"
   return [pscustomobject]@{ out = $out; err = $err }
@@ -599,12 +642,14 @@ async function inspectLocalCrossUserRepo(
         const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs, { safeDir, env });
         goneBranchCount = gone.ok ? gone.count : undefined;
       }
-      return parsePorcelainBlock(
-        item.path,
-        item.isWorktree,
-        res.stdout.split(/\r?\n/),
-        goneBranchCount,
+      const repoSlug = extractOriginSlugFromSanitizedConfig(
+        safety.sanitizedConfig,
+        safety.sanitizedWorktreeConfig,
       );
+      return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/), {
+        goneBranchCount,
+        repoSlug,
+      });
     },
     { exec, trustedDefaults },
   );
@@ -652,12 +697,10 @@ async function inspectLocalRepo(
     const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs);
     goneBranchCount = gone.ok ? gone.count : undefined;
   }
-  return parsePorcelainBlock(
-    item.path,
-    item.isWorktree,
-    res.stdout.split(/\r?\n/),
+  return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/), {
     goneBranchCount,
-  );
+    repoSlug: cfgCheck.repoSlug,
+  });
 }
 
 function finalizeWorkspaceResult(
