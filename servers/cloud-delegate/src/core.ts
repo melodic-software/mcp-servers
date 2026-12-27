@@ -5,11 +5,16 @@ import {
 } from "./config.ts";
 import { createHttpConsolePort } from "./console-port.ts";
 import { resolveContextDispatchInputs } from "./dispatch-context.ts";
-import { CloudDelegateError } from "./errors.ts";
+import {
+  CloudDelegateError,
+  describeConsoleFallbackReason,
+  isConsoleUnreachableError,
+} from "./errors.ts";
 import { createGhGitHubPort } from "./github-port.ts";
 import type {
   ArtifactSummary,
   AwaitEventResult,
+  CloudDelegateTransport,
   ConsolePort,
   CreatedIssue,
   DispatchWorkflowResult,
@@ -125,6 +130,8 @@ export interface FetchCloudArtifactResult {
   readonly totalChars: number;
   readonly totalBytes: number;
   readonly maxChars: number;
+  readonly transport?: CloudDelegateTransport | undefined;
+  readonly fallbackReason?: string | undefined;
   readonly guidance?: string | undefined;
 }
 
@@ -153,12 +160,16 @@ export interface CloudDelegateService {
     readonly repository: string;
     readonly runId: number;
     readonly via: "console" | "github";
+    readonly transport?: CloudDelegateTransport | undefined;
+    readonly fallbackReason?: string | undefined;
     readonly cancelled: true;
   }>;
   deleteRun(input: CloudRunActionInput): Promise<{
     readonly repository: string;
     readonly runId: number;
     readonly via: "console" | "github";
+    readonly transport?: CloudDelegateTransport | undefined;
+    readonly fallbackReason?: string | undefined;
     readonly deleted: true;
   }>;
 }
@@ -327,7 +338,32 @@ function isTerminalStatus(result: CloudStatusResult): boolean {
   }
 }
 
-async function waitForTargetEvent(options: {
+async function withConsoleFallback<T>(options: {
+  readonly consolePort: ConsolePort | undefined;
+  readonly mutating?: boolean | undefined;
+  readonly runConsole: (port: ConsolePort) => Promise<T>;
+  readonly runGitHub: () => Promise<T>;
+}): Promise<{
+  readonly value: T;
+  readonly transport: CloudDelegateTransport;
+  readonly fallbackReason?: string | undefined;
+}> {
+  if (options.consolePort === undefined) {
+    return { value: await options.runGitHub(), transport: "github" };
+  }
+  try {
+    return { value: await options.runConsole(options.consolePort), transport: "console" };
+  } catch (error) {
+    if (!isConsoleUnreachableError(error, { mutating: options.mutating })) throw error;
+    return {
+      value: await options.runGitHub(),
+      transport: "gh-fallback",
+      fallbackReason: describeConsoleFallbackReason(error),
+    };
+  }
+}
+
+async function waitForGitHubTargetEvent(options: {
   readonly repository: string;
   readonly kind: CloudTargetKind;
   readonly id: number;
@@ -336,18 +372,7 @@ async function waitForTargetEvent(options: {
   readonly timeoutSeconds: number;
   readonly signal: AbortSignal | undefined;
   readonly github: GitHubPort;
-  readonly consolePort: ConsolePort | undefined;
 }): Promise<AwaitEventResult> {
-  const hasExplicitGitHubEvents = options.events !== undefined && options.events.length > 0;
-  if (options.consolePort !== undefined && !(options.kind === "pr" && hasExplicitGitHubEvents)) {
-    return options.consolePort.awaitConsoleEvent({
-      repository: options.repository,
-      kind: options.kind,
-      id: options.id,
-      timeoutSeconds: options.timeoutSeconds,
-      signal: options.signal,
-    });
-  }
   if (options.kind === "pr") {
     return options.github.awaitEvent({
       resourceUrl: options.resourceUrl,
@@ -369,6 +394,41 @@ async function waitForTargetEvent(options: {
     'Direct GitHub event streaming ("gh event listen") only supports pull requests (kind: "pr").',
     'Use kind "pr" or "run", or configure loopback consoleUrl in cloud-delegate config for issue SSE events.',
   );
+}
+
+async function waitForTargetEvent(options: {
+  readonly repository: string;
+  readonly kind: CloudTargetKind;
+  readonly id: number;
+  readonly resourceUrl: string;
+  readonly events: readonly string[] | undefined;
+  readonly timeoutSeconds: number;
+  readonly signal: AbortSignal | undefined;
+  readonly github: GitHubPort;
+  readonly consolePort: ConsolePort | undefined;
+}): Promise<AwaitEventResult> {
+  const hasExplicitGitHubEvents = options.events !== undefined && options.events.length > 0;
+  if (options.consolePort !== undefined && !(options.kind === "pr" && hasExplicitGitHubEvents)) {
+    const res = await withConsoleFallback({
+      consolePort: options.consolePort,
+      runConsole: (port) =>
+        port.awaitConsoleEvent({
+          repository: options.repository,
+          kind: options.kind,
+          id: options.id,
+          timeoutSeconds: options.timeoutSeconds,
+          signal: options.signal,
+        }),
+      runGitHub: () => waitForGitHubTargetEvent(options),
+    });
+    return {
+      ...res.value,
+      transport: res.transport,
+      ...(res.fallbackReason === undefined ? {} : { fallbackReason: res.fallbackReason }),
+    };
+  }
+  const ghResult = await waitForGitHubTargetEvent(options);
+  return { ...ghResult, transport: "github" };
 }
 
 export function buildGitHubResourceUrl(
@@ -409,34 +469,58 @@ async function readRawArtifactContent(options: {
   readonly entry: string | undefined;
   readonly github: GitHubPort;
   readonly consolePort: ConsolePort | undefined;
-}): Promise<string> {
+}): Promise<{
+  readonly content: string;
+  readonly transport: CloudDelegateTransport;
+  readonly fallbackReason?: string | undefined;
+}> {
   if (options.kind === "issue") {
-    return options.github.viewIssueArtifact({
+    const content = await options.github.viewIssueArtifact({
       repository: options.repository,
       issueNumber: options.id,
       artifactNumber: options.artifactId,
     });
+    return { content, transport: "github" };
   }
   if (options.kind === "pr") {
-    return options.github.viewPrArtifact({
+    const content = await options.github.viewPrArtifact({
       repository: options.repository,
       prNumber: options.id,
       artifactNumber: options.artifactId,
     });
+    return { content, transport: "github" };
   }
-  if (options.consolePort === undefined) {
-    throw new CloudDelegateError(
-      "PRECONDITION_FAILED",
-      "Fetching Actions run artifact content requires consoleUrl in cloud-delegate config.",
-      `Download directly via "gh run download ${options.id} -R ${options.repository}", configure loopback consoleUrl, or read issue/pr artifacts.`,
-    );
-  }
-  return options.consolePort.fetchRunArtifactText({
-    repository: options.repository,
-    runId: options.id,
-    artifactId: options.artifactId,
-    entry: options.entry,
+  const fetchViaGitHub = async (): Promise<string> => {
+    if (typeof options.github.fetchRunArtifactText !== "function") {
+      throw new CloudDelegateError(
+        "PRECONDITION_FAILED",
+        "Fetching Actions run artifact content requires consoleUrl or GitHub run-artifact download support.",
+        `Download directly via "gh run download ${options.id} -R ${options.repository}", configure loopback consoleUrl, or read issue/pr artifacts.`,
+      );
+    }
+    return options.github.fetchRunArtifactText({
+      repository: options.repository,
+      runId: options.id,
+      artifactId: options.artifactId,
+      entry: options.entry,
+    });
+  };
+  const resolved = await withConsoleFallback({
+    consolePort: options.consolePort,
+    runConsole: (port) =>
+      port.fetchRunArtifactText({
+        repository: options.repository,
+        runId: options.id,
+        artifactId: options.artifactId,
+        entry: options.entry,
+      }),
+    runGitHub: fetchViaGitHub,
   });
+  return {
+    content: resolved.value,
+    transport: resolved.transport,
+    ...(resolved.fallbackReason === undefined ? {} : { fallbackReason: resolved.fallbackReason }),
+  };
 }
 
 export function createCloudDelegateService(
@@ -466,9 +550,17 @@ export function createCloudDelegateService(
     readonly ref: string;
     readonly inputs: Record<string, string>;
   }): Promise<DispatchWorkflowResult> {
-    return consolePort === undefined
-      ? github.dispatchWorkflow(request)
-      : consolePort.dispatchWorkflow(request);
+    const resolved = await withConsoleFallback({
+      consolePort,
+      mutating: true,
+      runConsole: (port) => port.dispatchWorkflow(request),
+      runGitHub: () => github.dispatchWorkflow(request),
+    });
+    return {
+      ...resolved.value,
+      transport: resolved.transport,
+      ...(resolved.fallbackReason === undefined ? {} : { fallbackReason: resolved.fallbackReason }),
+    };
   }
 
   async function applyIssueMetadata(options: {
@@ -644,6 +736,10 @@ export function createCloudDelegateService(
         resourceUrl,
         timedOut: waitResult.timedOut,
         event: waitResult.event,
+        ...(waitResult.transport === undefined ? {} : { transport: waitResult.transport }),
+        ...(waitResult.fallbackReason === undefined
+          ? {}
+          : { fallbackReason: waitResult.fallbackReason }),
         ...(status === undefined ? {} : { status }),
       };
     },
@@ -656,11 +752,14 @@ export function createCloudDelegateService(
           return github.listIssueArtifacts({ repository, issueNumber: id });
         case "pr":
           return github.listPrArtifacts({ repository, prNumber: id });
-        case "run":
-          if (consolePort !== undefined) {
-            return consolePort.listRunArtifacts({ repository, runId: id });
-          }
-          return github.listRunArtifacts({ repository, runId: id });
+        case "run": {
+          const resolved = await withConsoleFallback({
+            consolePort,
+            runConsole: (port) => port.listRunArtifacts({ repository, runId: id }),
+            runGitHub: () => github.listRunArtifacts({ repository, runId: id }),
+          });
+          return resolved.value;
+        }
       }
     },
 
@@ -672,7 +771,7 @@ export function createCloudDelegateService(
         input.maxChars === undefined
           ? DEFAULT_ARTIFACT_MAX_CHARS
           : assertPositiveInt(input.maxChars, "maxChars");
-      const rawContent = await readRawArtifactContent({
+      const raw = await readRawArtifactContent({
         repository,
         kind: input.kind,
         id,
@@ -681,10 +780,10 @@ export function createCloudDelegateService(
         github,
         consolePort,
       });
-      const totalChars = rawContent.length;
-      const totalBytes = Buffer.byteLength(rawContent, "utf8");
+      const totalChars = raw.content.length;
+      const totalBytes = Buffer.byteLength(raw.content, "utf8");
       const truncated = totalChars > maxChars;
-      const content = truncated ? rawContent.slice(0, maxChars) : rawContent;
+      const content = truncated ? raw.content.slice(0, maxChars) : raw.content;
       const guidance = truncated
         ? formatArtifactTruncationGuidance({
             repository,
@@ -705,6 +804,8 @@ export function createCloudDelegateService(
         totalChars,
         totalBytes,
         maxChars,
+        transport: raw.transport,
+        ...(raw.fallbackReason === undefined ? {} : { fallbackReason: raw.fallbackReason }),
         ...(guidance === undefined ? {} : { guidance }),
       };
     },
@@ -712,23 +813,43 @@ export function createCloudDelegateService(
     async cancelRun(input) {
       const repository = assertRepositoryAllowed(config, input.repository);
       const runId = assertPositiveInt(input.runId, "runId");
-      if (consolePort !== undefined) {
-        await consolePort.cancelRun({ repository, runId });
-        return { repository, runId, via: "console", cancelled: true };
-      }
-      await github.cancelRun({ repository, runId });
-      return { repository, runId, via: "github", cancelled: true };
+      const resolved = await withConsoleFallback({
+        consolePort,
+        mutating: true,
+        runConsole: (port) => port.cancelRun({ repository, runId }),
+        runGitHub: () => github.cancelRun({ repository, runId }),
+      });
+      return {
+        repository,
+        runId,
+        via: resolved.transport === "console" ? "console" : "github",
+        transport: resolved.transport,
+        ...(resolved.fallbackReason === undefined
+          ? {}
+          : { fallbackReason: resolved.fallbackReason }),
+        cancelled: true,
+      };
     },
 
     async deleteRun(input) {
       const repository = assertRepositoryAllowed(config, input.repository);
       const runId = assertPositiveInt(input.runId, "runId");
-      if (consolePort !== undefined) {
-        await consolePort.deleteRun({ repository, runId });
-        return { repository, runId, via: "console", deleted: true };
-      }
-      await github.deleteRun({ repository, runId });
-      return { repository, runId, via: "github", deleted: true };
+      const resolved = await withConsoleFallback({
+        consolePort,
+        mutating: true,
+        runConsole: (port) => port.deleteRun({ repository, runId }),
+        runGitHub: () => github.deleteRun({ repository, runId }),
+      });
+      return {
+        repository,
+        runId,
+        via: resolved.transport === "console" ? "console" : "github",
+        transport: resolved.transport,
+        ...(resolved.fallbackReason === undefined
+          ? {}
+          : { fallbackReason: resolved.fallbackReason }),
+        deleted: true,
+      };
     },
   };
 

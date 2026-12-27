@@ -1,10 +1,39 @@
-import { execFile as nodeExecFile } from "node:child_process";
+import { type ExecFileException, execFile as nodeExecFile } from "node:child_process";
 
+import {
+  extractSafeZipEntries,
+  MAX_ARTIFACT_ZIP_BYTES,
+  normalizeSafeZipEntryPath,
+  selectZipEntryText,
+} from "./artifact-zip.ts";
 import { CloudDelegateError } from "./errors.ts";
-import type { ArtifactSummary, ExecPort, GitHubPort } from "./port-types.ts";
+import type { ArtifactSummary, AwaitEventResult, ExecPort, GitHubPort } from "./port-types.ts";
 
 const MAX_EXEC_BUFFER_BYTES = 16 * 1024 * 1024;
 const EVENT_LISTEN_TIMEOUT_EXIT_CODE = 8;
+const PR_CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1";
+
+function toBinaryExecResult(
+  error: ExecFileException | null,
+  stdout: Buffer | string | null | undefined,
+  stderr: Buffer | string | null | undefined,
+  signal: AbortSignal | undefined,
+) {
+  const outBuf = Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? "");
+  const errStr = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : (stderr ?? "");
+  if (error === null) {
+    return { stdout: outBuf, stderr: errStr, exitCode: 0, timedOut: false, aborted: false };
+  }
+  const aborted = Boolean(signal?.aborted || error.name === "AbortError");
+  const code = typeof error.code === "number" ? error.code : aborted ? 130 : 1;
+  return {
+    stdout: outBuf,
+    stderr: errStr || error.message,
+    exitCode: code,
+    timedOut: !aborted && Boolean(error.killed),
+    aborted,
+  };
+}
 
 const nodeExecPort: ExecPort = {
   execFile(command, args, options) {
@@ -36,6 +65,34 @@ const nodeExecPort: ExecPort = {
             timedOut: !aborted && Boolean(error.killed),
             aborted,
           });
+        },
+      );
+    });
+  },
+  execFileBuffer(command, args, options) {
+    return new Promise((resolve) => {
+      if (options.signal?.aborted) {
+        resolve({
+          stdout: Buffer.alloc(0),
+          stderr: "Aborted",
+          exitCode: 130,
+          aborted: true,
+          timedOut: false,
+        });
+        return;
+      }
+      nodeExecFile(
+        command,
+        [...args],
+        {
+          encoding: "buffer",
+          timeout: options.timeoutMs,
+          maxBuffer: options.maxBufferBytes ?? MAX_ARTIFACT_ZIP_BYTES + 65_536,
+          windowsHide: true,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        },
+        (error, stdout, stderr) => {
+          resolve(toBinaryExecResult(error, stdout, stderr, options.signal));
         },
       );
     });
@@ -146,6 +203,172 @@ export function createGhGitHubPort(options: {
       throw formatGhFailure(args, detail);
     }
     return res.stdout;
+  }
+
+  async function runGhBuffer(
+    args: readonly string[],
+    opts?: {
+      readonly timeoutMs?: number | undefined;
+      readonly maxBufferBytes?: number | undefined;
+      readonly signal?: AbortSignal | undefined;
+    },
+  ): Promise<Buffer> {
+    if (typeof exec.execFileBuffer !== "function") {
+      throw new CloudDelegateError(
+        "PRECONDITION_FAILED",
+        "Binary execFileBuffer port is unavailable for downloading run artifacts.",
+      );
+    }
+    const res = await exec.execFileBuffer(gh, args, {
+      timeoutMs: opts?.timeoutMs ?? timeoutMs,
+      maxBufferBytes: opts?.maxBufferBytes ?? MAX_ARTIFACT_ZIP_BYTES + 65_536,
+      signal: opts?.signal,
+    });
+    if (res.aborted) {
+      throw new CloudDelegateError("ABORTED", `gh ${args[0] ?? ""} cancelled by caller signal.`);
+    }
+    if (res.exitCode !== 0) {
+      const detail = res.stderr.trim() || `exit code ${res.exitCode}`;
+      throw formatGhFailure(args, detail);
+    }
+    return res.stdout;
+  }
+
+  function extractFirstPrNumber(doc: Record<string, unknown>): number | undefined {
+    const prs = Array.isArray(doc.pull_requests)
+      ? (doc.pull_requests as readonly Record<string, unknown>[])
+      : [];
+    for (const pr of prs) {
+      const num = asNumber(pr.number);
+      if (num !== undefined && Number.isSafeInteger(num) && num > 0) return num;
+    }
+    return undefined;
+  }
+
+  async function fetchRunSnapshot(
+    repository: string,
+    runId: number,
+    signal?: AbortSignal | undefined,
+  ): Promise<{ readonly status: string; readonly prNumber?: number | undefined } | undefined> {
+    if (signal?.aborted) {
+      throw new CloudDelegateError("ABORTED", "Run wait cancelled by caller signal.");
+    }
+    try {
+      const out = await runGh(["api", `/repos/${repository}/actions/runs/${runId}`], { signal });
+      const doc = parseJsonObject(out, "run metadata");
+      const status = asString(doc.status).toLowerCase();
+      const prNumber = extractFirstPrNumber(doc);
+      return { status, ...(prNumber === undefined ? {} : { prNumber }) };
+    } catch (error) {
+      if (error instanceof CloudDelegateError && error.code === "ABORTED") {
+        throw error;
+      }
+      return undefined;
+    }
+  }
+
+  async function listenOnePrCheckSuiteEvent(options: {
+    readonly resourceUrl: string;
+    readonly remainingSec: number;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<
+    | { readonly outcome: "event"; readonly event: unknown }
+    | { readonly outcome: "timeout" }
+    | { readonly outcome: "unavailable" }
+  > {
+    const eventArgs = [
+      "event",
+      "listen",
+      "--resource",
+      options.resourceUrl,
+      "--event",
+      PR_CHECK_SUITE_EVENT,
+      "--timeout",
+      `${options.remainingSec}s`,
+    ];
+    const execTimeoutMs = Math.max((options.remainingSec + 15) * 1000, timeoutMs);
+    const eventRes = await exec.execFile(gh, eventArgs, {
+      timeoutMs: execTimeoutMs,
+      signal: options.signal,
+    });
+    if (eventRes.aborted) {
+      throw new CloudDelegateError("ABORTED", "Run event listen cancelled by caller signal.");
+    }
+    if (eventRes.exitCode === EVENT_LISTEN_TIMEOUT_EXIT_CODE || eventRes.timedOut) {
+      return { outcome: "timeout" };
+    }
+    if (eventRes.exitCode !== 0) return { outcome: "unavailable" };
+    const jsonLine = eventRes.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.startsWith("{") && line.endsWith("}"));
+    return {
+      outcome: "event",
+      event: jsonLine === undefined ? null : parseExternalJson(jsonLine, "gh event listen"),
+    };
+  }
+
+  async function isRunCompleted(
+    repository: string,
+    runId: number,
+    signal?: AbortSignal | undefined,
+  ): Promise<boolean> {
+    const snap = await fetchRunSnapshot(repository, runId, signal);
+    return snap?.status === "completed";
+  }
+
+  async function waitUntilPrRunCompletes(options: {
+    readonly repository: string;
+    readonly runId: number;
+    readonly resourceUrl: string;
+    readonly prNumber: number;
+    readonly timeoutSeconds: number;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<AwaitEventResult | undefined> {
+    const deadlineMs = Date.now() + options.timeoutSeconds * 1000;
+    let lastEvent: unknown = {
+      source: "gh-event-listen",
+      runId: options.runId,
+      prNumber: options.prNumber,
+    };
+
+    while (Date.now() < deadlineMs) {
+      const remainingSec = Math.max(1, Math.ceil((deadlineMs - Date.now()) / 1000));
+      const next = await listenOnePrCheckSuiteEvent({
+        resourceUrl: options.resourceUrl,
+        remainingSec,
+        signal: options.signal,
+      });
+      if (next.outcome === "unavailable") return undefined;
+      if (next.outcome === "event" && next.event !== null) lastEvent = next.event;
+      if (await isRunCompleted(options.repository, options.runId, options.signal)) {
+        return { timedOut: false, event: lastEvent };
+      }
+      if (next.outcome === "timeout") break;
+    }
+    return { timedOut: true, event: null };
+  }
+
+  async function tryWaitRunViaPrEvent(request: {
+    readonly repository: string;
+    readonly runId: number;
+    readonly timeoutSeconds: number;
+    readonly signal?: AbortSignal | undefined;
+  }): Promise<AwaitEventResult | undefined> {
+    const initial = await fetchRunSnapshot(request.repository, request.runId, request.signal);
+    if (initial?.status === "completed") {
+      return { timedOut: false, event: { source: "pre-check", runId: request.runId } };
+    }
+    if (initial?.prNumber === undefined) return undefined;
+
+    return waitUntilPrRunCompletes({
+      repository: request.repository,
+      runId: request.runId,
+      resourceUrl: `https://github.com/${request.repository}/pull/${initial.prNumber}`,
+      prNumber: initial.prNumber,
+      timeoutSeconds: request.timeoutSeconds,
+      signal: request.signal,
+    });
   }
 
   async function resolveIssueNodeId(repository: string, issueNumber: number): Promise<string> {
@@ -488,6 +711,50 @@ export function createGhGitHubPort(options: {
       }));
     },
 
+    async fetchRunArtifactText(request): Promise<string> {
+      if (
+        request.entry !== undefined &&
+        request.entry.trim() !== "" &&
+        normalizeSafeZipEntryPath(request.entry.trim()) === null
+      ) {
+        throw new CloudDelegateError(
+          "USAGE",
+          `Invalid artifact entry path "${request.entry}".`,
+          "Entry paths must be relative POSIX paths without '..' segments or drive prefixes.",
+        );
+      }
+      const listed = await runGh([
+        "api",
+        "--paginate",
+        "--slurp",
+        `/repos/${request.repository}/actions/runs/${request.runId}/artifacts?per_page=100`,
+      ]);
+      const artifacts = parsePaginatedArray(listed, "artifacts");
+      const meta = artifacts.find((item) => asNumber(item.id) === request.artifactId);
+      if (meta === undefined) {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          `Artifact ${request.artifactId} was not found on workflow run ${request.runId} (${request.repository}).`,
+        );
+      }
+      const sizeBytes = asNumber(meta.size_in_bytes);
+      if (sizeBytes !== undefined && sizeBytes > MAX_ARTIFACT_ZIP_BYTES) {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          `Artifact ${request.artifactId} size (${sizeBytes} bytes) exceeds download cap (${MAX_ARTIFACT_ZIP_BYTES} bytes).`,
+          `Download locally via "gh run download ${request.runId} -R ${request.repository}".`,
+        );
+      }
+      const zipBuffer = await runGhBuffer(
+        ["api", `/repos/${request.repository}/actions/artifacts/${request.artifactId}/zip`],
+        { maxBufferBytes: MAX_ARTIFACT_ZIP_BYTES + 65_536 },
+      );
+      const entries = extractSafeZipEntries(
+        new Uint8Array(zipBuffer.buffer, zipBuffer.byteOffset, zipBuffer.byteLength),
+      );
+      return selectZipEntryText(entries, request.entry);
+    },
+
     async awaitEvent(request) {
       const args = [
         "event",
@@ -525,6 +792,9 @@ export function createGhGitHubPort(options: {
     },
 
     async watchRun(request) {
+      const prEvent = await tryWaitRunViaPrEvent(request);
+      if (prEvent !== undefined) return prEvent;
+
       const res = await exec.execFile(
         gh,
         ["run", "watch", String(request.runId), "-R", request.repository, "--compact"],

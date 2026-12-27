@@ -17,12 +17,19 @@ export interface DiagnosticPayload {
 export class CloudDelegateError extends Error {
   readonly code: CloudDelegateErrorCode;
   readonly hint?: string | undefined;
+  readonly unreachable?: boolean | undefined;
 
-  constructor(code: CloudDelegateErrorCode, message: string, hint?: string) {
-    super(message);
+  constructor(
+    code: CloudDelegateErrorCode,
+    message: string,
+    hint?: string,
+    options?: { readonly unreachable?: boolean | undefined; readonly cause?: unknown },
+  ) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "CloudDelegateError";
     this.code = code;
     this.hint = hint;
+    this.unreachable = options?.unreachable;
   }
 
   toDiagnostic(): DiagnosticPayload {
@@ -40,6 +47,58 @@ export function formatDiagnosticError(error: unknown): DiagnosticPayload {
   }
   const message = error instanceof Error ? error.message : String(error);
   return { code: "UPSTREAM_FAILED", error: message };
+}
+
+const PRE_CONNECT_UNREACHABLE_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+const READ_ONLY_AMBIGUOUS_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "UND_ERR_SOCKET"]);
+
+function extractNetworkErrorCode(error: unknown): string {
+  if (typeof error !== "object" || error === null) return "";
+  const rec = error as { readonly code?: unknown; readonly cause?: unknown };
+  if (typeof rec.code === "string" && rec.code !== "") return rec.code;
+  if (rec.cause !== undefined && rec.cause !== error) {
+    return extractNetworkErrorCode(rec.cause);
+  }
+  return "";
+}
+
+export function isConsoleUnreachableError(
+  error: unknown,
+  options?: { readonly mutating?: boolean | undefined },
+): boolean {
+  const mutating = Boolean(options?.mutating);
+  if (error instanceof CloudDelegateError) {
+    if (error.unreachable) return true;
+    if (error.cause !== undefined && isConsoleUnreachableError(error.cause, options)) return true;
+    return false;
+  }
+  if (typeof error !== "object" || error === null) return false;
+  const code = extractNetworkErrorCode(error);
+  if (PRE_CONNECT_UNREACHABLE_CODES.has(code)) return true;
+  if (mutating) return false;
+  if (READ_ONLY_AMBIGUOUS_NETWORK_CODES.has(code)) return true;
+  if (error instanceof TypeError && /fetch failed|network|connect/i.test(error.message)) {
+    return true;
+  }
+  const name = "name" in error ? String((error as { name?: unknown }).name) : "";
+  return name === "TimeoutError";
+}
+
+export function describeConsoleFallbackReason(error: unknown): string {
+  const code = extractNetworkErrorCode(error);
+  if (code !== "") return `console unreachable (${code})`;
+  if (error instanceof Error && error.message.trim() !== "") {
+    return `console unreachable (${error.message.slice(0, 120)})`;
+  }
+  return "console unreachable";
 }
 
 export function exitCodeForError(error: unknown): number {

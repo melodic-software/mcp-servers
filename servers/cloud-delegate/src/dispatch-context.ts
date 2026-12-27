@@ -2,10 +2,30 @@ import { VALID_REPO } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { GitHubPort } from "./port-types.ts";
 
+export const MAX_PROMPT_CHARS = 4_000;
+const PROMPT_INPUT_KEYS: readonly string[] = Object.freeze([
+  "prompt",
+  "task",
+  "instructions",
+  "task_instructions",
+]);
 const MAX_CONTEXT_REPOS = 5;
 const MAX_PREFETCH_URLS = 10;
 
 const UNSAFE_URL_CHARS = /[\0\r\n]/;
+
+function assertPromptInputsWithinLimit(inputs: Readonly<Record<string, string>>): void {
+  for (const key of PROMPT_INPUT_KEYS) {
+    const value = inputs[key];
+    if (value !== undefined && value.length > MAX_PROMPT_CHARS) {
+      throw new CloudDelegateError(
+        "USAGE",
+        `Workflow input "${key}" length (${value.length} chars) exceeds maximum ${MAX_PROMPT_CHARS} characters.`,
+        `Shorten "${key}" to <= ${MAX_PROMPT_CHARS} characters or place longer details in an issue body / artifact.`,
+      );
+    }
+  }
+}
 
 function splitOwner(repository: string): string {
   const slash = repository.indexOf("/");
@@ -161,6 +181,7 @@ export async function resolveContextDispatchInputs(options: {
 }): Promise<Record<string, string>> {
   const repos = normalizeContextRepos(options.contextRepos, options.targetRepository);
   const urls = normalizePrefetchUrls(options.prefetchUrls);
+  assertPromptInputsWithinLimit(options.baseInputs);
   assertNoConflictingRawInputs(options.baseInputs, repos.length > 0, urls.length > 0);
 
   const merged: Record<string, string> = { ...options.baseInputs };

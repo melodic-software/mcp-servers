@@ -21,6 +21,7 @@ function createConsoleTimeoutError(
   endpoint: string,
   timeoutMs: number,
   mutating: boolean,
+  unreachable = false,
 ): CloudDelegateError {
   const hint = mutating
     ? "This mutating request may already have taken effect; check run status before retrying."
@@ -29,6 +30,7 @@ function createConsoleTimeoutError(
     "UPSTREAM_FAILED",
     `Console request to ${endpoint} timed out after ${timeoutMs}ms.`,
     hint,
+    { unreachable },
   );
 }
 
@@ -135,7 +137,7 @@ export function createHttpConsolePort(options: {
       });
     } catch (error) {
       if (isTimeoutOrAbortError(error)) {
-        throw createConsoleTimeoutError(endpoint, requestTimeoutMs, mutating);
+        throw createConsoleTimeoutError(endpoint, requestTimeoutMs, mutating, !mutating);
       }
       throw error;
     }
