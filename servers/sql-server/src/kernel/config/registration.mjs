@@ -1,4 +1,4 @@
-import { writeMustNameDatabase } from "../policy/engine.mjs";
+import { writeMustNameDatabase } from "../policy/access-decision.mjs";
 import { compileAllowList, resolvedDefault } from "../policy/patterns.mjs";
 import { mergeDefaults, separateLoginNote, sharesReadPrincipal } from "./merge.mjs";
 import { ConfigError } from "./model.mjs";

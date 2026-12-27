@@ -5,8 +5,8 @@ import { isDeepStrictEqual } from "node:util";
 import { effectiveSettings } from "#src/kernel/config/defaults.mjs";
 import { mergeDefaults } from "#src/kernel/config/merge.mjs";
 import { bindRegistration, bindReload } from "#src/kernel/config/registration.mjs";
+import { writeMustNameDatabase } from "#src/kernel/policy/access-decision.mjs";
 import { classifyConfigDiff, planReload } from "#src/kernel/policy/config-diff.mjs";
-import { writeMustNameDatabase } from "#src/kernel/policy/engine.mjs";
 import { compileAllowList, isPattern } from "#src/kernel/policy/patterns.mjs";
 
 import { problemOf as validate } from "../../support/config-schema.mjs";

@@ -20,6 +20,7 @@ export interface CliIo {
   readonly stdout: (text: string) => void;
   readonly stderr: (text: string) => void;
   readonly readStdin?: (() => Promise<string>) | undefined;
+  readonly readFile?: ((filePath: string) => Promise<string>) | undefined;
 }
 
 export interface RunCliOptions {
@@ -291,7 +292,33 @@ async function readProcessStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function resolveDelegateBody(flags: ParsedFlags, io: CliIo): Promise<string> {
+async function readBodyFileFromPort(
+  bodyFile: string,
+  io: CliIo,
+  fs: ConfigFsPort | undefined,
+): Promise<string> {
+  if (io.readFile !== undefined) {
+    return io.readFile(bodyFile);
+  }
+  if (fs !== undefined) {
+    const content = await fs.readFile(bodyFile);
+    if (content === undefined) {
+      throw new CloudDelegateError(
+        "USAGE",
+        `Body file not found: ${bodyFile}`,
+        "Pass an existing path to --body-file or use --body-file - for stdin.",
+      );
+    }
+    return content;
+  }
+  return readFile(bodyFile, "utf8");
+}
+
+async function resolveDelegateBody(
+  flags: ParsedFlags,
+  io: CliIo,
+  fs?: ConfigFsPort | undefined,
+): Promise<string> {
   const bodyFile = flags.singles.get("body-file");
   const inlineBody = flags.singles.get("body");
   if (bodyFile !== undefined && inlineBody !== undefined) {
@@ -301,14 +328,18 @@ async function resolveDelegateBody(flags: ParsedFlags, io: CliIo): Promise<strin
   if (bodyFile === "-") {
     return (io.readStdin ?? readProcessStdin)();
   }
-  return readFile(bodyFile, "utf8");
+  return readBodyFileFromPort(bodyFile, io, fs);
 }
 
 async function executeCommand(
   service: CloudDelegateService,
   command: string,
   flags: ParsedFlags,
-  context: { readonly io: CliIo; readonly signal?: AbortSignal | undefined },
+  context: {
+    readonly io: CliIo;
+    readonly fs?: ConfigFsPort | undefined;
+    readonly signal?: AbortSignal | undefined;
+  },
 ): Promise<{ readonly data: unknown; readonly exitCode: number }> {
   switch (command) {
     case "targets":
@@ -329,7 +360,7 @@ async function executeCommand(
 
     case "delegate": {
       const parentRaw = flags.singles.get("parent");
-      const body = await resolveDelegateBody(flags, context.io);
+      const body = await resolveDelegateBody(flags, context.io, context.fs);
       return {
         data: await service.delegateIssue({
           repository: requireString(flags, "repo"),
@@ -496,6 +527,7 @@ export async function runCli(
 
     const { data, exitCode } = await executeCommand(service, command, flags, {
       io,
+      fs: options.fs,
       signal: options.signal,
     });
     io.stdout(`${JSON.stringify(data, null, 2)}\n`);

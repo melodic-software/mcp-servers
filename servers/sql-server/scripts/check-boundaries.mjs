@@ -47,7 +47,12 @@ function edgeViolation(from, to) {
   if (target === "setup") return "only a setup script imports a setup script";
   if (source === "launch")
     return target === "main" ? undefined : "launch.mjs imports only main.mjs";
-  if (target === "adapters") return "only main.mjs imports an adapter";
+  if (target === "adapters") {
+    const fromPort = source === "adapters" ? from.split("/")[1] : undefined;
+    const toPort = to.split("/")[1];
+    if (fromPort !== undefined && fromPort === toPort) return undefined;
+    return "only main.mjs imports an adapter";
+  }
   if (source === "kernel" && target !== "kernel")
     return "the kernel imports a slice or an outer layer";
   if (source.startsWith("feature:") && target.startsWith("feature:") && target !== source) {

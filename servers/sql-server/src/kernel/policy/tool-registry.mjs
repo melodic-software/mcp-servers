@@ -1,5 +1,5 @@
 import { MAX_RESULT_CHARS } from "../config/defaults.mjs";
-import { decide } from "./engine.mjs";
+import { decide } from "./access-decision.mjs";
 import { fenceRefusal } from "./project-fence.mjs";
 import { ToolInputError, WRITE_NOT_OPTED_IN } from "./refusals.mjs";
 

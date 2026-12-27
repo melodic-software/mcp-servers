@@ -7,11 +7,31 @@ import { z } from "zod";
 import { CloudDelegateError } from "./errors.ts";
 
 export const CONFIG_ENV_VAR = "CLOUD_DELEGATE_CONFIG";
+export const DISPATCH_ENABLED_ENV_VAR = "CLOUD_DELEGATE_DISPATCH_ENABLED";
+export const DELETE_ENABLED_ENV_VAR = "CLOUD_DELEGATE_DELETE_ENABLED";
 export const ALLOW_DISPATCH_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DISPATCH";
 export const ALLOW_DELETE_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DELETE";
 export const DEFAULT_GH_COMMAND = "gh";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([]);
+
+function isEnabledFlag(value: string | undefined): boolean {
+  return value === "true";
+}
+
+export function isDispatchEnabledFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): boolean {
+  return (
+    isEnabledFlag(env?.[DISPATCH_ENABLED_ENV_VAR]) || isEnabledFlag(env?.[ALLOW_DISPATCH_ENV_VAR])
+  );
+}
+
+export function isDeleteEnabledFromEnv(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): boolean {
+  return isEnabledFlag(env?.[DELETE_ENABLED_ENV_VAR]) || isEnabledFlag(env?.[ALLOW_DELETE_ENV_VAR]);
+}
 
 export const VALID_REPO =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?:\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,98}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$/;
