@@ -43,10 +43,15 @@ function buildPosixSystemdSnippet(): string {
 }
 
 function buildPosixGoneBranchSnippet(allowCrossUser: boolean): string {
-  const crossUserPrologue = allowCrossUser
+  const innerProbe = allowCrossUser
     ? [
+        'd="$1"',
         buildPosixCrossUserGuardSnippet(),
-        'if ! check_cross_user_repo "$d"; then',
+        'priv="$(mktemp -d)"',
+        'chmod 700 "$priv" 2>/dev/null || true',
+        'errf="$(mktemp)"',
+        'trap \'rm -rf "$priv" "$errf"\' EXIT',
+        'if ! prepare_cross_user_gitdir "$d" "$priv"; then',
         '  printf "===GONE===\\t%s\\tfilter\\t0\\n" "$d"',
         "  exit 0",
         "fi",
@@ -55,48 +60,56 @@ function buildPosixGoneBranchSnippet(allowCrossUser: boolean): string {
         '  printf "===GONE===\\t%s\\tfilter\\t0\\n" "$d"',
         "  exit 0",
         "fi",
-      ]
-    : [];
-
-  const gitCmdPrefix = allowCrossUser ? 'git -c "safe.directory=$safe_dir"' : "git";
-  const innerProbe = [
-    'd="$1"',
-    ...crossUserPrologue,
-    'errf="$(mktemp)"',
-    "trap 'rm -f \"$errf\"' EXIT",
-    `cfg="$(GIT_NO_LAZY_FETCH=1 ${gitCmdPrefix} --no-optional-locks -C "$d" config --show-scope --list --includes 2>"$errf")"`,
-    "crc=$?",
-    'if [ "$crc" -ne 0 ]; then',
-    '  if grep -Eiq "dubious ownership|safe\\.directory|permission denied|access is denied" "$errf"; then',
-    '    printf "===GONE===\\t%s\\taccess-denied\\t0\\n" "$d"',
-    "  else",
-    '    printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"',
-    "  fi",
-    "  exit 0",
-    "fi",
-    'printf "%s\\n" "$cfg" | LC_ALL=C grep -Eq "^(local|worktree)[[:space:]]+(filter\\.|lfs\\.extension\\.)"',
-    "grc=$?",
-    'if [ "$grc" -eq 0 ]; then',
-    '  printf "===GONE===\\t%s\\tfilter\\t0\\n" "$d"',
-    "  exit 0",
-    "fi",
-    'if [ "$grc" -gt 1 ]; then',
-    '  printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"',
-    "  exit 0",
-    "fi",
-    `refs="$(GIT_NO_LAZY_FETCH=1 LC_ALL=C ${gitCmdPrefix} --no-optional-locks -c core.fsmonitor=false -C "$d" for-each-ref --format='%(worktreepath)%09%(upstream:track)' refs/heads 2>"$errf")"`,
-    "rrc=$?",
-    'if [ "$rrc" -ne 0 ]; then',
-    '  if grep -Eiq "dubious ownership|safe\\.directory|permission denied|access is denied" "$errf"; then',
-    '    printf "===GONE===\\t%s\\taccess-denied\\t0\\n" "$d"',
-    "  else",
-    '    printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"',
-    "  fi",
-    "  exit 0",
-    "fi",
-    'gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
-    'printf "===GONE===\\t%s\\tok\\t%s\\n" "$d" "$gone"',
-  ].join("\n");
+        'refs="$(GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null LC_ALL=C GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" git -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>"$errf")"',
+        "rrc=$?",
+        'if [ "$rrc" -ne 0 ]; then',
+        '  if grep -Eiq "dubious ownership|safe\\.directory|permission denied|access is denied" "$errf"; then',
+        '    printf "===GONE===\\t%s\\taccess-denied\\t0\\n" "$d"',
+        "  else",
+        '    printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"',
+        "  fi",
+        "  exit 0",
+        "fi",
+        'gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
+        'printf "===GONE===\\t%s\\tok\\t%s\\n" "$d" "$gone"',
+      ].join("\n")
+    : [
+        'd="$1"',
+        'errf="$(mktemp)"',
+        "trap 'rm -f \"$errf\"' EXIT",
+        'cfg="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -C "$d" config --show-scope --list --includes 2>"$errf")"',
+        "crc=$?",
+        'if [ "$crc" -ne 0 ]; then',
+        '  if grep -Eiq "dubious ownership|safe\\.directory|permission denied|access is denied" "$errf"; then',
+        '    printf "===GONE===\\t%s\\taccess-denied\\t0\\n" "$d"',
+        "  else",
+        '    printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"',
+        "  fi",
+        "  exit 0",
+        "fi",
+        'printf "%s\\n" "$cfg" | LC_ALL=C grep -Eq "^(local|worktree)[[:space:]]+(filter\\.|lfs\\.extension\\.)"',
+        "grc=$?",
+        'if [ "$grc" -eq 0 ]; then',
+        '  printf "===GONE===\\t%s\\tfilter\\t0\\n" "$d"',
+        "  exit 0",
+        "fi",
+        'if [ "$grc" -gt 1 ]; then',
+        '  printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"',
+        "  exit 0",
+        "fi",
+        'refs="$(GIT_NO_LAZY_FETCH=1 LC_ALL=C git --no-optional-locks -c core.fsmonitor=false -C "$d" for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>"$errf")"',
+        "rrc=$?",
+        'if [ "$rrc" -ne 0 ]; then',
+        '  if grep -Eiq "dubious ownership|safe\\.directory|permission denied|access is denied" "$errf"; then',
+        '    printf "===GONE===\\t%s\\taccess-denied\\t0\\n" "$d"',
+        "  else",
+        '    printf "===GONE===\\t%s\\tfailed\\t0\\n" "$d"',
+        "  fi",
+        "  exit 0",
+        "fi",
+        'gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
+        'printf "===GONE===\\t%s\\tok\\t%s\\n" "$d" "$gone"',
+      ].join("\n");
 
   const skipPattern = [...SKIP_DIRS]
     .filter((name) => name !== ".git")
@@ -163,20 +176,90 @@ export interface WindowsHostHygieneScriptOptions {
   readonly vhdxSearchRoots?: readonly string[] | undefined;
 }
 
+function buildWindowsGoneCheckFn(allowCrossUser: boolean): string {
+  if (!allowCrossUser) {
+    return `
+function Check-GoneRepo([string]$d) {
+  if (-not $hasGit) {
+    $script:failed++
+    return
+  }
+  $global:LASTEXITCODE = 1
+  $cfgRes = Split-GitOut @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    if ($cfgRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $script:accessDenied++ } else { $script:failed++ }
+    return
+  }
+  $cfg = $cfgRes.out -join "\`n"
+  if ($cfg -match '(?m)^(local|worktree)\\t(filter\\.|lfs\\.extension\\.)') {
+    $script:skipped++
+    return
+  }
+  $global:LASTEXITCODE = 1
+  $refRes = Split-GitOut @(& git --no-optional-locks -c core.fsmonitor=false -C $d for-each-ref '--format=%(worktreepath)%09%(upstream:track)' refs/heads 2>&1)
+  if ($LASTEXITCODE -ne 0) {
+    if ($refRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $script:accessDenied++ } else { $script:failed++ }
+    return
+  }
+  $script:scanned++
+  $gc = 0
+  foreach ($rl in $refRes.out) {
+    if ($rl -eq "\`t[gone]") { $gc++ }
+  }
+  if ($gc -gt 0) {
+    $script:totalGone += $gc
+    $goneRepos.Add([pscustomobject]@{ path = $d; goneCount = $gc })
+  }
+}`.trim();
+  }
+
+  return `
+function Check-GoneRepo([string]$d) {
+  if (-not $hasGit) {
+    $script:failed++
+    return
+  }
+  $xu = New-CrossUserGitEnv $d
+  if ($null -eq $xu) {
+    $script:skipped++
+    return
+  }
+  $nullDev = if ([IO.Path]::DirectorySeparatorChar -eq [char]92) { 'NUL' } else { '/dev/null' }
+  try {
+    $env:GIT_CONFIG_NOSYSTEM = '1'
+    $env:GIT_CONFIG_GLOBAL = $nullDev
+    $env:GIT_DIR = $xu.priv
+    $env:GIT_OBJECT_DIRECTORY = $xu.objects
+    $global:LASTEXITCODE = 1
+    $refRes = Split-GitOut @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false for-each-ref '--format=%(worktreepath)%09%(upstream:track)' refs/heads 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+      if ($refRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $script:accessDenied++ } else { $script:failed++ }
+      return
+    }
+    $script:scanned++
+    $gc = 0
+    foreach ($rl in $refRes.out) {
+      if ($rl -eq "\`t[gone]") { $gc++ }
+    }
+    if ($gc -gt 0) {
+      $script:totalGone += $gc
+      $goneRepos.Add([pscustomobject]@{ path = $d; goneCount = $gc })
+    }
+  } finally {
+    $env:GIT_CONFIG_NOSYSTEM = $null
+    $env:GIT_CONFIG_GLOBAL = $null
+    $env:GIT_DIR = $null
+    $env:GIT_OBJECT_DIRECTORY = $null
+    Remove-CrossUserGitEnv $xu.priv
+  }
+}`.trim();
+}
+
 export function buildWindowsGoneBranchesScript(reposRoot: string, allowCrossUser = false): string {
   const rootLiteral = quotePowerShellLiteral(reposRoot);
   const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
   const crossUserHelper = allowCrossUser ? `${buildWindowsCrossUserGuardSnippet()}\n` : "";
-  const crossUserCheck = allowCrossUser
-    ? [
-        "  $safeDir = Test-SafeCrossUserRepo $d",
-        "  if ($null -eq $safeDir) {",
-        "    $script:skipped++",
-        "    return",
-        "  }",
-        "  $sdArgs = @('-c', (\"safe.directory=\" + $safeDir))",
-      ].join("\n")
-    : "  $sdArgs = @()";
+  const checkFn = buildWindowsGoneCheckFn(allowCrossUser);
   return `
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Continue'
@@ -199,39 +282,7 @@ ${crossUserHelper}function Split-GitOut([object[]]$raw) {
   $err = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "\`n"
   return [pscustomobject]@{ out = $out; err = $err }
 }
-function Check-GoneRepo([string]$d) {
-  if (-not $hasGit) {
-    $script:failed++
-    return
-  }
-${crossUserCheck}
-  $global:LASTEXITCODE = 1
-  $cfgRes = Split-GitOut @(& git @sdArgs --no-optional-locks -C $d config --show-scope --list --includes 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    if ($cfgRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $script:accessDenied++ } else { $script:failed++ }
-    return
-  }
-  $cfg = $cfgRes.out -join "\`n"
-  if ($cfg -match '(?m)^(local|worktree)\\t(filter\\.|lfs\\.extension\\.)') {
-    $script:skipped++
-    return
-  }
-  $global:LASTEXITCODE = 1
-  $refRes = Split-GitOut @(& git @sdArgs --no-optional-locks -c core.fsmonitor=false -C $d for-each-ref '--format=%(worktreepath)%09%(upstream:track)' refs/heads 2>&1)
-  if ($LASTEXITCODE -ne 0) {
-    if ($refRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $script:accessDenied++ } else { $script:failed++ }
-    return
-  }
-  $script:scanned++
-  $gc = 0
-  foreach ($rl in $refRes.out) {
-    if ($rl -eq "\`t[gone]") { $gc++ }
-  }
-  if ($gc -gt 0) {
-    $script:totalGone += $gc
-    $goneRepos.Add([pscustomobject]@{ path = $d; goneCount = $gc })
-  }
-}
+${checkFn}
 function Walk-HygieneDir([string]$dir, [int]$depth) {
   if ($script:walkCount -ge ${MAX_HYGIENE_REPOS}) { return }
   $gitPath = Join-Path -Path $dir -ChildPath '.git'
@@ -330,12 +381,14 @@ if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
     Scan-VhdxDir $base 0 ($rel -replace '\\\\', '/')
   }
 }
-$extraVhdxRoots = @([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${extraRootsB64}')) | ConvertFrom-Json)
-foreach ($xr in $extraVhdxRoots) {
-  $xrStr = [string]$xr
-  if (-not [string]::IsNullOrWhiteSpace($xrStr)) {
-    $leaf = Split-Path -Path $xrStr.TrimEnd('\\', '/') -Leaf
-    Scan-VhdxDir $xrStr 0 $leaf
+if ('${extraRootsB64}' -ne 'W10=') {
+  $parsedVhdxRoots = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${extraRootsB64}')) | ConvertFrom-Json
+  foreach ($xr in @($parsedVhdxRoots)) {
+    $xrStr = [string]$xr
+    if (-not [string]::IsNullOrWhiteSpace($xrStr)) {
+      $leaf = Split-Path -Path $xrStr.TrimEnd('\\', '/') -Leaf
+      Scan-VhdxDir $xrStr 0 $leaf
+    }
   }
 }
 $authorFilter = if ('${authorB64}' -ne '') { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${authorB64}')) } else { '' }

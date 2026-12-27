@@ -14,7 +14,7 @@ import { probeGitWorkspaces } from "./probes/workspaces.ts";
 
 const POWERSHELL_BASE_PREFIX = "powershell -NoProfile -NonInteractive -InputFormat None ";
 const POWERSHELL_ENCODED_PREFIX = `${POWERSHELL_BASE_PREFIX}-EncodedCommand `;
-const POWERSHELL_COMPRESSED_PREFIX = `${POWERSHELL_BASE_PREFIX}-Command "[scriptblock]::Create(`;
+const POWERSHELL_COMPRESSED_PREFIX = `${POWERSHELL_BASE_PREFIX}-Command "& ([scriptblock]::Create(`;
 
 function sshTarget(os: TargetConfig["os"]): TargetConfig {
   return {
@@ -102,13 +102,14 @@ describe("probe commands", () => {
         `SSH Windows command exceeded 8191 chars (${remoteCmd.length})`,
       );
       assert.equal(remoteCmd.includes("safe.directory=*"), false);
+      assert.equal(remoteCmd.includes(".Invoke()"), false);
     }
 
     const wsScript = decodePowerShell(calls[2]?.at(-1) ?? "");
     const expectedEscaped = unicodeQuotes.map((q) => `${q}${q}`).join("");
     assert.ok(wsScript.includes(`$roots = @('X:\\ws\\${expectedEscaped}dir'`));
     assert.ok(wsScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
-    assert.ok(wsScript.includes("Test-SafeCrossUserRepo"));
+    assert.ok(wsScript.includes("New-CrossUserGitEnv"));
     assert.equal(wsScript.includes("safe.directory=*"), false);
 
     const hygieneHostScript = decodePowerShell(calls[3]?.at(-1) ?? "");
@@ -117,6 +118,8 @@ describe("probe commands", () => {
     assert.ok(
       hygieneHostScript.includes(Buffer.from(JSON.stringify(vhdxRoots), "utf8").toString("base64")),
     );
+    assert.ok(hygieneHostScript.includes("$parsedVhdxRoots ="));
+    assert.ok(hygieneHostScript.includes("foreach ($xr in @($parsedVhdxRoots))"));
     assert.ok(hygieneHostScript.includes("Scan-VhdxDir"));
     assert.ok(hygieneHostScript.includes("ReparsePoint"));
 
@@ -124,7 +127,7 @@ describe("probe commands", () => {
     assert.ok(hygieneGoneScript.includes(`$reposRoot = 'X:\\ws\\${expectedEscaped}dir'`));
     assert.ok(hygieneGoneScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
     assert.ok(hygieneGoneScript.includes("$global:LASTEXITCODE = 1"));
-    assert.ok(hygieneGoneScript.includes("Test-SafeCrossUserRepo"));
+    assert.ok(hygieneGoneScript.includes("New-CrossUserGitEnv"));
     assert.equal(hygieneGoneScript.includes("safe.directory=*"), false);
   });
 

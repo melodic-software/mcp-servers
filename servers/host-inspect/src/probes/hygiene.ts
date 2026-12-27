@@ -1,6 +1,6 @@
 import { detectLocalOs, type TargetConfig, type TargetOs } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
-import { checkLocalCrossUserRepoSafety } from "./git-safety.ts";
+import { checkLocalCrossUserRepoSafety, withPrivateCrossUserGitDir } from "./git-safety.ts";
 import {
   checkLocalRepoConfig,
   type DiscoveryState,
@@ -514,21 +514,45 @@ interface LocalGoneContext {
   readonly allowCrossUser: boolean;
 }
 
+async function inspectLocalCrossUserGoneRepo(
+  repoPath: string,
+  ctx: LocalGoneContext,
+  acc: PosixGoneAccumulator,
+): Promise<void> {
+  const safety = await checkLocalCrossUserRepoSafety(repoPath);
+  if (!safety.safe) {
+    acc.skippedCount += 1;
+    return;
+  }
+  const gone = await withPrivateCrossUserGitDir(safety, ({ env, safeDir }) =>
+    probeLocalGoneBranches(repoPath, ctx.exec, ctx.timeoutMs, { safeDir, env }),
+  );
+  if (gone === undefined) {
+    acc.skippedCount += 1;
+    return;
+  }
+  if (!gone.ok) {
+    if (gone.accessDenied) acc.accessDeniedCount += 1;
+    else acc.failedCount += 1;
+    return;
+  }
+  acc.scannedCount += 1;
+  if (gone.count > 0) {
+    acc.totalGoneBranches += gone.count;
+    acc.repos.push({ path: repoPath, goneCount: gone.count });
+  }
+}
+
 async function inspectLocalGoneRepo(
   repoPath: string,
   ctx: LocalGoneContext,
   acc: PosixGoneAccumulator,
 ): Promise<void> {
-  let safeDir: string | undefined;
   if (ctx.allowCrossUser) {
-    const safety = await checkLocalCrossUserRepoSafety(repoPath);
-    if (!safety.safe) {
-      acc.skippedCount += 1;
-      return;
-    }
-    safeDir = safety.safeDir;
+    await inspectLocalCrossUserGoneRepo(repoPath, ctx, acc);
+    return;
   }
-  const cfg = await checkLocalRepoConfig(repoPath, ctx.exec, ctx.timeoutMs, safeDir);
+  const cfg = await checkLocalRepoConfig(repoPath, ctx.exec, ctx.timeoutMs);
   if (cfg.kind === "filter") {
     acc.skippedCount += 1;
     return;
@@ -541,7 +565,7 @@ async function inspectLocalGoneRepo(
     acc.failedCount += 1;
     return;
   }
-  const gone = await probeLocalGoneBranches(repoPath, ctx.exec, ctx.timeoutMs, safeDir);
+  const gone = await probeLocalGoneBranches(repoPath, ctx.exec, ctx.timeoutMs);
   if (!gone.ok) {
     if (gone.accessDenied) acc.accessDeniedCount += 1;
     else acc.failedCount += 1;

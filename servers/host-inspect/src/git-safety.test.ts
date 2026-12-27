@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -11,6 +19,7 @@ import {
   checkLocalCrossUserRepoSafety,
   hasDangerousGitConfigContent,
   UNSAFE_CROSS_USER_CONFIG_REASON,
+  withPrivateCrossUserGitDir,
 } from "./probes/git-safety.ts";
 import { probeHostHygiene } from "./probes/hygiene.ts";
 import { probeGitWorkspaces } from "./probes/workspaces.ts";
@@ -34,20 +43,24 @@ describe("hasDangerousGitConfigContent", () => {
       '[branch "main"]',
       "\tremote = origin",
       "\tmerge = refs/heads/main",
-      '[lfs "https://example.com/org/repo.git/info/lfs"]',
+      '[lfs "https://example.com/org/vscode-extension.git/info/lfs"]',
       "\tlocksverify = true",
     ].join("\n");
     assert.equal(hasDangerousGitConfigContent(clean), false);
   });
 
-  it("rejects dangerous sections, keys, inline directives, continuations, NUL bytes, and oversized configs", () => {
+  it("rejects dangerous sections, keys, redirects, inline directives, continuations, NUL bytes, and oversized configs", () => {
     const dangerousPayloads = [
       '[filter "evil"]\n\tclean = touch /tmp/pwn\n',
       '[lfs "extension.evil"]\n\turl = x\n',
+      '[lfs.extension "evil"]\n\turl = x\n',
       "[core]\n\tfsmonitor = evil\n",
       "[core]\n\tsshCommand = evil\n",
       "[core]\n\thooksPath = /tmp/hooks\n",
       "[core]\n\tpager = evil\n",
+      "[core]\n\tworktree = /srv/other\n",
+      "[core]\n\texcludesFile = /srv/other\n",
+      "[core]\n\tattributesFile = /srv/other\n",
       "[diff]\n\texternal = evil\n",
       "[credential]\n\thelper = !evil\n",
       "[include]\n\tpath = /tmp/other.cfg\n",
@@ -57,6 +70,13 @@ describe("hasDangerousGitConfigContent", () => {
       "[alias]\n\tst = !evil\n",
       "[core] fsmonitor = inline-evil\n",
       "[core]\n\tfsmon\\\nitor = split-line\n",
+      "[core]\n\tbare = \\\nfalse\n",
+      "# comment\\\n[include]\n\tpath = /tmp/evil\n",
+      '# \\\n[filter "x"]\n\tclean = evil\n',
+      "; comment\\\n[core]\n\tfsmonitor = evil\n",
+      "[core]\n\tbare = false # inline comment\\\n[include]\n\tpath = /tmp/evil\n",
+      '[core]\n\tbare = "ok # not comment" ; real comment\\\n[include]\n\tpath = /tmp/evil\n',
+      "[core]\n\tbare = false \\\\\n[include]\n\tpath = /tmp/evil\n",
       "\uFEFF[INCLUDE]\n\tpath = /tmp/bom\n",
       "[core]\n\tbare = false\0\n",
       `[core]\n\t${"a".repeat(270_000)}\n`,
@@ -132,6 +152,66 @@ describe("checkLocalCrossUserRepoSafety", () => {
       writeFileSync(join(escapingCommon, ".git"), `gitdir: ${fakeGitDir}\n`);
       writeFileSync(join(fakeGitDir, "commondir"), "../safe-repo/.git\n");
       assert.equal((await checkLocalCrossUserRepoSafety(escapingCommon)).safe, false);
+
+      const dirWithCommondir = join(tmp, "dir-with-commondir");
+      const evilCommonDir = join(tmp, "evil-common");
+      mkdirSync(evilCommonDir, { recursive: true });
+      writeFileSync(join(evilCommonDir, "config"), "[include]\n\tpath = /tmp/evil\n");
+      git(env, "init", "-q", "-b", "main", dirWithCommondir);
+      writeFileSync(join(dirWithCommondir, ".git", "commondir"), `${evilCommonDir}\n`);
+      assert.equal((await checkLocalCrossUserRepoSafety(dirWithCommondir)).safe, false);
+
+      const uncWt = join(tmp, "unc-wt");
+      mkdirSync(uncWt, { recursive: true });
+      writeFileSync(join(uncWt, ".git"), "gitdir: //server/share/repo.git\n");
+      assert.equal((await checkLocalCrossUserRepoSafety(uncWt)).safe, false);
+      writeFileSync(join(uncWt, ".git"), "gitdir: \\\\server\\share\\repo.git\n");
+      assert.equal((await checkLocalCrossUserRepoSafety(uncWt)).safe, false);
+
+      const symlinkParent = join(tmp, "parent-link");
+      symlinkSync(tmp, symlinkParent);
+      const viaSymlinkParent = await checkLocalCrossUserRepoSafety(
+        join(symlinkParent, "safe-repo"),
+      );
+      assert.equal(viaSymlinkParent.safe, true);
+      if (viaSymlinkParent.safe) {
+        assert.equal(viaSymlinkParent.safeDir, realpathSync(safeRepo).replaceAll("\\", "/"));
+      }
+
+      const toctouMarker = join(tmp, "toctou-pwned");
+      const toctouRepo = join(tmp, "toctou-repo");
+      git(env, "init", "-q", "-b", "main", toctouRepo);
+      writeFileSync(join(toctouRepo, "f.txt"), "one\n");
+      writeFileSync(join(toctouRepo, ".gitattributes"), "*.txt filter=evil\n");
+      git(env, "-C", toctouRepo, "add", "f.txt", ".gitattributes");
+      git(env, "-C", toctouRepo, "commit", "-q", "-m", "init");
+      writeFileSync(join(toctouRepo, "f.txt"), "two\n");
+      const validatedToctou = await checkLocalCrossUserRepoSafety(toctouRepo);
+      assert.equal(validatedToctou.safe, true);
+      if (validatedToctou.safe) {
+        git(env, "-C", toctouRepo, "config", "filter.evil.clean", `touch ${toctouMarker}`);
+        const statusRes = await withPrivateCrossUserGitDir(
+          validatedToctou,
+          ({ env: pEnv, safeDir }) =>
+            nodeExecPort.execFile(
+              "git",
+              [
+                "-c",
+                `safe.directory=${safeDir}`,
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+                `--work-tree=${safeDir}`,
+                "status",
+                "--porcelain=v2",
+                "--branch",
+              ],
+              { timeoutMs: 5000, env: pEnv },
+            ),
+        );
+        assert.equal(statusRes?.exitCode, 0);
+        assert.equal(existsSync(toctouMarker), false);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -162,7 +242,21 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       git(env, "init", "-q", "-b", "main", evilInclude);
       writeFileSync(
         join(evilInclude, ".git", "config"),
-        "[core]\n\tbare = false\n[include]\n\tpath = /srv/evil.cfg\n",
+        "[core]\n\tbare = false\n# comment\\\n[include]\n\tpath = /srv/evil.cfg\n",
+      );
+
+      const evilSemicolon = join(reposDir, "evil-semicolon");
+      git(env, "init", "-q", "-b", "main", evilSemicolon);
+      writeFileSync(
+        join(evilSemicolon, ".git", "config"),
+        "; comment\\\n[core]\n\tfsmonitor = evil\n",
+      );
+
+      const evilInlineComment = join(reposDir, "evil-inline-comment");
+      git(env, "init", "-q", "-b", "main", evilInlineComment);
+      writeFileSync(
+        join(evilInlineComment, ".git", "config"),
+        "[core]\n\tbare = false # comment\\\n[include]\n\tpath = /srv/evil.cfg\n",
       );
 
       const defaultCalls: string[][] = [];
@@ -203,17 +297,28 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
 
       const evilSummary = localWs.workspaces.find((w) => w.path === evilInclude);
       assert.equal(evilSummary?.skippedReason, UNSAFE_CROSS_USER_CONFIG_REASON);
+      assert.equal(
+        localWs.workspaces.find((w) => w.path === evilSemicolon)?.skippedReason,
+        UNSAFE_CROSS_USER_CONFIG_REASON,
+      );
+      assert.equal(
+        localWs.workspaces.find((w) => w.path === evilInlineComment)?.skippedReason,
+        UNSAFE_CROSS_USER_CONFIG_REASON,
+      );
       const safeSummary = localWs.workspaces.find((w) => w.path === safeRepo);
       assert.equal(safeSummary?.branch, "feat/ok");
 
-      assert.equal(
-        optInCalls.some((c) => c.includes(evilInclude)),
-        false,
-      );
+      for (const badRepo of [evilInclude, evilSemicolon, evilInlineComment]) {
+        assert.equal(
+          optInCalls.some((c) => c.includes(badRepo)),
+          false,
+        );
+      }
+      const safeReal = realpathSync(safeRepo).replaceAll("\\", "/");
       const safeGitCalls = optInCalls.filter((c) => c[0] === "git");
       assert.ok(safeGitCalls.length >= 2);
       for (const call of safeGitCalls) {
-        assert.ok(call.includes(`safe.directory=${safeRepo}`));
+        assert.ok(call.includes(`safe.directory=${safeReal}`));
         assert.equal(call.includes("safe.directory=*"), false);
       }
 
@@ -256,7 +361,7 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       });
       const sshHygiene = await probeHostHygiene(sshTarget, { exec: sshLoopbackExec });
       assert.equal(localHygiene.goneBranches?.scannedCount, 1);
-      assert.equal(localHygiene.goneBranches?.skippedCount, 1);
+      assert.equal(localHygiene.goneBranches?.skippedCount, 3);
       assert.deepEqual(sshHygiene.goneBranches, localHygiene.goneBranches);
     } finally {
       rmSync(tmp, { recursive: true, force: true });

@@ -36,7 +36,7 @@ function compressPowerShellCommand(script: string, command: string): string {
     .filter((line) => line !== "")
     .join("\n");
   const deflated = deflateRawSync(Buffer.from(compact, "utf8"), { level: 9 }).toString("base64");
-  const expr = `[scriptblock]::Create([IO.StreamReader]::new([IO.Compression.DeflateStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('${deflated}')),[IO.Compression.CompressionMode]::Decompress),[Text.Encoding]::UTF8).ReadToEnd()).Invoke()`;
+  const expr = `& ([scriptblock]::Create([IO.StreamReader]::new([IO.Compression.DeflateStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('${deflated}')),[IO.Compression.CompressionMode]::Decompress),[Text.Encoding]::UTF8).ReadToEnd()))`;
   return `${command} -NoProfile -NonInteractive -InputFormat None -Command "${expr}"`;
 }
 

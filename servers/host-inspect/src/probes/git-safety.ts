@@ -1,5 +1,16 @@
 import type { Stats } from "node:fs";
-import { lstat, readFile } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
 import { join, resolve, sep } from "node:path";
 
 export const UNSAFE_CROSS_USER_CONFIG_REASON =
@@ -7,41 +18,126 @@ export const UNSAFE_CROSS_USER_CONFIG_REASON =
 
 const MAX_CONFIG_BYTES = 262_144;
 const MAX_POINTER_BYTES = 4096;
+const MAX_PACKED_REFS_BYTES = 16 * 1024 * 1024;
 const PARENT_TRAVERSAL_PATTERN = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+const UNC_PREFIX_PATTERN = /^(?:\/\/|\\\\)/;
 
 const DANGEROUS_SECTION_PATTERN =
   /^\[\s*(?:filter|include|includeif|credential|alias|difftool|mergetool|gpg|pager|uploadpack|receivepack)(?:[\s"\].]|$)/i;
-const DANGEROUS_LFS_SECTION_PATTERN = /^\[\s*lfs\b.*extension/i;
+const DANGEROUS_LFS_SECTION_PATTERN = /^\[\s*lfs(?:\s*\.\s*|\s+")extension(?:[."\]]|\s|$)/i;
 const DANGEROUS_KEY_PATTERN =
-  /^(?:[a-z0-9.-]*\.)?(?:fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper)$/i;
+  /^(?:[a-z0-9.-]*\.)?(?:fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper|worktree|excludesfile|attributesfile)$/i;
 const DANGEROUS_LFS_KEY_PATTERN = /(?:^|\.)lfs\.extension(?:\.|$)/i;
 
-function isDangerousConfigLine(trimmed: string): boolean {
-  if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith(";")) {
-    return false;
+type AllowedSection = "core" | "extensions" | "remote" | "branch" | "other";
+
+const ALLOWED_KEYS_BY_SECTION: Readonly<
+  Record<Exclude<AllowedSection, "other">, ReadonlySet<string>>
+> = {
+  core: new Set([
+    "repositoryformatversion",
+    "filemode",
+    "bare",
+    "logallrefupdates",
+    "ignorecase",
+    "precomposeunicode",
+    "autocrlf",
+    "symlinks",
+    "eol",
+    "safecrlf",
+    "quotepath",
+    "longpaths",
+  ]),
+  extensions: new Set(["objectformat", "refstorage"]),
+  remote: new Set(["url", "fetch"]),
+  branch: new Set(["remote", "merge"]),
+};
+
+function stripCommentAndCheckContinuation(
+  phys: string,
+): { readonly ok: true; readonly text: string } | { readonly ok: false } {
+  let inQuote = false;
+  let out = "";
+  for (let i = 0; i < phys.length; i += 1) {
+    const ch = phys[i];
+    if (ch === "\\") {
+      if (i + 1 < phys.length) {
+        out += `\\${phys[i + 1]}`;
+        i += 1;
+        continue;
+      }
+      return { ok: false };
+    }
+    if (!inQuote && (ch === "#" || ch === ";")) {
+      return { ok: true, text: out };
+    }
+    if (ch === '"') {
+      inQuote = !inQuote;
+    }
+    out += ch;
   }
+  return { ok: true, text: out };
+}
+
+function classifySafeSection(header: string): AllowedSection | undefined {
+  if (DANGEROUS_SECTION_PATTERN.test(header) || DANGEROUS_LFS_SECTION_PATTERN.test(header)) {
+    return undefined;
+  }
+  if (/^\[\s*core\s*\]$/i.test(header)) return "core";
+  if (/^\[\s*extensions\s*\]$/i.test(header)) return "extensions";
+  if (/^\[\s*remote\s+"[^"]+"\s*\]$/i.test(header)) return "remote";
+  if (/^\[\s*branch\s+"[^"]+"\s*\]$/i.test(header)) return "branch";
+  return "other";
+}
+
+function validateAndSanitizePart(
+  trimmed: string,
+  state: { section: AllowedSection; readonly out: string[] },
+): boolean {
+  if (trimmed === "") return true;
   if (trimmed.startsWith("[")) {
-    return DANGEROUS_SECTION_PATTERN.test(trimmed) || DANGEROUS_LFS_SECTION_PATTERN.test(trimmed);
+    const next = classifySafeSection(trimmed);
+    if (next === undefined) return false;
+    state.section = next;
+    if (next !== "other") {
+      state.out.push(trimmed);
+    }
+    return true;
   }
   const eqIndex = trimmed.indexOf("=");
   const key = (eqIndex >= 0 ? trimmed.slice(0, eqIndex) : trimmed).trim();
-  return DANGEROUS_KEY_PATTERN.test(key) || DANGEROUS_LFS_KEY_PATTERN.test(key);
+  if (DANGEROUS_KEY_PATTERN.test(key) || DANGEROUS_LFS_KEY_PATTERN.test(key)) {
+    return false;
+  }
+  if (state.section !== "other" && ALLOWED_KEYS_BY_SECTION[state.section].has(key.toLowerCase())) {
+    state.out.push(`\t${trimmed}`);
+  }
+  return true;
+}
+
+function sanitizeCrossUserGitConfig(raw: string): string | undefined {
+  if (raw.includes("\0") || Buffer.byteLength(raw, "utf8") > MAX_CONFIG_BYTES) {
+    return undefined;
+  }
+  const state: { section: AllowedSection; readonly out: string[] } = {
+    section: "other",
+    out: [],
+  };
+  for (const phys of raw.replace(/^\uFEFF/, "").split(/\r?\n/)) {
+    const stripped = stripCommentAndCheckContinuation(phys);
+    if (!stripped.ok) return undefined;
+    const splitSections = stripped.text.replace(/\](?=[^\r\n])/g, "]\n");
+    for (const part of splitSections.split("\n")) {
+      if (!validateAndSanitizePart(part.trim(), state)) {
+        return undefined;
+      }
+    }
+  }
+  return `${state.out.join("\n")}\n`;
 }
 
 export function hasDangerousGitConfigContent(raw: string): boolean {
-  if (raw.includes("\0") || Buffer.byteLength(raw, "utf8") > MAX_CONFIG_BYTES) {
-    return true;
-  }
-  const normalized = raw
-    .replace(/^\uFEFF/, "")
-    .replace(/\\\r?\n/g, "")
-    .replace(/\](?=[^\r\n])/g, "]\n");
-  for (const line of normalized.split(/\r?\n/)) {
-    if (isDangerousConfigLine(line.trim())) {
-      return true;
-    }
-  }
-  return false;
+  return sanitizeCrossUserGitConfig(raw) === undefined;
 }
 
 async function safeLstat(targetPath: string): Promise<Stats | undefined> {
@@ -52,19 +148,23 @@ async function safeLstat(targetPath: string): Promise<Stats | undefined> {
   }
 }
 
-async function inspectPlainConfigFile(filePath: string, required: boolean): Promise<boolean> {
+async function readAndSanitizeConfigFile(
+  filePath: string,
+  required: boolean,
+): Promise<{ readonly ok: true; readonly sanitized?: string } | { readonly ok: false }> {
   const st = await safeLstat(filePath);
   if (st === undefined) {
-    return !required;
+    return required ? { ok: false } : { ok: true };
   }
   if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_CONFIG_BYTES) {
-    return false;
+    return { ok: false };
   }
   try {
     const content = await readFile(filePath, "utf8");
-    return !hasDangerousGitConfigContent(content);
+    const sanitized = sanitizeCrossUserGitConfig(content);
+    return sanitized === undefined ? { ok: false } : { ok: true, sanitized };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
@@ -84,7 +184,7 @@ async function readSmallPointerFile(filePath: string): Promise<string | undefine
 async function resolveWorktreeGitDirs(
   repoPath: string,
 ): Promise<
-  | { readonly ok: true; readonly gitDir: string; readonly commonDir?: string | undefined }
+  | { readonly ok: true; readonly gitDir: string; readonly commonDir: string }
   | { readonly ok: false }
 > {
   const rawPointer = await readSmallPointerFile(join(repoPath, ".git"));
@@ -93,7 +193,12 @@ async function resolveWorktreeGitDirs(
   }
   const match = /^gitdir:\s*(.+)$/.exec(rawPointer);
   const rawTarget = match?.[1]?.trim();
-  if (rawTarget === undefined || rawTarget === "" || PARENT_TRAVERSAL_PATTERN.test(rawTarget)) {
+  if (
+    rawTarget === undefined ||
+    rawTarget === "" ||
+    UNC_PREFIX_PATTERN.test(rawTarget) ||
+    PARENT_TRAVERSAL_PATTERN.test(rawTarget)
+  ) {
     return { ok: false };
   }
   const gitDir = resolve(repoPath, rawTarget);
@@ -105,7 +210,7 @@ async function resolveWorktreeGitDirs(
   const commonFile = join(gitDir, "commondir");
   const commonStat = await safeLstat(commonFile);
   if (commonStat === undefined) {
-    return { ok: true, gitDir };
+    return { ok: true, gitDir, commonDir: gitDir };
   }
   const rawCommon = await readSmallPointerFile(commonFile);
   if (rawCommon === undefined || rawCommon === "" || /[\r\n]/.test(rawCommon)) {
@@ -127,14 +232,32 @@ async function resolveWorktreeGitDirs(
   return { ok: true, gitDir, commonDir };
 }
 
-function normalizeSafeDirectory(repoPath: string): string {
-  const normalized = resolve(repoPath).replaceAll("\\", "/").replace(/\/+$/, "");
-  return normalized === "" ? "/" : normalized;
+async function resolveSafeDirectoryRealpath(repoPath: string): Promise<string | undefined> {
+  try {
+    const physical = await realpath(repoPath);
+    const normalized = physical.replaceAll("\\", "/").replace(/\/+$/, "");
+    return normalized === "" ? "/" : normalized;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ValidatedCrossUserRepo {
+  readonly safe: true;
+  readonly safeDir: string;
+  readonly gitDir: string;
+  readonly commonDir: string;
+  readonly sanitizedConfig: string;
 }
 
 export async function checkLocalCrossUserRepoSafety(
   repoPath: string,
-): Promise<{ readonly safe: true; readonly safeDir: string } | { readonly safe: false }> {
+): Promise<ValidatedCrossUserRepo | { readonly safe: false }> {
+  const safeDir = await resolveSafeDirectoryRealpath(repoPath);
+  if (safeDir === undefined) {
+    return { safe: false };
+  }
+
   const gitPath = join(repoPath, ".git");
   const gitStat = await safeLstat(gitPath);
   if (gitStat === undefined || gitStat.isSymbolicLink()) {
@@ -142,12 +265,21 @@ export async function checkLocalCrossUserRepoSafety(
   }
 
   if (gitStat.isDirectory()) {
-    const mainSafe = await inspectPlainConfigFile(join(gitPath, "config"), true);
-    const wtSafe = await inspectPlainConfigFile(join(gitPath, "config.worktree"), false);
-    if (!mainSafe || !wtSafe) {
+    if ((await safeLstat(join(gitPath, "commondir"))) !== undefined) {
       return { safe: false };
     }
-    return { safe: true, safeDir: normalizeSafeDirectory(repoPath) };
+    const mainCfg = await readAndSanitizeConfigFile(join(gitPath, "config"), true);
+    const wtCfg = await readAndSanitizeConfigFile(join(gitPath, "config.worktree"), false);
+    if (!mainCfg.ok || mainCfg.sanitized === undefined || !wtCfg.ok) {
+      return { safe: false };
+    }
+    return {
+      safe: true,
+      safeDir,
+      gitDir: gitPath,
+      commonDir: gitPath,
+      sanitizedConfig: mainCfg.sanitized,
+    };
   }
 
   if (!gitStat.isFile()) {
@@ -158,54 +290,167 @@ export async function checkLocalCrossUserRepoSafety(
   if (!resolved.ok) {
     return { safe: false };
   }
-  const gitCfgSafe = await inspectPlainConfigFile(
-    join(resolved.gitDir, "config"),
-    resolved.commonDir === undefined,
-  );
-  const wtCfgSafe = await inspectPlainConfigFile(join(resolved.gitDir, "config.worktree"), false);
-  const commonCfgSafe =
-    resolved.commonDir === undefined
-      ? true
-      : await inspectPlainConfigFile(join(resolved.commonDir, "config"), true);
-  if (!gitCfgSafe || !wtCfgSafe || !commonCfgSafe) {
+  const hasSeparateCommon = resolved.commonDir !== resolved.gitDir;
+  const commonCfg = await readAndSanitizeConfigFile(join(resolved.commonDir, "config"), true);
+  const gitCfg = hasSeparateCommon
+    ? await readAndSanitizeConfigFile(join(resolved.gitDir, "config"), false)
+    : { ok: true as const };
+  const wtCfg = await readAndSanitizeConfigFile(join(resolved.gitDir, "config.worktree"), false);
+  if (!commonCfg.ok || commonCfg.sanitized === undefined || !gitCfg.ok || !wtCfg.ok) {
     return { safe: false };
   }
-  return { safe: true, safeDir: normalizeSafeDirectory(repoPath) };
+  return {
+    safe: true,
+    safeDir,
+    gitDir: resolved.gitDir,
+    commonDir: resolved.commonDir,
+    sanitizedConfig: commonCfg.sanitized,
+  };
+}
+
+export interface PrivateGitEnv {
+  readonly env: Readonly<Record<string, string>>;
+  readonly safeDir: string;
+}
+
+async function linkOptionalSubdir(
+  source: string,
+  dest: string,
+  required: boolean,
+): Promise<boolean> {
+  const st = await safeLstat(source);
+  if (st === undefined) return !required;
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  await symlink(source, dest, process.platform === "win32" ? "junction" : "dir");
+  return true;
+}
+
+export async function withPrivateCrossUserGitDir<T>(
+  validated: ValidatedCrossUserRepo,
+  run: (ctx: PrivateGitEnv) => Promise<T>,
+): Promise<T | undefined> {
+  const headStat = await safeLstat(join(validated.gitDir, "HEAD"));
+  const objStat = await safeLstat(join(validated.commonDir, "objects"));
+  if (
+    headStat === undefined ||
+    headStat.isSymbolicLink() ||
+    !headStat.isFile() ||
+    headStat.size > MAX_POINTER_BYTES ||
+    objStat === undefined ||
+    objStat.isSymbolicLink() ||
+    !objStat.isDirectory()
+  ) {
+    return undefined;
+  }
+
+  const indexSource = join(validated.gitDir, "index");
+  const indexStat = await safeLstat(indexSource);
+  if (indexStat !== undefined && (indexStat.isSymbolicLink() || !indexStat.isFile())) {
+    return undefined;
+  }
+
+  const privDir = await mkdtemp(join(os.tmpdir(), "host-inspect-git-"));
+  try {
+    if (process.platform !== "win32") {
+      await chmod(privDir, 0o700);
+    }
+    await writeFile(join(privDir, "config"), validated.sanitizedConfig, "utf8");
+    await copyFile(join(validated.gitDir, "HEAD"), join(privDir, "HEAD"));
+
+    const packedSource = join(validated.commonDir, "packed-refs");
+    const packedStat = await safeLstat(packedSource);
+    if (packedStat !== undefined) {
+      if (
+        packedStat.isSymbolicLink() ||
+        !packedStat.isFile() ||
+        packedStat.size > MAX_PACKED_REFS_BYTES
+      ) {
+        return undefined;
+      }
+      await copyFile(packedSource, join(privDir, "packed-refs"));
+    }
+
+    const refsOk = await linkOptionalSubdir(
+      join(validated.commonDir, "refs"),
+      join(privDir, "refs"),
+      true,
+    );
+    const wtsOk = await linkOptionalSubdir(
+      join(validated.commonDir, "worktrees"),
+      join(privDir, "worktrees"),
+      false,
+    );
+    if (!refsOk || !wtsOk) {
+      return undefined;
+    }
+
+    const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
+    const env: Record<string, string> = {
+      GIT_NO_LAZY_FETCH: "1",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: nullDevice,
+      GIT_DIR: privDir,
+      GIT_OBJECT_DIRECTORY: join(validated.commonDir, "objects"),
+      GIT_INDEX_FILE: indexStat === undefined ? join(privDir, "index") : indexSource,
+    };
+    return await run({ env, safeDir: validated.safeDir });
+  } finally {
+    await rm(privDir, { recursive: true, force: true });
+  }
 }
 
 export function buildPosixCrossUserGuardSnippet(): string {
   const awkCheck = [
-    'BEGIN{bad=0; buf=""}',
+    'BEGIN{bad=0; sec="other"}',
     "{",
     '  sub(/\\r$/, "")',
     '  if (NR==1) sub(/^\\357\\273\\277/, "")',
-    '  if (sub(/\\\\$/, "")) { buf = buf $0; next }',
-    '  line = buf $0; buf = ""',
-    '  gsub(/\\]/, "]\\n", line)',
-    '  n = split(line, arr, "\\n")',
-    "  for (i=1; i<=n; i++) {",
-    '    s = arr[i]; sub(/^[ \\t]+/, "", s); sub(/[ \\t]+$/, "", s)',
-    '    if (s == "" || s ~ /^[#;]/) continue',
+    '  out=""; inq=0; len=length($0)',
+    "  for (i=1; i<=len; i++) {",
+    "    ch = substr($0, i, 1)",
+    '    if (ch == "\\\\") {',
+    "      if (i < len) { out = out ch substr($0, i+1, 1); i++; continue }",
+    "      bad=1; exit 1",
+    "    }",
+    '    if (!inq && (ch == "#" || ch == ";")) break',
+    '    if (ch == "\\"") inq = !inq',
+    "    out = out ch",
+    "  }",
+    '  gsub(/\\]/, "]\\n", out)',
+    '  n = split(out, arr, "\\n")',
+    "  for (j=1; j<=n; j++) {",
+    '    s = arr[j]; sub(/^[ \\t]+/, "", s); sub(/[ \\t]+$/, "", s)',
+    '    if (s == "") continue',
     "    ls = tolower(s)",
     '    if (substr(ls, 1, 1) == "[") {',
-    '      if (ls ~ /^\\[[ \\t]*(filter|include|includeif|credential|alias|difftool|mergetool|gpg|pager|uploadpack|receivepack)([ \\t"\\].]|$)/ || ls ~ /^\\[[ \\t]*lfs([^a-z0-9_]|$).*extension/) { bad=1; exit 1 }',
+    '      if (ls ~ /^\\[[ \\t]*(filter|include|includeif|credential|alias|difftool|mergetool|gpg|pager|uploadpack|receivepack)([ \\t"\\].]|$)/ || ls ~ /^\\[[ \\t]*lfs([ \\t]*\\.[ \\t]*|[ \\t]+")extension([."\\]]|[ \\t]|$)/) { bad=1; exit 1 }',
+    '      if (ls ~ /^\\[[ \\t]*core[ \\t]*\\]$/) { sec="core"; if (emit) print s }',
+    '      else if (ls ~ /^\\[[ \\t]*extensions[ \\t]*\\]$/) { sec="extensions"; if (emit) print s }',
+    '      else if (ls ~ /^\\[[ \\t]*remote[ \\t]+"[^"]+"[ \\t]*\\]$/) { sec="remote"; if (emit) print s }',
+    '      else if (ls ~ /^\\[[ \\t]*branch[ \\t]+"[^"]+"[ \\t]*\\]$/) { sec="branch"; if (emit) print s }',
+    '      else { sec="other" }',
     "      continue",
     "    }",
     '    k = ls; sub(/=.*/, "", k); sub(/[ \\t]+$/, "", k)',
-    "    if (k ~ /^([a-z0-9.-]*\\.)?(fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper)$/ || k ~ /(^|\\.)lfs\\.extension(\\.|$)/) { bad=1; exit 1 }",
+    "    if (k ~ /^([a-z0-9.-]*\\.)?(fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper|worktree|excludesfile|attributesfile)$/ || k ~ /(^|\\.)lfs\\.extension(\\.|$)/) { bad=1; exit 1 }",
+    '    if (emit && ((sec=="core" && k ~ /^(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks|eol|safecrlf|quotepath|longpaths)$/) || (sec=="extensions" && k ~ /^(objectformat|refstorage)$/) || (sec=="remote" && k ~ /^(url|fetch)$/) || (sec=="branch" && k ~ /^(remote|merge)$/))) { print "\\t" s }',
     "  }",
     "}",
-    'END{if (buf != "" || bad) exit 1}',
+    "END{if (bad) exit 1}",
   ].join("\n");
 
   return [
     "check_cfg_file() {",
-    '  f="$1" req="$2"',
+    '  f="$1" req="$2" dest="$3"',
     '  if [ ! -e "$f" ] && [ ! -L "$f" ]; then [ "$req" = "0" ] && return 0 || return 1; fi',
     '  [ ! -L "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1',
     `  sz="$(wc -c < "$f" 2>/dev/null || echo 999999)"; [ "$sz" -le ${MAX_CONFIG_BYTES} ] || return 1`,
     '  LC_ALL=C tr -d "\\000" < "$f" | wc -c | awk -v s="$sz" \'$1 != s { exit 1 }\' || return 1',
-    `  LC_ALL=C awk '${awkCheck}' "$f" || return 1`,
+    '  if [ -n "$dest" ]; then',
+    `    LC_ALL=C awk -v emit=1 '${awkCheck}' "$f" > "$dest" || return 1`,
+    "  else",
+    `    LC_ALL=C awk -v emit=0 '${awkCheck}' "$f" || return 1`,
+    "  fi",
     "}",
     "read_ptr_line() {",
     '  pf="$1"',
@@ -216,103 +461,207 @@ export function buildPosixCrossUserGuardSnippet(): string {
     '  [ "$lcnt" -eq 1 ] || return 1',
     '  head -n 1 "$pf" | tr -d "\\r"',
     "}",
-    "check_cross_user_repo() {",
-    '  rd="$1"',
+    "prepare_cross_user_gitdir() {",
+    '  rd="$1" priv="$2"',
     '  [ ! -L "$rd/.git" ] || return 1',
     '  if [ -d "$rd/.git" ]; then',
-    '    check_cfg_file "$rd/.git/config" 1 || return 1',
-    '    check_cfg_file "$rd/.git/config.worktree" 0 || return 1',
-    "    return 0",
-    "  fi",
-    '  gd_line="$(read_ptr_line "$rd/.git")" || return 1',
-    '  case "$gd_line" in gitdir:*) ;; *) return 1 ;; esac',
-    '  raw_gd="$(printf "%s" "$gd_line" | sed \'s/^gitdir:[[:space:]]*//; s/[[:space:]]*$//\')"',
-    '  [ -n "$raw_gd" ] || return 1',
-    '  case "/$raw_gd/" in *"/../"*) return 1 ;; esac',
-    '  case "$raw_gd" in /*) gd="$raw_gd" ;; *) gd="$rd/$raw_gd" ;; esac',
-    '  [ ! -L "$gd" ] && [ -d "$gd" ] || return 1',
-    '  if [ -e "$gd/commondir" ] || [ -L "$gd/commondir" ]; then',
-    '    raw_cm="$(read_ptr_line "$gd/commondir")" || return 1',
-    '    [ -n "$raw_cm" ] || return 1',
-    '    gd_abs="$(cd "$gd" 2>/dev/null && pwd -P)" || return 1',
-    '    cm_abs="$(cd "$gd" 2>/dev/null && cd "$raw_cm" 2>/dev/null && pwd -P)" || return 1',
-    '    case "$gd_abs" in "$cm_abs"/*) ;; *) return 1 ;; esac',
-    '    [ ! -L "$cm_abs" ] && [ -d "$cm_abs" ] || return 1',
-    '    check_cfg_file "$cm_abs/config" 1 || return 1',
-    '    check_cfg_file "$gd/config" 0 || return 1',
-    '    check_cfg_file "$gd/config.worktree" 0 || return 1',
+    '    [ ! -e "$rd/.git/commondir" ] && [ ! -L "$rd/.git/commondir" ] || return 1',
+    '    gd="$rd/.git"; cm="$rd/.git"',
+    '    check_cfg_file "$cm/config" 1 "$priv/config" || return 1',
+    '    check_cfg_file "$gd/config.worktree" 0 "" || return 1',
     "  else",
-    '    check_cfg_file "$gd/config" 1 || return 1',
-    '    check_cfg_file "$gd/config.worktree" 0 || return 1',
+    '    gd_line="$(read_ptr_line "$rd/.git")" || return 1',
+    '    case "$gd_line" in gitdir:*) ;; *) return 1 ;; esac',
+    '    raw_gd="$(printf "%s" "$gd_line" | sed \'s/^gitdir:[[:space:]]*//; s/[[:space:]]*$//\')"',
+    '    [ -n "$raw_gd" ] || return 1',
+    '    case "$raw_gd" in //* | \\\\\\\\*) return 1 ;; esac',
+    '    case "/$raw_gd/" in *"/../"*) return 1 ;; esac',
+    '    case "$raw_gd" in /*) gd="$raw_gd" ;; *) gd="$rd/$raw_gd" ;; esac',
+    '    [ ! -L "$gd" ] && [ -d "$gd" ] || return 1',
+    '    if [ -e "$gd/commondir" ] || [ -L "$gd/commondir" ]; then',
+    '      raw_cm="$(read_ptr_line "$gd/commondir")" || return 1',
+    '      [ -n "$raw_cm" ] || return 1',
+    '      gd_abs="$(cd "$gd" 2>/dev/null && pwd -P)" || return 1',
+    '      cm_abs="$(cd "$gd" 2>/dev/null && cd "$raw_cm" 2>/dev/null && pwd -P)" || return 1',
+    '      case "$gd_abs" in "$cm_abs"/*) ;; *) return 1 ;; esac',
+    '      [ ! -L "$cm_abs" ] && [ -d "$cm_abs" ] || return 1',
+    '      cm="$cm_abs"',
+    '      check_cfg_file "$cm/config" 1 "$priv/config" || return 1',
+    '      check_cfg_file "$gd/config" 0 "" || return 1',
+    '      check_cfg_file "$gd/config.worktree" 0 "" || return 1',
+    "    else",
+    '      cm="$gd"',
+    '      check_cfg_file "$cm/config" 1 "$priv/config" || return 1',
+    '      check_cfg_file "$gd/config.worktree" 0 "" || return 1',
+    "    fi",
     "  fi",
+    '  [ ! -L "$gd/HEAD" ] && [ -f "$gd/HEAD" ] && [ -r "$gd/HEAD" ] || return 1',
+    '  [ ! -L "$cm/objects" ] && [ -d "$cm/objects" ] && [ ! -L "$cm/refs" ] && [ -d "$cm/refs" ] || return 1',
+    '  cp "$gd/HEAD" "$priv/HEAD" 2>/dev/null || return 1',
+    '  ln -s "$cm/refs" "$priv/refs" 2>/dev/null || return 1',
+    '  if [ -e "$cm/packed-refs" ] || [ -L "$cm/packed-refs" ]; then',
+    '    [ ! -L "$cm/packed-refs" ] && [ -f "$cm/packed-refs" ] || return 1',
+    '    cp "$cm/packed-refs" "$priv/packed-refs" 2>/dev/null || return 1',
+    "  fi",
+    '  if [ -e "$cm/worktrees" ] || [ -L "$cm/worktrees" ]; then',
+    '    [ ! -L "$cm/worktrees" ] && [ -d "$cm/worktrees" ] || return 1',
+    '    ln -s "$cm/worktrees" "$priv/worktrees" 2>/dev/null || return 1',
+    "  fi",
+    '  if [ -e "$gd/index" ] || [ -L "$gd/index" ]; then',
+    '    [ ! -L "$gd/index" ] && [ -f "$gd/index" ] || return 1',
+    '    XU_INDEX="$gd/index"',
+    "  else",
+    '    XU_INDEX="$priv/index"',
+    "  fi",
+    '  XU_OBJECTS="$cm/objects"',
     "}",
   ].join("\n");
 }
 
 export function buildWindowsCrossUserGuardSnippet(): string {
   return `
-function Test-PlainGitConfig([string]$filePath, [bool]$required) {
-  if (-not (Test-Path -LiteralPath $filePath)) { return (-not $required) }
+$script:rpAttr = [IO.FileAttributes]::ReparsePoint
+function Get-NoLink([string]$p, [bool]$isDir) {
+  $i = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+  if (($i.Attributes -band $script:rpAttr) -or ($i.PSIsContainer -ne $isDir)) { return $null }
+  return $i
+}
+function Read-SafePlainCfg([string]$filePath, [bool]$required) {
+  if (-not (Test-Path -LiteralPath $filePath)) { return $(if ($required) { $null } else { '' }) }
   try {
-    $fi = Get-Item -LiteralPath $filePath -Force -ErrorAction Stop
-    if ($fi.PSIsContainer -or ($fi.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $fi.Length -gt ${MAX_CONFIG_BYTES}) { return $false }
+    $fi = Get-NoLink $filePath $false
+    if ($null -eq $fi -or $fi.Length -gt ${MAX_CONFIG_BYTES}) { return $null }
     $bytes = [IO.File]::ReadAllBytes($fi.FullName)
-    if ($bytes -contains [byte]0) { return $false }
+    if ($bytes -contains [byte]0) { return $null }
     $txt = [Text.Encoding]::UTF8.GetString($bytes)
     if ($txt.Length -gt 0 -and $txt[0] -eq [char]0xFEFF) { $txt = $txt.Substring(1) }
-    $txt = [regex]::Replace($txt, '\\\\\\r?\\n', '')
-    $txt = [regex]::Replace($txt, '\\](?=[^\\r\\n])', "]\`n")
-    foreach ($ln in ($txt -split '\\r?\\n')) {
-      $t = $ln.Trim()
-      if ($t -eq '' -or $t.StartsWith('#') -or $t.StartsWith(';')) { continue }
-      if ($t.StartsWith('[')) {
-        if ($t -match '(?i)^\\[\\s*(filter|include|includeif|credential|alias|difftool|mergetool|gpg|pager|uploadpack|receivepack)([\\s"\\].]|$)' -or $t -match '(?i)^\\[\\s*lfs\\b.*extension') { return $false }
-        continue
+    $sec = 'other'
+    $san = [Collections.Generic.List[string]]::new()
+    foreach ($phys in ($txt -split '\\r?\\n')) {
+      $sb = [Text.StringBuilder]::new()
+      $inq = $false
+      for ($i = 0; $i -lt $phys.Length; $i++) {
+        $ch = $phys[$i]
+        if ($ch -eq [char]92) {
+          if (($i + 1) -lt $phys.Length) { [void]$sb.Append($ch).Append($phys[$i + 1]); $i++; continue }
+          return $null
+        }
+        if (-not $inq -and ($ch -eq '#' -or $ch -eq ';')) { break }
+        if ($ch -eq '"') { $inq = -not $inq }
+        [void]$sb.Append($ch)
       }
-      $eq = $t.IndexOf('=')
-      $k = if ($eq -ge 0) { $t.Substring(0, $eq).Trim() } else { $t }
-      if ($k -match '(?i)^([a-z0-9.-]*\\.)?(fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper)$' -or $k -match '(?i)(^|\\.)lfs\\.extension(\\.|$)') { return $false }
-    }
-    return $true
-  } catch { return $false }
-}
-function Test-SafeCrossUserRepo([string]$d) {
-  try {
-    $gp = Join-Path -Path $d -ChildPath '.git'
-    $gi = Get-Item -LiteralPath $gp -Force -ErrorAction Stop
-    if ($gi.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $null }
-    if ($gi.PSIsContainer) {
-      if (-not (Test-PlainGitConfig (Join-Path $gp 'config') $true)) { return $null }
-      if (-not (Test-PlainGitConfig (Join-Path $gp 'config.worktree') $false)) { return $null }
-    } else {
-      if ($gi.Length -gt ${MAX_POINTER_BYTES}) { return $null }
-      $raw = ([IO.File]::ReadAllText($gi.FullName, [Text.Encoding]::UTF8)).Trim()
-      if ($raw.Contains([char]0) -or $raw -match '[\\r\\n]' -or $raw -notmatch '^gitdir:\\s*(.+)$') { return $null }
-      $rawGd = $Matches[1].Trim()
-      if ($rawGd -eq '' -or $rawGd -match '(^|[\\\\/])\\.\\.([\\\\/]|$)') { return $null }
-      $gd = if ([IO.Path]::IsPathRooted($rawGd)) { [IO.Path]::GetFullPath($rawGd) } else { [IO.Path]::GetFullPath((Join-Path $d $rawGd)) }
-      $gdi = Get-Item -LiteralPath $gd -Force -ErrorAction Stop
-      if (-not $gdi.PSIsContainer -or ($gdi.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
-      $cmFile = Join-Path $gd 'commondir'
-      if (Test-Path -LiteralPath $cmFile) {
-        $cmi = Get-Item -LiteralPath $cmFile -Force -ErrorAction Stop
-        if ($cmi.PSIsContainer -or ($cmi.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $cmi.Length -gt ${MAX_POINTER_BYTES}) { return $null }
-        $rawCm = ([IO.File]::ReadAllText($cmi.FullName, [Text.Encoding]::UTF8)).Trim()
-        if ($rawCm -eq '' -or $rawCm.Contains([char]0) -or $rawCm -match '[\\r\\n]') { return $null }
-        $cmDir = [IO.Path]::GetFullPath((Join-Path $gd $rawCm)).TrimEnd('\\', '/')
-        $gdNorm = $gd.TrimEnd('\\', '/')
-        if (-not $gdNorm.StartsWith($cmDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { return $null }
-        $cmDi = Get-Item -LiteralPath $cmDir -Force -ErrorAction Stop
-        if (-not $cmDi.PSIsContainer -or ($cmDi.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
-        if (-not (Test-PlainGitConfig (Join-Path $cmDir 'config') $true)) { return $null }
-        if (-not (Test-PlainGitConfig (Join-Path $gd 'config') $false)) { return $null }
-      } else {
-        if (-not (Test-PlainGitConfig (Join-Path $gd 'config') $true)) { return $null }
+      foreach ($ln in ([regex]::Replace($sb.ToString(), '\\](?=[^\\r\\n])', "]\`n") -split '\\n')) {
+        $t = $ln.Trim()
+        if ($t -eq '') { continue }
+        if ($t.StartsWith('[')) {
+          if ($t -match '(?i)^\\[\\s*(filter|include|includeif|credential|alias|difftool|mergetool|gpg|pager|uploadpack|receivepack)([\\s"\\].]|$)' -or $t -match '(?i)^\\[\\s*lfs(\\s*\\.\\s*|\\s+")extension([."\\]]|\\s|$)') { return $null }
+          if ($t -match '(?i)^\\[\\s*core\\s*\\]$') { $sec = 'core'; $san.Add($t) }
+          elseif ($t -match '(?i)^\\[\\s*extensions\\s*\\]$') { $sec = 'extensions'; $san.Add($t) }
+          elseif ($t -match '(?i)^\\[\\s*remote\\s+"[^"]+"\\s*\\]$') { $sec = 'remote'; $san.Add($t) }
+          elseif ($t -match '(?i)^\\[\\s*branch\\s+"[^"]+"\\s*\\]$') { $sec = 'branch'; $san.Add($t) }
+          else { $sec = 'other' }
+          continue
+        }
+        $eq = $t.IndexOf('=')
+        $k = if ($eq -ge 0) { $t.Substring(0, $eq).Trim() } else { $t }
+        if ($k -match '(?i)^([a-z0-9.-]*\\.)?(fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper|worktree|excludesfile|attributesfile)$' -or $k -match '(?i)(^|\\.)lfs\\.extension(\\.|$)') { return $null }
+        $keep = ($sec -eq 'core' -and $k -match '(?i)^(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks|eol|safecrlf|quotepath|longpaths)$') -or ($sec -eq 'extensions' -and $k -match '(?i)^(objectformat|refstorage)$') -or ($sec -eq 'remote' -and $k -match '(?i)^(url|fetch)$') -or ($sec -eq 'branch' -and $k -match '(?i)^(remote|merge)$')
+        if ($keep) { $san.Add("\`t" + $t) }
       }
-      if (-not (Test-PlainGitConfig (Join-Path $gd 'config.worktree') $false)) { return $null }
     }
-    return ([IO.Path]::GetFullPath($d).TrimEnd('\\', '/').Replace('\\', '/'))
+    return (($san -join "\`n") + "\`n")
   } catch { return $null }
+}
+function Read-SmallPtr([string]$p) {
+  $fi = Get-NoLink $p $false
+  if ($null -eq $fi -or $fi.Length -gt ${MAX_POINTER_BYTES}) { return $null }
+  $v = ([IO.File]::ReadAllText($fi.FullName, [Text.Encoding]::UTF8)).Trim()
+  if ($v -eq '' -or $v.Contains([char]0) -or $v -match '[\\r\\n]') { return $null }
+  return $v
+}
+function New-CrossUserGitEnv([string]$d) {
+  try {
+    $gp = Join-Path $d '.git'
+    $gi = Get-Item -LiteralPath $gp -Force -ErrorAction Stop
+    if ($gi.Attributes -band $script:rpAttr) { return $null }
+    if ($gi.PSIsContainer) {
+      if (Test-Path -LiteralPath (Join-Path $gp 'commondir')) { return $null }
+      $gd = $gp; $cm = $gp
+      $san = Read-SafePlainCfg (Join-Path $cm 'config') $true
+      if ($null -eq $san -or $null -eq (Read-SafePlainCfg (Join-Path $gd 'config.worktree') $false)) { return $null }
+    } else {
+      $raw = Read-SmallPtr $gp
+      if ($null -eq $raw -or $raw -notmatch '^gitdir:\\s*(.+)$') { return $null }
+      $rg = $Matches[1].Trim()
+      if ($rg -eq '' -or $rg -match '^(//|\\\\\\\\)' -or $rg -match '(^|[\\\\/])\\.\\.([\\\\/]|$)') { return $null }
+      $gd = [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($rg)) { $rg } else { Join-Path $d $rg }))
+      if ($null -eq (Get-NoLink $gd $true)) { return $null }
+      $cmf = Join-Path $gd 'commondir'
+      if (Test-Path -LiteralPath $cmf) {
+        $rc = Read-SmallPtr $cmf
+        if ($null -eq $rc) { return $null }
+        $cm = [IO.Path]::GetFullPath((Join-Path $gd $rc)).TrimEnd('\\', '/')
+        if (-not $gd.TrimEnd('\\', '/').StartsWith($cm + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+        if ($null -eq (Get-NoLink $cm $true)) { return $null }
+        $san = Read-SafePlainCfg (Join-Path $cm 'config') $true
+        if ($null -eq $san -or $null -eq (Read-SafePlainCfg (Join-Path $gd 'config') $false)) { return $null }
+      } else {
+        $cm = $gd
+        $san = Read-SafePlainCfg (Join-Path $cm 'config') $true
+        if ($null -eq $san) { return $null }
+      }
+      if ($null -eq (Read-SafePlainCfg (Join-Path $gd 'config.worktree') $false)) { return $null }
+    }
+    $head = Get-NoLink (Join-Path $gd 'HEAD') $false
+    $objs = Get-NoLink (Join-Path $cm 'objects') $true
+    $refs = Get-NoLink (Join-Path $cm 'refs') $true
+    if ($null -eq $head -or $head.Length -gt ${MAX_POINTER_BYTES} -or $null -eq $objs -or $null -eq $refs) { return $null }
+    $idxPath = Join-Path $gd 'index'
+    $hasIdx = Test-Path -LiteralPath $idxPath
+    if ($hasIdx -and $null -eq (Get-NoLink $idxPath $false)) { return $null }
+    $priv = Join-Path ([IO.Path]::GetTempPath()) ('hi-git-' + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $priv -Force)
+    try {
+      [IO.File]::WriteAllText((Join-Path $priv 'config'), $san, [Text.UTF8Encoding]::new($false))
+      [IO.File]::Copy($head.FullName, (Join-Path $priv 'HEAD'), $true)
+      $pk = Join-Path $cm 'packed-refs'
+      if (Test-Path -LiteralPath $pk) {
+        $pkFi = Get-NoLink $pk $false
+        if ($null -eq $pkFi -or $pkFi.Length -gt ${MAX_PACKED_REFS_BYTES}) { throw 'bad packed-refs' }
+        [IO.File]::Copy($pkFi.FullName, (Join-Path $priv 'packed-refs'), $true)
+      }
+      $lt = if ([IO.Path]::DirectorySeparatorChar -eq [char]92) { 'Junction' } else { 'SymbolicLink' }
+      [void](New-Item -ItemType $lt -Path (Join-Path $priv 'refs') -Target $refs.FullName)
+      $wts = Join-Path $cm 'worktrees'
+      if (Test-Path -LiteralPath $wts) {
+        $wtDi = Get-NoLink $wts $true
+        if ($null -eq $wtDi) { throw 'bad worktrees' }
+        [void](New-Item -ItemType $lt -Path (Join-Path $priv 'worktrees') -Target $wtDi.FullName)
+      }
+      return [pscustomobject]@{
+        priv = $priv
+        safeDir = ([IO.Path]::GetFullPath($d).TrimEnd('\\', '/').Replace('\\', '/'))
+        objects = $objs.FullName
+        index = $(if ($hasIdx) { $idxPath } else { Join-Path $priv 'index' })
+      }
+    } catch {
+      Remove-CrossUserGitEnv $priv
+      return $null
+    }
+  } catch { return $null }
+}
+function Remove-CrossUserGitEnv([string]$priv) {
+  if ([string]::IsNullOrWhiteSpace($priv) -or -not (Test-Path -LiteralPath $priv)) { return }
+  foreach ($lk in @('refs', 'worktrees')) {
+    $lp = Join-Path $priv $lk
+    if (Test-Path -LiteralPath $lp) {
+      try {
+        if ([IO.Path]::DirectorySeparatorChar -eq [char]92) { [IO.Directory]::Delete($lp, $false) }
+        else { Remove-Item -LiteralPath $lp -Force -ErrorAction SilentlyContinue }
+      } catch {}
+    }
+  }
+  try { [IO.Directory]::Delete($priv, $true) } catch { Remove-Item -LiteralPath $priv -Recurse -Force -ErrorAction SilentlyContinue }
 }
 `.trim();
 }

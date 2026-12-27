@@ -80,28 +80,14 @@ export type LocalRepoConfigCheck =
   | { readonly kind: "access-denied"; readonly detail: string }
   | { readonly kind: "error"; readonly detail: string };
 
-function safeDirArgs(safeDir: string | undefined): readonly string[] {
-  return safeDir === undefined ? [] : ["-c", `safe.directory=${safeDir}`];
-}
-
 export async function checkLocalRepoConfig(
   repoPath: string,
   exec: ExecPort,
   timeoutMs: number,
-  safeDir?: string,
 ): Promise<LocalRepoConfigCheck> {
   const cfg = await exec.execFile(
     "git",
-    [
-      ...safeDirArgs(safeDir),
-      "--no-optional-locks",
-      "-C",
-      repoPath,
-      "config",
-      "--show-scope",
-      "--list",
-      "--includes",
-    ],
+    ["--no-optional-locks", "-C", repoPath, "config", "--show-scope", "--list", "--includes"],
     { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1" } },
   );
   if (execFailed(cfg)) {
@@ -127,29 +113,36 @@ function countGoneBranchesFromOutput(stdout: string): number {
   return count;
 }
 
+export interface LocalGoneProbeOverrides {
+  readonly safeDir?: string | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}
+
 export async function probeLocalGoneBranches(
   repoPath: string,
   exec: ExecPort,
   timeoutMs: number,
-  safeDir?: string,
+  overrides?: LocalGoneProbeOverrides,
 ): Promise<
   | { readonly ok: true; readonly count: number }
   | { readonly ok: false; readonly accessDenied: boolean; readonly detail: string }
 > {
+  const safeArgs =
+    overrides?.safeDir === undefined ? [] : ["-c", `safe.directory=${overrides.safeDir}`];
+  const repoArgs = overrides?.env?.GIT_DIR === undefined ? ["-C", repoPath] : [];
   const res = await exec.execFile(
     "git",
     [
-      ...safeDirArgs(safeDir),
+      ...safeArgs,
       "--no-optional-locks",
       "-c",
       "core.fsmonitor=false",
-      "-C",
-      repoPath,
+      ...repoArgs,
       "for-each-ref",
       "--format=%(worktreepath)%09%(upstream:track)",
       "refs/heads",
     ],
-    { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" } },
+    { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1", LC_ALL: "C", ...(overrides?.env ?? {}) } },
   );
   if (execFailed(res)) {
     return {
