@@ -145,6 +145,67 @@ describe("parseCloudDelegateConfig", () => {
   });
 });
 
+describe("settings for starting runs", () => {
+  const REPOSITORIES = ["acme/demo-app"];
+  const parse = (settings: object, warnings: string[] = []) =>
+    parseCloudDelegateConfig(JSON.stringify({ repositories: REPOSITORIES, ...settings }), (line) =>
+      warnings.push(line),
+    );
+  const isInvalid = (path: RegExp) => (err: unknown) =>
+    err instanceof CloudDelegateError && err.code === "CONFIG_INVALID" && path.test(err.message);
+
+  it("leaves both start tools off and keeps 500 API calls by default", () => {
+    const parsed = parse({});
+    assert.equal(parsed.readonlyRun, undefined);
+    assert.equal(parsed.draftPrRun, undefined);
+    assert.equal(parsed.factsCommand, undefined);
+    assert.equal(parsed.apiReserve, 500);
+    assert.equal(parse({ apiReserve: 0 }).apiReserve, 0);
+    assert.throws(() => parse({ apiReserve: -1 }), isInvalid(/apiReserve/));
+  });
+
+  for (const key of ["readonlyRun", "draftPrRun"] as const) {
+    it(`reads ${key} with one active run by default, and refuses unknown or unsafe values`, () => {
+      assert.deepEqual(parse({ [key]: { workflow: "agent.yml" } })[key], {
+        workflow: "agent.yml",
+        maxActivePerRepository: 1,
+      });
+      const full = { workflow: "agent.yml", capability: "custom", maxActivePerRepository: 30 };
+      assert.deepEqual(parse({ [key]: full })[key], full);
+      for (const invalid of [
+        { workflow: undefined },
+        { workflow: "../agent.yml" },
+        { mode: "pr" },
+        { inputs: { mode: "pr" } },
+        { capability: "custom\nmode=pr" },
+        { maxActivePerRepository: 0 },
+        { maxActivePerRepository: 31 },
+      ]) {
+        assert.throws(() => parse({ [key]: { ...full, ...invalid } }), isInvalid(new RegExp(key)));
+      }
+    });
+  }
+
+  it("takes the facts command as separate one-line arguments", () => {
+    assert.deepEqual(parse({ factsCommand: ["facts", "--repo"] }).factsCommand, [
+      "facts",
+      "--repo",
+    ]);
+    for (const factsCommand of [[], [""], ["facts\n"], "facts --repo"]) {
+      assert.throws(() => parse({ factsCommand }), isInvalid(/factsCommand/));
+    }
+  });
+
+  it("warns about unknown top-level keys without failing", () => {
+    const warnings: string[] = [];
+    parse({ factCommand: ["facts"], other: 1 }, warnings);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /factCommand, other/);
+    parse({}, warnings);
+    assert.equal(warnings.length, 1);
+  });
+});
+
 describe("loadCloudDelegateConfig and allowlists", () => {
   it("honors XDG_CONFIG_HOME before ~/.config", async () => {
     let seenPath = "";

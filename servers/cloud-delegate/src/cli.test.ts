@@ -2,17 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { CLI_VERSION, runCli } from "./cli.ts";
-import type { ResolvedCloudDelegateConfig } from "./config.ts";
 import type { GitHubPort } from "./port-types.ts";
+import { TEST_CONFIG, TEST_REPOSITORY, TEST_WORKFLOW } from "./test-support/config.ts";
+import { createFakeGitHub } from "./test-support/github-port.ts";
 
-const TEST_CONFIG: ResolvedCloudDelegateConfig = {
-  source: "file",
-  configPath: "/var/configs/cloud-delegate.json",
-  repositories: ["acme/demo-app"],
-  allowedWorkflows: ["on-ad-hoc-agent.yml"],
-  ghCommand: "gh",
-  defaultTimeoutMs: 30_000,
-};
+const OPT_INS = { allowDispatch: true, allowDelete: true };
 
 function createFakeGitHubPort(
   options: {
@@ -21,7 +15,9 @@ function createFakeGitHubPort(
     readonly capturedInputs?: Record<string, string>[];
   } = {},
 ): GitHubPort {
+  const { port } = createFakeGitHub({ workflowRunId: 1234 });
   return {
+    ...port,
     async getRepositoryMetadata(req) {
       return {
         id: req.repository === "acme/lib-a" ? 501 : 500,
@@ -31,63 +27,11 @@ function createFakeGitHubPort(
     },
     async dispatchWorkflow(req) {
       options.capturedInputs?.push({ ...req.inputs });
-      return { workflowRunId: 1234, via: "github" };
+      return port.dispatchWorkflow(req);
     },
     async createIssue(req) {
       options.capturedBodies?.push(req.body);
       return { number: 88, url: "https://github.com/acme/demo-app/issues/88" };
-    },
-    async linkSubIssue() {},
-    async addIssueLabels() {},
-    async getIssueStatus() {
-      return {
-        number: 88,
-        title: "Test issue",
-        state: "OPEN",
-        url: "https://github.com/acme/demo-app/issues/88",
-        labels: [],
-        labelsTruncated: false,
-        subIssues: [],
-        subIssuesTruncated: false,
-      };
-    },
-    async getRunStatus() {
-      return {
-        id: 1234,
-        name: "Agent",
-        status: "completed",
-        conclusion: "success",
-        htmlUrl: "https://github.com/acme/demo-app/actions/runs/1234",
-        jobs: [],
-      };
-    },
-    async getPrStatus() {
-      return {
-        number: 9,
-        title: "Test PR",
-        state: "OPEN",
-        isDraft: false,
-        mergeStateStatus: "CLEAN",
-        url: "https://github.com/acme/demo-app/pull/9",
-      };
-    },
-    async listIssueArtifacts() {
-      return [{ kind: "issue", id: "1", name: "explore.md" }];
-    },
-    async viewIssueArtifact() {
-      return "# Artifact Content";
-    },
-    async listPrArtifacts() {
-      return [];
-    },
-    async viewPrArtifact() {
-      return "";
-    },
-    async listRunArtifacts() {
-      return [];
-    },
-    async awaitEvent() {
-      return { timedOut: Boolean(options.timedOut), event: null };
     },
     async watchRun(req) {
       return {
@@ -95,11 +39,6 @@ function createFakeGitHubPort(
         event: options.timedOut ? null : { source: "run-status-check", runId: req.runId },
       };
     },
-    async listRunJobs() {
-      return [];
-    },
-    async cancelRun() {},
-    async deleteRun() {},
   };
 }
 
@@ -143,6 +82,7 @@ describe("cloud-delegate CLI", () => {
       ["delegate", "--repo", "acme/demo-app", "--title", "Brief", "--body-file", "-"],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github,
         io: {
           stdout: (t) => {
@@ -161,6 +101,7 @@ describe("cloud-delegate CLI", () => {
       ["delegate", "--repo", "acme/demo-app", "--title", "DashBody", "--body", "---\nfrontmatter"],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github,
         io: { stdout: () => {}, stderr: () => {} },
       },
@@ -173,6 +114,7 @@ describe("cloud-delegate CLI", () => {
       ["await", "--repo", "acme/demo-app", "--kind", "run", "--id", "1234", "--fail-on-timeout"],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github,
         io: {
           stdout: (t) => {
@@ -191,6 +133,7 @@ describe("cloud-delegate CLI", () => {
     assert.equal(
       await runCli(["targets", "--bogus-flag"], {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github: createFakeGitHubPort(),
         io: {
           stdout: () => {},
@@ -207,6 +150,7 @@ describe("cloud-delegate CLI", () => {
     assert.equal(
       await runCli(["delete", "--repo", "acme/demo-app", "--run", "1234"], {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github: createFakeGitHubPort(),
         io: {
           stdout: () => {},
@@ -224,6 +168,7 @@ describe("cloud-delegate CLI", () => {
     assert.equal(
       await runCli(["delete", "--repo", "acme/demo-app", "--run", "1234", "--confirm"], {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github: createFakeGitHubPort(),
         io: {
           stdout: (t) => {
@@ -237,12 +182,62 @@ describe("cloud-delegate CLI", () => {
     assert.equal(JSON.parse(okDelete).deleted, true);
   });
 
+  it("refuses dispatch, delegate, cancel and delete without their own opt-in", async () => {
+    const target = ["--repo", TEST_REPOSITORY];
+    const commands = [
+      ["dispatch", ...target, "--workflow", TEST_WORKFLOW],
+      ["delegate", ...target, "--title", "Task"],
+      ["cancel", ...target, "--run", "7"],
+      ["delete", ...target, "--run", "7", "--confirm"],
+    ];
+    const { port, calls } = createFakeGitHub();
+    for (const argv of commands) {
+      const written: string[] = [];
+      const io = { stdout: () => {}, stderr: (text: string) => void written.push(text) };
+      assert.equal(await runCli(argv, { config: TEST_CONFIG, github: port, io }), 1);
+      const { code, reasons } = JSON.parse(written.join(""));
+      assert.deepEqual([code, reasons[0].code], ["POLICY_DENIED", "NOT_ENABLED"]);
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  it("does not read a false value as an opt-in, or accept one command's opt-in on another", async () => {
+    const { port, calls } = createFakeGitHub();
+    const cancel = ["cancel", "--repo", TEST_REPOSITORY, "--run", "7"];
+    const io = { stdout: () => {}, stderr: () => {} };
+    for (const flag of ["--allow-dispatch=false", "--allow-delete"]) {
+      const code = await runCli([...cancel, flag], { config: TEST_CONFIG, github: port, io });
+      assert.equal(code, 2);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(
+      await runCli([...cancel, "--allow-dispatch"], { config: TEST_CONFIG, github: port, io }),
+      0,
+    );
+    assert.deepEqual(calls, ["gh.cancel:7"]);
+  });
+
+  it("warns about an unknown config key on stderr and still runs", async () => {
+    const written: string[] = [];
+    const code = await runCli(["targets"], {
+      fs: {
+        readFile: async () =>
+          JSON.stringify({ repositories: [TEST_REPOSITORY], factCommand: ["facts"] }),
+      },
+      env: { get: () => undefined, homedir: () => "/srv/home" },
+      io: { stdout: () => {}, stderr: (text) => void written.push(text) },
+    });
+    assert.equal(code, 0);
+    assert.match(written.join(""), /unknown keys.*factCommand/);
+  });
+
   it("rejects awaiting an issue as a usage error", async () => {
     let stderr = "";
     const code = await runCli(
       ["await", "--repo", "acme/demo-app", "--kind", "issue", "--id", "9"],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github: createFakeGitHubPort(),
         io: {
           stdout: () => {},
@@ -264,6 +259,7 @@ describe("cloud-delegate CLI", () => {
       ["delegate", "--repo", "acme/demo-app", "--title", "IoBody", "--body-file", "brief.md"],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github,
         io: {
           stdout: () => {},
@@ -279,6 +275,7 @@ describe("cloud-delegate CLI", () => {
       ["delegate", "--repo", "acme/demo-app", "--title", "FsBody", "--body-file", "spec.md"],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github,
         fs: { readFile: async (filePath) => (filePath === "spec.md" ? "from-fs-port" : undefined) },
         io: { stdout: () => {}, stderr: () => {} },
@@ -292,6 +289,7 @@ describe("cloud-delegate CLI", () => {
       ["delegate", "--repo", "acme/demo-app", "--title", "Missing", "--body-file", "absent.md"],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github,
         fs: { readFile: async () => undefined },
         io: {
@@ -323,6 +321,7 @@ describe("cloud-delegate CLI", () => {
       ],
       {
         config: TEST_CONFIG,
+        ...OPT_INS,
         github: createFakeGitHubPort({ capturedInputs }),
         io: {
           stdout: (t) => {

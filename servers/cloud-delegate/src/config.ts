@@ -5,15 +5,23 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { CloudDelegateError } from "./errors.ts";
+import { writeStderr } from "./stderr.ts";
 
 export const CONFIG_ENV_VAR = "CLOUD_DELEGATE_CONFIG";
 export const DISPATCH_ENABLED_ENV_VAR = "CLOUD_DELEGATE_DISPATCH_ENABLED";
 export const DELETE_ENABLED_ENV_VAR = "CLOUD_DELEGATE_DELETE_ENABLED";
 export const ALLOW_DISPATCH_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DISPATCH";
 export const ALLOW_DELETE_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DELETE";
+export const ALLOW_DISPATCH_OPTION = "allow-dispatch";
+export const ALLOW_DELETE_OPTION = "allow-delete";
 export const DEFAULT_GH_COMMAND = "gh";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_RUN_CHECK_INTERVAL_SECONDS = 30;
+const MIN_RUN_CHECK_INTERVAL_SECONDS = 5;
+const MAX_RUN_CHECK_INTERVAL_SECONDS = 300;
+const DEFAULT_API_RESERVE = 500;
+const DEFAULT_MAX_ACTIVE_RUNS = 1;
+export const MAX_COUNTED_RUNS = 30;
 export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([]);
 
 function isEnabledFlag(value: string | undefined): boolean {
@@ -49,8 +57,26 @@ export function isDeleteEnabledFromEnv(
 export const VALID_REPO =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?:\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,98}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$/;
 const VALID_WORKFLOW = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:yml|yaml)$/i;
+const VALID_CAPABILITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+const WorkflowFilenameSchema = z
+  .string()
+  .regex(VALID_WORKFLOW, "Workflow must be a .yml or .yaml filename.");
+
+const BoundedRunSchema = z.strictObject({
+  workflow: WorkflowFilenameSchema,
+  capability: z.string().regex(VALID_CAPABILITY, "Capability must be a plain name.").optional(),
+  maxActivePerRepository: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_COUNTED_RUNS)
+    .default(DEFAULT_MAX_ACTIVE_RUNS),
+});
+
+export type BoundedRunSettings = Readonly<z.infer<typeof BoundedRunSchema>>;
 
 export interface ResolvedCloudDelegateConfig {
   readonly source: "file" | "empty";
@@ -61,6 +87,10 @@ export interface ResolvedCloudDelegateConfig {
   readonly ghCommand: string;
   readonly defaultTimeoutMs: number;
   readonly runCheckIntervalSeconds?: number | undefined;
+  readonly readonlyRun?: BoundedRunSettings | undefined;
+  readonly draftPrRun?: BoundedRunSettings | undefined;
+  readonly factsCommand?: readonly string[] | undefined;
+  readonly apiReserve: number;
 }
 
 export interface ConfigFsPort {
@@ -113,17 +143,52 @@ const RawConfigSchema = z.object({
         .refine((repo) => !repo.includes(".."), "Repository must not contain '..'."),
     )
     .min(1, "At least one allowlisted repository is required."),
-  allowedWorkflows: z
-    .array(z.string().regex(VALID_WORKFLOW, "Workflow must be a .yml or .yaml filename."))
-    .optional(),
+  allowedWorkflows: z.array(WorkflowFilenameSchema).optional(),
   consoleUrl: z.string().min(1).optional(),
   ghCommand: z.string().min(1).optional(),
   defaultTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
-  runCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
+  runCheckIntervalSeconds: z
+    .number()
+    .int()
+    .min(MIN_RUN_CHECK_INTERVAL_SECONDS)
+    .max(MAX_RUN_CHECK_INTERVAL_SECONDS)
+    .optional(),
+  readonlyRun: BoundedRunSchema.optional(),
+  draftPrRun: BoundedRunSchema.optional(),
+  factsCommand: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((part) => !UNSAFE_CMD_CHARS.test(part), "Must be one line without NUL bytes."),
+    )
+    .min(1)
+    .optional(),
+  apiReserve: z.number().int().min(0).default(DEFAULT_API_RESERVE),
 });
+
+type WarningPort = (message: string) => void;
+
+export function describeSchemaIssues(error: z.ZodError): string {
+  return error.issues
+    .map((issue) => {
+      const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
+      return `${path}${issue.message}`;
+    })
+    .join("; ");
+}
+
+function warnAboutUnknownKeys(decoded: unknown, warn: WarningPort): void {
+  const unknownKeys = Object.keys(Object(decoded)).filter(
+    (key) => !Object.hasOwn(RawConfigSchema.shape, key),
+  );
+  if (unknownKeys.length === 0) return;
+  warn(`Ignoring unknown keys in the cloud-delegate config: ${unknownKeys.join(", ")}.`);
+}
 
 export function parseCloudDelegateConfig(
   rawJson: string,
+  warn: WarningPort = writeStderr,
 ): Omit<ResolvedCloudDelegateConfig, "source" | "configPath"> {
   let decoded: unknown;
   try {
@@ -139,18 +204,14 @@ export function parseCloudDelegateConfig(
 
   const parsed = RawConfigSchema.safeParse(decoded);
   if (!parsed.success) {
-    const summary = parsed.error.issues
-      .map((issue) => {
-        const path = issue.path.length > 0 ? `${issue.path.join(".")}: ` : "";
-        return `${path}${issue.message}`;
-      })
-      .join("; ");
     throw new CloudDelegateError(
       "CONFIG_INVALID",
-      `Invalid cloud-delegate config (${parsed.error.issues.length} issue(s)): ${summary}`,
+      `Invalid cloud-delegate config (${parsed.error.issues.length} issue(s)): ${describeSchemaIssues(parsed.error)}`,
       'Ensure config JSON contains non-empty "repositories" in owner/name format.',
     );
   }
+
+  warnAboutUnknownKeys(decoded, warn);
 
   const ghCommand = (parsed.data.ghCommand ?? DEFAULT_GH_COMMAND).trim();
   if (ghCommand === "" || UNSAFE_CMD_CHARS.test(ghCommand)) {
@@ -175,6 +236,10 @@ export function parseCloudDelegateConfig(
     defaultTimeoutMs: parsed.data.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS,
     runCheckIntervalSeconds:
       parsed.data.runCheckIntervalSeconds ?? DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
+    readonlyRun: parsed.data.readonlyRun,
+    draftPrRun: parsed.data.draftPrRun,
+    factsCommand: parsed.data.factsCommand,
+    apiReserve: parsed.data.apiReserve,
   };
 }
 
@@ -273,6 +338,7 @@ export interface LoadCloudDelegateConfigOptions {
   readonly configPath?: string | undefined;
   readonly fs?: ConfigFsPort | undefined;
   readonly env?: ConfigEnvPort | undefined;
+  readonly warn?: WarningPort | undefined;
 }
 
 function defaultConfigPath(env: ConfigEnvPort = defaultEnvPort): string {
@@ -309,10 +375,11 @@ export async function loadCloudDelegateConfig(
       ghCommand: DEFAULT_GH_COMMAND,
       defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
       runCheckIntervalSeconds: DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
+      apiReserve: DEFAULT_API_RESERVE,
     };
   }
 
-  const parsed = parseCloudDelegateConfig(raw);
+  const parsed = parseCloudDelegateConfig(raw, options.warn);
   return {
     source: "file",
     configPath: targetPath,

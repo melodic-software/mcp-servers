@@ -2,6 +2,18 @@
 
 First-party servers here (`sql-server`, `miro`, and `cloud-delegate`) can mutate remote databases, boards, or cloud workflows, where unattended writes risk data loss. Because an MCP server cannot verify that its host prompted a person before calling a tool, mutating tools declare `_meta["anthropic/requiresUserInteraction"]` and `packages/harness-registrar` refuses remote-write registrations on unverified harnesses unless the caller passes an explicit override. Today only [Claude Code](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool) is verified to enforce that prompt on every call.
 
+## Starting a run in a fixed mode
+
+Per-call approval covers tools that can change code, issues, pull requests, data or existing runs. A tool that only starts remote work is exempt when all of these hold:
+
+- The server fixes the mode as read-only or as draft pull request, and neither the caller nor the configuration can change it. A draft cannot merge until someone marks it ready.
+- One shared policy can refuse the start for every adapter. A draft pull request run also needs repository facts that allow it.
+- The operator has configured a remote workflow that itself limits each mode.
+
+The last condition is what truly limits a run. The other two are local guardrails: they prevent mistakes and do not stop a determined caller, who can edit the configuration or call the remote API directly.
+
+Such a tool still reports `readOnlyHint: false`, because it creates a run and uses quota. Tools that dispatch arbitrary workflows, create issues, add labels, cancel or delete keep per-call approval, and `requiresInteractiveApproval` stays tied to them.
+
 ## Considered options
 
 - **Register everywhere and warn in documentation:** a harness ignoring the flag silently mutates remote state without confirmation.
@@ -10,5 +22,5 @@ First-party servers here (`sql-server`, `miro`, and `cloud-delegate`) can mutate
 
 ## Consequences
 
-- Read-only registrations and local-only SQL Server write registrations work across every harness; verifying another harness requires proof of unskippable per-call approval.
+- Read-only registrations, registrations whose only added tools start a run in a fixed mode, and local-only SQL Server write registrations work across every harness; verifying another harness requires proof of unskippable per-call approval.
 - Revisit this boundary when MCP 2026-07-28 Elicitation or host controls such as Codex `approval_mode` achieve verified per-call enforcement.

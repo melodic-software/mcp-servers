@@ -1,141 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { ResolvedCloudDelegateConfig } from "./config.ts";
 import { buildGitHubResourceUrl, CloudDelegateError, createCloudDelegateService } from "./core.ts";
 import type { ConsolePort, GitHubPort } from "./port-types.ts";
+import { TEST_CONFIG } from "./test-support/config.ts";
+import { createFakeGitHub } from "./test-support/github-port.ts";
 
-const BASE_CONFIG: ResolvedCloudDelegateConfig = {
-  source: "file",
-  configPath: "/var/configs/cloud-delegate.json",
-  repositories: ["acme/demo-app"],
-  allowedWorkflows: ["on-ad-hoc-agent.yml"],
-  ghCommand: "gh",
-  defaultTimeoutMs: 30_000,
-};
-
-function createStubGitHubPort(
-  runStatus = "in_progress",
-  repoMeta: Readonly<
-    Record<
-      string,
-      { readonly id: number; readonly visibility: string; readonly isPrivate: boolean }
-    >
-  > = {},
-): {
-  readonly port: GitHubPort;
-  readonly calls: string[];
-} {
-  const calls: string[] = [];
-  const port: GitHubPort = {
-    async getRepositoryMetadata(req) {
-      calls.push(`gh.repoMeta:${req.repository}`);
-      const custom = repoMeta[req.repository];
-      if (custom !== undefined) return custom;
-      return { id: 1001, visibility: "private", isPrivate: true };
-    },
-    async dispatchWorkflow(req) {
-      calls.push(`gh.dispatch:${req.repository}:${req.workflow}:${JSON.stringify(req.inputs)}`);
-      return { workflowRunId: 4001, via: "github" };
-    },
-    async createIssue(req) {
-      calls.push(`gh.createIssue:${req.repository}:${req.title}`);
-      return { number: 77, url: `https://github.com/${req.repository}/issues/77` };
-    },
-    async linkSubIssue(req) {
-      calls.push(`gh.linkSubIssue:${req.parentIssueNumber}->${req.childIssueNumber}`);
-    },
-    async addIssueLabels(req) {
-      calls.push(`gh.addLabels:${req.issueNumber}:${req.labels.join(",")}`);
-    },
-    async getIssueStatus(req) {
-      calls.push(`gh.issueStatus:${req.issueNumber}`);
-      return {
-        number: req.issueNumber,
-        title: "Delegated task",
-        state: "OPEN",
-        url: `https://github.com/${req.repository}/issues/${req.issueNumber}`,
-        labels: ["agent"],
-        labelsTruncated: false,
-        subIssues: [],
-        subIssuesTruncated: false,
-      };
-    },
-    async getRunStatus(req) {
-      calls.push(`gh.runStatus:${req.runId}`);
-      return {
-        id: req.runId,
-        name: "Ad-hoc Agent",
-        status: runStatus,
-        conclusion: runStatus === "completed" ? "success" : null,
-        htmlUrl: `https://github.com/${req.repository}/actions/runs/${req.runId}`,
-        jobs: [],
-      };
-    },
-    async getPrStatus(req) {
-      calls.push(`gh.prStatus:${req.prNumber}`);
-      return {
-        number: req.prNumber,
-        title: "Demo PR",
-        state: "OPEN",
-        isDraft: false,
-        mergeStateStatus: "CLEAN",
-        url: `https://github.com/${req.repository}/pull/${req.prNumber}`,
-      };
-    },
-    async listIssueArtifacts() {
-      return [{ kind: "issue", id: "1", name: "explore.md" }];
-    },
-    async viewIssueArtifact() {
-      return "# Explore";
-    },
-    async listPrArtifacts() {
-      return [{ kind: "pr", id: "2", name: "report.md" }];
-    },
-    async viewPrArtifact() {
-      return "# Report";
-    },
-    async listRunArtifacts() {
-      return [{ kind: "run", id: "3", name: "bundle" }];
-    },
-    async awaitEvent(req) {
-      calls.push(`gh.await:${req.resourceUrl}:${req.events.join(",")}`);
-      return { timedOut: false, event: { type: "com.github.pull_request.review.submitted.v1" } };
-    },
-    async watchRun(req) {
-      calls.push(`gh.watchRun:${req.runId}`);
-      const completed = runStatus === "completed";
-      return {
-        timedOut: !completed,
-        event: null,
-        ...(completed ? { observedBy: "first-read" } : {}),
-        run: {
-          id: req.runId,
-          name: "Ad-hoc Agent",
-          status: runStatus,
-          conclusion: completed ? "success" : null,
-          htmlUrl: `https://github.com/${req.repository}/actions/runs/${req.runId}`,
-        },
-      };
-    },
-    async listRunJobs(req) {
-      calls.push(`gh.runJobs:${req.runId}`);
-      return [{ name: "agent", status: "completed", conclusion: "success" }];
-    },
-    async cancelRun(req) {
-      calls.push(`gh.cancel:${req.runId}`);
-    },
-    async deleteRun(req) {
-      calls.push(`gh.delete:${req.runId}`);
-    },
-  };
-  return { port, calls };
-}
+const OPT_INS = { allowDispatch: true, allowDelete: true };
 
 describe("createCloudDelegateService", () => {
   it("enforces repository and workflow allowlists before calling any port", async () => {
-    const { port, calls } = createStubGitHubPort();
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const { port, calls } = createFakeGitHub();
+    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
 
     await assert.rejects(
       () =>
@@ -153,8 +29,8 @@ describe("createCloudDelegateService", () => {
   });
 
   it("delegates an issue with native Sub-Issue linking, trigger labels, and kebab-case issue-number", async () => {
-    const { port, calls } = createStubGitHubPort();
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const { port, calls } = createFakeGitHub();
+    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
 
     const result = await service.delegateIssue({
       repository: "acme/demo-app",
@@ -177,8 +53,8 @@ describe("createCloudDelegateService", () => {
   });
 
   it("returns a completed run with its jobs, reading the run only once", async () => {
-    const { port, calls } = createStubGitHubPort("completed");
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const { port, calls } = createFakeGitHub({ runStatus: "completed" });
+    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
     const waited = await service.awaitEvent({
       repository: "acme/demo-app",
       kind: "run",
@@ -194,8 +70,8 @@ describe("createCloudDelegateService", () => {
   });
 
   it("returns the last run state without reading jobs when the wait times out", async () => {
-    const { port, calls } = createStubGitHubPort("in_progress");
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const { port, calls } = createFakeGitHub();
+    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
     const waited = await service.awaitEvent({ repository: "acme/demo-app", kind: "run", id: 4001 });
     assert.equal(waited.timedOut, true);
     assert.ok(waited.status !== undefined && "status" in waited.status);
@@ -204,9 +80,10 @@ describe("createCloudDelegateService", () => {
   });
 
   it("keeps a finished wait when the follow-up read fails", async () => {
-    const { port } = createStubGitHubPort("completed");
+    const { port } = createFakeGitHub({ runStatus: "completed" });
     const service = createCloudDelegateService({
-      config: BASE_CONFIG,
+      config: TEST_CONFIG,
+      ...OPT_INS,
       github: {
         ...port,
         async listRunJobs() {
@@ -222,9 +99,10 @@ describe("createCloudDelegateService", () => {
   });
 
   it("returns a pull request that is already merged without listening", async () => {
-    const { port, calls } = createStubGitHubPort();
+    const { port, calls } = createFakeGitHub();
     const service = createCloudDelegateService({
-      config: BASE_CONFIG,
+      config: TEST_CONFIG,
+      ...OPT_INS,
       github: {
         ...port,
         async getPrStatus(req) {
@@ -239,7 +117,7 @@ describe("createCloudDelegateService", () => {
   });
 
   it("routes dispatch, cancel, delete, and run artifact reads through ConsolePort, but waits on GitHub", async () => {
-    const { port, calls } = createStubGitHubPort("in_progress");
+    const { port, calls } = createFakeGitHub();
     const consoleCalls: string[] = [];
     const consolePort: ConsolePort = {
       async dispatchWorkflow(req) {
@@ -263,7 +141,8 @@ describe("createCloudDelegateService", () => {
     };
 
     const service = createCloudDelegateService({
-      config: BASE_CONFIG,
+      config: TEST_CONFIG,
+      ...OPT_INS,
       github: port,
       console: consolePort,
     });
@@ -305,8 +184,8 @@ describe("createCloudDelegateService", () => {
   });
 
   it("includes gh run download fallback hint when fetching run artifact without ConsolePort or GitHub binary download", async () => {
-    const { port } = createStubGitHubPort();
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const { port } = createFakeGitHub();
+    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
     await assert.rejects(
       () =>
         service.fetchArtifact({
@@ -323,7 +202,7 @@ describe("createCloudDelegateService", () => {
   });
 
   it("degrades transparently to gh-fallback on console connection errors across all console-backed operations", async () => {
-    const { port, calls } = createStubGitHubPort("in_progress");
+    const { port, calls } = createFakeGitHub();
     const ghWithFetch: GitHubPort = {
       ...port,
       async fetchRunArtifactText(req) {
@@ -355,7 +234,8 @@ describe("createCloudDelegateService", () => {
     };
 
     const service = createCloudDelegateService({
-      config: BASE_CONFIG,
+      config: TEST_CONFIG,
+      ...OPT_INS,
       github: ghWithFetch,
       console: unreachableConsole,
     });
@@ -400,7 +280,7 @@ describe("createCloudDelegateService", () => {
   });
 
   it("does NOT fall back when a live console returns HTTP 4xx/5xx validation or auth errors", async () => {
-    const { port, calls } = createStubGitHubPort("in_progress");
+    const { port, calls } = createFakeGitHub();
     const liveConsoleHttpError = new CloudDelegateError(
       "UPSTREAM_FAILED",
       "Console dispatch failed with HTTP 400: unknown input key",
@@ -429,7 +309,8 @@ describe("createCloudDelegateService", () => {
       },
     };
     const service = createCloudDelegateService({
-      config: BASE_CONFIG,
+      config: TEST_CONFIG,
+      ...OPT_INS,
       github: port,
       console: liveConsole,
     });
@@ -468,7 +349,7 @@ describe("createCloudDelegateService", () => {
   });
 
   it("does NOT replay mutating dispatch/cancel/delete on ambiguous post-connect socket reset (UND_ERR_SOCKET / ECONNRESET)", async () => {
-    const { port, calls } = createStubGitHubPort("in_progress");
+    const { port, calls } = createFakeGitHub();
     const socketClosed = Object.assign(new TypeError("fetch failed"), {
       cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
     });
@@ -493,7 +374,8 @@ describe("createCloudDelegateService", () => {
       },
     };
     const service = createCloudDelegateService({
-      config: BASE_CONFIG,
+      config: TEST_CONFIG,
+      ...OPT_INS,
       github: port,
       console: flakyConsole,
     });
@@ -525,8 +407,8 @@ describe("createCloudDelegateService", () => {
   });
 
   it("rejects prompt/task/instructions inputs exceeding 4,000 characters fail-fast before dispatch or issue creation", async () => {
-    const { port, calls } = createStubGitHubPort();
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const { port, calls } = createFakeGitHub();
+    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
     const exactMax = "a".repeat(4_000);
     const tooLong = "a".repeat(4_001);
 
@@ -579,12 +461,18 @@ describe("createCloudDelegateService", () => {
   });
 
   it("auto-resolves verified context_repo_ids on private callers and omits them on public callers while validating prefetchUrls", async () => {
-    const { port: privPort, calls: privCalls } = createStubGitHubPort("in_progress", {
-      "acme/demo-app": { id: 10, visibility: "private", isPrivate: true },
-      "acme/lib-a": { id: 201, visibility: "private", isPrivate: true },
-      "acme/.github": { id: 202, visibility: "public", isPrivate: false },
+    const { port: privPort, calls: privCalls } = createFakeGitHub({
+      metadata: {
+        "acme/demo-app": { id: 10, visibility: "private", isPrivate: true },
+        "acme/lib-a": { id: 201, visibility: "private", isPrivate: true },
+        "acme/.github": { id: 202, visibility: "public", isPrivate: false },
+      },
     });
-    const privService = createCloudDelegateService({ config: BASE_CONFIG, github: privPort });
+    const privService = createCloudDelegateService({
+      config: TEST_CONFIG,
+      ...OPT_INS,
+      github: privPort,
+    });
     await privService.dispatchWorkflow({
       repository: "acme/demo-app",
       workflow: "on-ad-hoc-agent.yml",
@@ -599,12 +487,18 @@ describe("createCloudDelegateService", () => {
       ),
     );
 
-    const { port: pubPort, calls: pubCalls } = createStubGitHubPort("in_progress", {
-      "acme/demo-app": { id: 10, visibility: "public", isPrivate: false },
-      "acme/public-lib": { id: 301, visibility: "public", isPrivate: false },
-      "acme/secret-lib": { id: 302, visibility: "private", isPrivate: true },
+    const { port: pubPort, calls: pubCalls } = createFakeGitHub({
+      metadata: {
+        "acme/demo-app": { id: 10, visibility: "public", isPrivate: false },
+        "acme/public-lib": { id: 301, visibility: "public", isPrivate: false },
+        "acme/secret-lib": { id: 302, visibility: "private", isPrivate: true },
+      },
     });
-    const pubService = createCloudDelegateService({ config: BASE_CONFIG, github: pubPort });
+    const pubService = createCloudDelegateService({
+      config: TEST_CONFIG,
+      ...OPT_INS,
+      github: pubPort,
+    });
     await pubService.dispatchWorkflow({
       repository: "acme/demo-app",
       workflow: "on-ad-hoc-agent.yml",
@@ -667,12 +561,14 @@ describe("createCloudDelegateService", () => {
   });
 
   it("validates contextRepos and prefetchUrls in delegateIssue before creating any issue", async () => {
-    const { port, calls } = createStubGitHubPort("in_progress", {
-      "acme/demo-app": { id: 10, visibility: "public", isPrivate: false },
-      "acme/secret-lib": { id: 302, visibility: "private", isPrivate: true },
-      "acme/public-lib": { id: 301, visibility: "public", isPrivate: false },
+    const { port, calls } = createFakeGitHub({
+      metadata: {
+        "acme/demo-app": { id: 10, visibility: "public", isPrivate: false },
+        "acme/secret-lib": { id: 302, visibility: "private", isPrivate: true },
+        "acme/public-lib": { id: 301, visibility: "public", isPrivate: false },
+      },
     });
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const service = createCloudDelegateService({ config: TEST_CONFIG, ...OPT_INS, github: port });
 
     await assert.rejects(
       () =>
@@ -722,14 +618,18 @@ describe("createCloudDelegateService", () => {
 
   it("caps fetchArtifact output at maxChars with truncation metadata and steering guidance", async () => {
     const bigPayload = `${"x".repeat(120)}é`;
-    const { port } = createStubGitHubPort();
+    const { port } = createFakeGitHub();
     const customPort: GitHubPort = {
       ...port,
       async viewIssueArtifact() {
         return bigPayload;
       },
     };
-    const service = createCloudDelegateService({ config: BASE_CONFIG, github: customPort });
+    const service = createCloudDelegateService({
+      config: TEST_CONFIG,
+      ...OPT_INS,
+      github: customPort,
+    });
 
     const truncated = await service.fetchArtifact({
       repository: "acme/demo-app",

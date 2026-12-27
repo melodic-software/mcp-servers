@@ -1,4 +1,6 @@
-import { DEFAULT_RUN_CHECK_INTERVAL_SECONDS } from "./config.ts";
+import { constants } from "node:http2";
+
+import { DEFAULT_RUN_CHECK_INTERVAL_SECONDS, MAX_COUNTED_RUNS } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import { createGhArtifactReader } from "./gh-artifact-reader.ts";
 import { createGhChangeWaiter } from "./gh-change-waiter.ts";
@@ -11,8 +13,10 @@ import {
   parsePaginatedArray,
   splitRepo,
 } from "./gh-cli-transport.ts";
-import { toRunSummary } from "./gh-run-status.ts";
+import { isRunCompleted, toRunSummary } from "./gh-run-status.ts";
 import type { ClockPort, ExecPort, GitHubPort, RunJobSummary } from "./port-types.ts";
+import { REPOSITORY_VISIBILITY } from "./repository-facts.ts";
+import { MS_PER_SECOND } from "./time-units.ts";
 
 async function resolveIssueNodeId(
   runner: GhRunner,
@@ -46,6 +50,13 @@ async function resolveIssueNodeId(
     );
   }
   return id;
+}
+
+function isNotFoundFailure(error: unknown): boolean {
+  return (
+    error instanceof CloudDelegateError &&
+    error.message.includes(`HTTP ${constants.HTTP_STATUS_NOT_FOUND}`)
+  );
 }
 
 export function createGhGitHubPort(options: {
@@ -99,8 +110,74 @@ export function createGhGitHubPort(options: {
       }
       const isPrivate = typeof doc.private === "boolean" ? doc.private : true;
       const rawVisibility = asString(doc.visibility).trim().toLowerCase();
-      const visibility = rawVisibility === "" ? (isPrivate ? "private" : "public") : rawVisibility;
+      const impliedVisibility = isPrivate
+        ? REPOSITORY_VISIBILITY.private
+        : REPOSITORY_VISIBILITY.public;
+      const visibility = rawVisibility === "" ? impliedVisibility : rawVisibility;
       return { id, visibility, isPrivate };
+    },
+
+    async getApiBudget() {
+      const doc = parseJsonObject(await runner.runGh(["api", "rate_limit"]), "rate limit");
+      const resources = doc.resources as Record<string, unknown> | undefined;
+      const core = resources?.core as Record<string, unknown> | undefined;
+      const remaining = asNumber(core?.remaining);
+      const resetSec = asNumber(core?.reset);
+      if (remaining === undefined || resetSec === undefined) {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          "GitHub rate limit response is missing its core remaining or reset value.",
+        );
+      }
+      return { remaining, resetsAt: new Date(resetSec * MS_PER_SECOND).toISOString() };
+    },
+
+    async countActiveRuns(request) {
+      const workflow = encodeURIComponent(request.workflow);
+      try {
+        const out = await runner.runGh([
+          "api",
+          `/repos/${request.repository}/actions/workflows/${workflow}/runs?per_page=${MAX_COUNTED_RUNS}&exclude_pull_requests=true`,
+        ]);
+        const runs = parseJsonObject(out, "workflow runs").workflow_runs;
+        if (!Array.isArray(runs)) {
+          throw new CloudDelegateError(
+            "UPSTREAM_FAILED",
+            "GitHub workflow runs response is missing its list of runs.",
+          );
+        }
+        return runs.filter((run) => !isRunCompleted({ status: asString(run?.status) })).length;
+      } catch (error) {
+        if (isNotFoundFailure(error)) return undefined;
+        throw error;
+      }
+    },
+
+    async countOpenPullRequests(request) {
+      const { owner, name } = splitRepo(request.repository);
+      const query =
+        "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN){totalCount}}}";
+      const out = await runner.runGh([
+        "api",
+        "graphql",
+        "-f",
+        `query=${query}`,
+        "-f",
+        `owner=${owner}`,
+        "-f",
+        `name=${name}`,
+      ]);
+      const data = parseJsonObject(out, "open pull requests").data as
+        | { readonly repository?: { readonly pullRequests?: { readonly totalCount?: unknown } } }
+        | undefined;
+      const count = asNumber(data?.repository?.pullRequests?.totalCount);
+      if (count === undefined) {
+        throw new CloudDelegateError(
+          "UPSTREAM_FAILED",
+          `Could not count the open pull requests of ${request.repository}.`,
+        );
+      }
+      return count;
     },
 
     async dispatchWorkflow(request) {

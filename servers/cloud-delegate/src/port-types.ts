@@ -149,8 +149,20 @@ interface RepositoryMetadata {
   readonly isPrivate: boolean;
 }
 
+export interface ApiBudget {
+  readonly remaining: number;
+  readonly resetsAt: string;
+}
+
 export interface GitHubPort {
   getRepositoryMetadata(request: { readonly repository: string }): Promise<RepositoryMetadata>;
+  getApiBudget(): Promise<ApiBudget>;
+  /** Resolves to undefined when the repository has no such workflow. */
+  countActiveRuns(request: {
+    readonly repository: string;
+    readonly workflow: string;
+  }): Promise<number | undefined>;
+  countOpenPullRequests(request: { readonly repository: string }): Promise<number>;
   dispatchWorkflow(request: DispatchWorkflowRequest): Promise<DispatchWorkflowResult>;
   createIssue(request: CreateIssueRequest): Promise<CreatedIssue>;
   linkSubIssue(request: {

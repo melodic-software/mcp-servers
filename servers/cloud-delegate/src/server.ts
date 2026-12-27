@@ -7,6 +7,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import {
+  ALLOW_DELETE_OPTION,
+  ALLOW_DISPATCH_OPTION,
   type ConfigEnvPort,
   type ConfigFsPort,
   isDeleteEnabledFromEnv,
@@ -18,7 +20,11 @@ import {
   type CloudDelegateService,
   createCloudDelegateService,
   DEFAULT_ARTIFACT_MAX_CHARS,
+  DEFAULT_WAIT_SECONDS,
+  MAX_WAIT_SECONDS,
+  MIN_WAIT_SECONDS,
 } from "./core.ts";
+import { type BoundedRunKind, MAX_PROMPT_CHARS } from "./dispatch-context.ts";
 import { formatDiagnosticError } from "./errors.ts";
 import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./port-types.ts";
 import { errorResponse, jsonResponse } from "./response.ts";
@@ -31,9 +37,11 @@ export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta
 
 const SERVER_INSTRUCTIONS =
   "Harness- and vendor-agnostic cloud workflow delegation over allowlisted repositories. " +
-  "Exposes read-only status, waiting, and artifact tools by default; " +
-  "workflow dispatch, issue delegation, and run cancellation require --allow-dispatch, and " +
-  "irreversible run deletion requires explicit --allow-delete.";
+  "Exposes read-only status, waiting, and artifact tools by default. " +
+  "Tools that start a run in one fixed mode appear when the config enables them; " +
+  "call describe_cloud_target first to see whether a repository can take one. " +
+  `Workflow dispatch, issue delegation, and run cancellation require --${ALLOW_DISPATCH_OPTION}, and ` +
+  `irreversible run deletion requires explicit --${ALLOW_DELETE_OPTION}.`;
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -69,7 +77,35 @@ const REQUIRES_USER_INTERACTION_META = Object.freeze({
   [REQUIRES_USER_INTERACTION_KEY]: true,
 });
 
+const RepositorySchema = z.string().min(3).describe("Allowlisted repository in owner/name format.");
+
 const TargetKindSchema = z.enum(["issue", "pr", "run"]);
+
+const ContextReposSchema = z
+  .array(z.string().min(3))
+  .optional()
+  .describe(
+    "Optional same-owner read-only context repository slugs (auto-resolved to verified numeric repository IDs).",
+  );
+
+const START_TOOLS: readonly {
+  readonly kind: BoundedRunKind;
+  readonly name: string;
+  readonly description: string;
+}[] = Object.freeze([
+  {
+    kind: "readonlyRun",
+    name: "start_readonly_cloud_run",
+    description:
+      "Starts a cloud agent on a repository in read-only mode and returns its run ID. Use it for research, review or analysis that can run without you. It is not for changing code, issues or pull requests. On a public repository, assume anyone can read the task and the result. If refused, the reasons say what to do. Wait with await_cloud_event, kind run.",
+  },
+  {
+    kind: "draftPrRun",
+    name: "start_draft_pr_cloud_run",
+    description:
+      "Starts a cloud agent on a repository in draft pull request mode and returns its run ID. Use it for a change that can be made and checked without you: the agent changes the code and opens a draft. On a public repository, assume anyone can read the task and the result. If refused, the reasons say what to do. Wait with await_cloud_event, kind run.",
+  },
+]);
 
 export interface CreateCloudDelegateServerOptions {
   readonly allowDispatch?: boolean | undefined;
@@ -106,9 +142,12 @@ export function createCloudDelegateServer(
         configPath: options.configPath,
         fs: options.fs,
         env: options.env,
+        warn: options.log,
       }));
     return createCloudDelegateService({
       config,
+      allowDispatch,
+      allowDelete,
       github: options.github,
       console: options.console,
       exec: options.exec,
@@ -137,12 +176,43 @@ export function createCloudDelegateServer(
   );
 
   server.registerTool(
+    "describe_cloud_target",
+    {
+      description:
+        "Says whether a repository can take a read-only run or a draft pull request run right now, with every reason if not, and whether a run may read other repositories. Null means unknown. Starts nothing.",
+      inputSchema: { repository: RepositorySchema },
+      annotations: READ_ONLY_ANNOTATIONS,
+    },
+    ({ repository }) => runTool((service) => service.describeTarget({ repository })),
+  );
+
+  for (const { kind, name, description } of START_TOOLS) {
+    if (options.config?.[kind] === undefined) continue;
+    server.registerTool(
+      name,
+      {
+        description,
+        inputSchema: {
+          repository: RepositorySchema,
+          task: z
+            .string()
+            .describe(`What the agent must do, in 1 to ${MAX_PROMPT_CHARS} characters.`),
+          contextRepos: ContextReposSchema,
+        },
+        annotations: DISPATCH_ANNOTATIONS,
+      },
+      ({ repository, task, contextRepos }) =>
+        runTool((service) => service.startBoundedRun(kind, { repository, task, contextRepos })),
+    );
+  }
+
+  server.registerTool(
     "get_cloud_status",
     {
       description:
         "Returns live status for a delegated GitHub issue (including native Sub-Issues), pull request, or Actions workflow run.",
       inputSchema: {
-        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        repository: RepositorySchema,
         kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
         id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
       },
@@ -157,7 +227,7 @@ export function createCloudDelegateServer(
       description:
         "Waits until a workflow run completes or a pull request changes, or until the timeout passes, then returns its status. Call it again after a timeout; do not add your own loop.",
       inputSchema: {
-        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        repository: RepositorySchema,
         kind: TargetKindSchema.exclude(["issue"]).describe("Target resource kind: pr or run."),
         id: z.number().int().positive().describe("PR number or workflow run ID."),
         events: z
@@ -167,10 +237,10 @@ export function createCloudDelegateServer(
         timeoutSeconds: z
           .number()
           .int()
-          .min(1)
-          .max(3600)
+          .min(MIN_WAIT_SECONDS)
+          .max(MAX_WAIT_SECONDS)
           .optional()
-          .describe("Maximum seconds to wait for an event (default: 300)."),
+          .describe(`Maximum seconds to wait for an event (default: ${DEFAULT_WAIT_SECONDS}).`),
         fetchStatusAfter: z
           .boolean()
           .optional()
@@ -200,7 +270,7 @@ export function createCloudDelegateServer(
       description:
         "Lists structured artifacts attached to an issue, pull request, or Actions workflow run.",
       inputSchema: {
-        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        repository: RepositorySchema,
         kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
         id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
       },
@@ -216,7 +286,7 @@ export function createCloudDelegateServer(
       description:
         "Reads the text content of an issue artifact, pull request artifact, or Actions workflow run artifact (via local console when reachable, with automatic gh zip fallback).",
       inputSchema: {
-        repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+        repository: RepositorySchema,
         kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
         id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
         artifactId: z
@@ -252,19 +322,14 @@ export function createCloudDelegateServer(
         description:
           "Dispatches an allowlisted GitHub Actions workflow on an allowlisted repository and returns workflow run details.",
         inputSchema: {
-          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          repository: RepositorySchema,
           workflow: z.string().min(5).describe("Allowlisted workflow filename (.yml or .yaml)."),
           ref: z.string().optional().describe("Git ref to dispatch against (default: main)."),
           inputs: z
             .record(z.string(), z.string())
             .optional()
             .describe("Optional workflow_dispatch input key/value strings."),
-          contextRepos: z
-            .array(z.string().min(3))
-            .optional()
-            .describe(
-              "Optional same-owner read-only context repository slugs (auto-resolved to verified numeric repository IDs).",
-            ),
+          contextRepos: ContextReposSchema,
           prefetchUrls: z
             .array(z.string().min(8))
             .optional()
@@ -294,7 +359,7 @@ export function createCloudDelegateServer(
         description:
           "Creates a scoped GitHub issue, optionally links it as a native Sub-Issue, applies trigger labels, and optionally dispatches an allowlisted cloud workflow.",
         inputSchema: {
-          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          repository: RepositorySchema,
           title: z.string().min(1).describe("Issue title."),
           body: z.string().describe("Scoped task brief and acceptance criteria."),
           labels: z.array(z.string()).optional().describe("Initial issue labels."),
@@ -317,12 +382,7 @@ export function createCloudDelegateServer(
             .record(z.string(), z.string())
             .optional()
             .describe("Optional workflow_dispatch inputs."),
-          contextRepos: z
-            .array(z.string().min(3))
-            .optional()
-            .describe(
-              "Optional same-owner read-only context repository slugs (auto-resolved to verified numeric repository IDs).",
-            ),
+          contextRepos: ContextReposSchema,
           prefetchUrls: z
             .array(z.string().min(8))
             .optional()
@@ -349,7 +409,7 @@ export function createCloudDelegateServer(
       {
         description: "Cancels an in-progress Actions workflow run on an allowlisted repository.",
         inputSchema: {
-          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          repository: RepositorySchema,
           runId: z.number().int().positive().describe("Workflow run ID to cancel."),
         },
         annotations: CANCEL_ANNOTATIONS,
@@ -366,7 +426,7 @@ export function createCloudDelegateServer(
         description:
           "IRREVERSIBLE: Permanently deletes a completed Actions workflow run and destroys all its logs and artifacts on an allowlisted repository.",
         inputSchema: {
-          repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
+          repository: RepositorySchema,
           runId: z.number().int().positive().describe("Workflow run ID to permanently delete."),
         },
         annotations: DELETE_ANNOTATIONS,
@@ -408,15 +468,15 @@ export function createCloudDelegateDescriptor(
 ): ServerDescriptor {
   const envAllowsDispatch = isDispatchEnabledFromEnv(options.env);
   const envAllowsDelete = isDeleteEnabledFromEnv(options.env);
-  const argsAllowDispatch = options.args?.includes("--allow-dispatch") ?? false;
-  const argsAllowDelete = options.args?.includes("--allow-delete") ?? false;
+  const argsAllowDispatch = options.args?.includes(`--${ALLOW_DISPATCH_OPTION}`) ?? false;
+  const argsAllowDelete = options.args?.includes(`--${ALLOW_DELETE_OPTION}`) ?? false;
   const allowDispatch = Boolean(options.allowDispatch) || envAllowsDispatch || argsAllowDispatch;
   const allowDelete = Boolean(options.allowDelete) || envAllowsDelete || argsAllowDelete;
   const hasMutations = allowDispatch || allowDelete;
 
   const defaultArgs = ["-y", "@melodic-software/cloud-delegate-mcp"];
-  if (allowDispatch) defaultArgs.push("--allow-dispatch");
-  if (allowDelete) defaultArgs.push("--allow-delete");
+  if (allowDispatch) defaultArgs.push(`--${ALLOW_DISPATCH_OPTION}`);
+  if (allowDelete) defaultArgs.push(`--${ALLOW_DELETE_OPTION}`);
 
   return createStdioDescriptor({
     name: options.name ?? "cloud-delegate",
@@ -425,7 +485,7 @@ export function createCloudDelegateDescriptor(
     ...(options.env === undefined ? {} : { env: options.env }),
     description: hasMutations
       ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
-      : "Read-only cloud delegation inspection, waiting, and artifact reader MCP server.",
+      : "Cloud delegation MCP server for inspection, waiting, and artifacts, plus any fixed-mode start tools its config enables.",
     capabilities: {
       requiresInteractiveApproval: hasMutations,
       eagerContextWarning: true,
@@ -469,5 +529,8 @@ export {
   type FetchCloudArtifactResult,
   type GetCloudStatusInput,
   type ListCloudArtifactsInput,
+  type StartCloudRunInput,
+  type StartCloudRunResult,
 } from "./core.ts";
-export { MAX_PROMPT_CHARS } from "./dispatch-context.ts";
+export { type BoundedRunKind, MAX_PROMPT_CHARS } from "./dispatch-context.ts";
+export type { CloudTargetDescription } from "./placement-gate.ts";

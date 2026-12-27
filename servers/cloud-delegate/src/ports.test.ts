@@ -143,6 +143,66 @@ describe("createGhGitHubPort", () => {
     );
   });
 
+  describe("reads for the placement policy", () => {
+    const portReturning = (result: { stdout?: string; stderr?: string; exitCode?: number }) => {
+      const calls: (readonly string[])[] = [];
+      const port = createGhGitHubPort({
+        exec: {
+          async execFile(_command, args) {
+            calls.push(args);
+            return { stdout: "", stderr: "", exitCode: 0, ...result };
+          },
+        },
+      });
+      return { port, calls };
+    };
+    const workflow = { repository: "acme/demo-app", workflow: "agent.yml" };
+
+    it("reads the remaining API calls and the reset time", async () => {
+      const { port, calls } = portReturning({
+        stdout: JSON.stringify({ resources: { core: { remaining: 12, reset: 1_893_456_000 } } }),
+      });
+      assert.deepEqual(await port.getApiBudget(), {
+        remaining: 12,
+        resetsAt: "2030-01-01T00:00:00.000Z",
+      });
+      assert.deepEqual(calls, [["api", "rate_limit"]]);
+      await assert.rejects(() => portReturning({ stdout: "{}" }).port.getApiBudget());
+    });
+
+    it("counts every run that is not completed", async () => {
+      const statuses = ["queued", "in_progress", "waiting", "pending", "completed", undefined];
+      const { port, calls } = portReturning({
+        stdout: JSON.stringify({ workflow_runs: statuses.map((status) => ({ status })) }),
+      });
+      assert.equal(await port.countActiveRuns(workflow), 5);
+      assert.deepEqual(calls, [
+        [
+          "api",
+          "/repos/acme/demo-app/actions/workflows/agent.yml/runs?per_page=30&exclude_pull_requests=true",
+        ],
+      ]);
+    });
+
+    it("tells a missing workflow from a failed read", async () => {
+      const failing = (stderr: string) => portReturning({ stderr, exitCode: 1 }).port;
+      assert.equal(await failing("gh: Not Found (HTTP 404)").countActiveRuns(workflow), undefined);
+      await assert.rejects(() => failing("gh: HTTP 502").countActiveRuns(workflow), /HTTP 502/);
+      await assert.rejects(() => portReturning({ stdout: "{}" }).port.countActiveRuns(workflow));
+    });
+
+    it("counts open pull requests", async () => {
+      const { port, calls } = portReturning({
+        stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 3 } } } }),
+      });
+      assert.equal(await port.countOpenPullRequests(workflow), 3);
+      assert.ok(calls[0]?.includes("owner=acme"));
+      assert.ok(calls[0]?.includes("name=demo-app"));
+      const empty = portReturning({ stdout: JSON.stringify({ data: { repository: null } }) });
+      await assert.rejects(() => empty.port.countOpenPullRequests(workflow));
+    });
+  });
+
   it("links native GitHub Sub-Issues and surfaces GraphQL pageInfo truncation flags", async () => {
     const exec: ExecPort = {
       async execFile(_cmd, args) {

@@ -28,7 +28,7 @@ function toBinaryExecResult(
   };
 }
 
-const nodeExecPort: ExecPort = {
+export const nodeExecPort: ExecPort = {
   execFile(command, args, options) {
     return new Promise((resolve) => {
       if (options.signal?.aborted) {

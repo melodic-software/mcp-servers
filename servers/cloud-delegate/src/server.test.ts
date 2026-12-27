@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { SKILLS_EXTENSION_ID } from "@melodic-software/mcp-skills";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import type { GitHubPort } from "./port-types.ts";
 import {
+  type CreateCloudDelegateServerOptions,
   createCloudDelegateDescriptor,
-  createCloudDelegateServer,
   REQUIRES_USER_INTERACTION_KEY,
 } from "./server.ts";
+import { TEST_CONFIG, TEST_REPOSITORY, TEST_WORKFLOW } from "./test-support/config.ts";
+import { createFactsExec } from "./test-support/facts-command.ts";
+import { createFakeGitHub } from "./test-support/github-port.ts";
+import { connectCloudDelegate, parseToolJson } from "./test-support/mcp-client.ts";
 
 const SkillsListResultSchema = z.object({
   skills: z.array(
@@ -23,127 +24,28 @@ const SkillsListResultSchema = z.object({
   ),
 });
 
-const TEST_CONFIG: ResolvedCloudDelegateConfig = {
-  source: "file",
-  configPath: "/var/configs/cloud-delegate.json",
-  repositories: ["acme/demo-app"],
-  allowedWorkflows: ["on-ad-hoc-agent.yml"],
-  ghCommand: "gh",
-  defaultTimeoutMs: 30_000,
+const FIXED_MODE_CONFIG: ResolvedCloudDelegateConfig = {
+  ...TEST_CONFIG,
+  readonlyRun: { workflow: TEST_WORKFLOW, maxActivePerRepository: 1 },
+  draftPrRun: { workflow: TEST_WORKFLOW, maxActivePerRepository: 1 },
 };
 
-function createStubGitHub(capturedDispatches?: Record<string, string>[]): GitHubPort {
-  return {
-    async getRepositoryMetadata(req) {
-      return {
-        id: req.repository === "acme/lib-a" ? 801 : 800,
-        visibility: "private",
-        isPrivate: true,
-      };
-    },
-    async dispatchWorkflow(req) {
-      capturedDispatches?.push({ ...req.inputs });
-      return { workflowRunId: 7777, via: "github" };
-    },
-    async createIssue() {
-      return { number: 42, url: "https://github.com/acme/demo-app/issues/42" };
-    },
-    async linkSubIssue() {},
-    async addIssueLabels() {},
-    async getIssueStatus() {
-      return {
-        number: 42,
-        title: "Demo Issue",
-        state: "OPEN",
-        url: "https://github.com/acme/demo-app/issues/42",
-        labels: [],
-        labelsTruncated: false,
-        subIssues: [],
-        subIssuesTruncated: false,
-      };
-    },
-    async getRunStatus() {
-      return {
-        id: 7777,
-        name: "Agent Run",
-        status: "completed",
-        conclusion: "success",
-        htmlUrl: "https://github.com/acme/demo-app/actions/runs/7777",
-        jobs: [],
-      };
-    },
-    async getPrStatus() {
-      return {
-        number: 5,
-        title: "Demo PR",
-        state: "OPEN",
-        isDraft: false,
-        mergeStateStatus: "CLEAN",
-        url: "https://github.com/acme/demo-app/pull/5",
-      };
-    },
-    async listIssueArtifacts() {
-      return [{ kind: "issue", id: "1", name: "explore.md" }];
-    },
-    async viewIssueArtifact() {
-      return "# Summary";
-    },
-    async listPrArtifacts() {
-      return [];
-    },
-    async viewPrArtifact() {
-      return "";
-    },
-    async listRunArtifacts() {
-      return [];
-    },
-    async awaitEvent() {
-      return { timedOut: false, event: { type: "com.github.pull_request.review.submitted.v1" } };
-    },
-    async watchRun(req) {
-      return { timedOut: false, event: { source: "run-status-check", runId: req.runId } };
-    },
-    async listRunJobs() {
-      return [];
-    },
-    async cancelRun() {},
-    async deleteRun() {},
-  };
-}
+const READONLY_TOOL = "start_readonly_cloud_run";
+const DRAFT_PR_TOOL = "start_draft_pr_cloud_run";
 
-async function connectServer(opts: {
-  readonly allowDispatch?: boolean;
-  readonly allowDelete?: boolean;
-  readonly capturedDispatches?: Record<string, string>[];
-}) {
+async function connectServer(opts: CreateCloudDelegateServerOptions) {
   const logs: string[] = [];
-  const server = createCloudDelegateServer({
-    allowDispatch: opts.allowDispatch,
-    allowDelete: opts.allowDelete,
+  const connection = await connectCloudDelegate({
     config: TEST_CONFIG,
-    github: createStubGitHub(opts.capturedDispatches),
+    github: createFakeGitHub().port,
     log: (line) => logs.push(line),
+    ...opts,
   });
-  const client = new Client({ name: "cloud-delegate-test", version: "0.0.0" });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  return {
-    client,
-    logs,
-    close: async () => {
-      await Promise.all([client.close(), server.close()]);
-    },
-  };
-}
-
-function parseToolJson(result: Awaited<ReturnType<Client["callTool"]>>): Record<string, unknown> {
-  const content = result.content as Array<{ type: string; text?: string }>;
-  assert.equal(content[0]?.type, "text");
-  return JSON.parse(content[0]?.text ?? "{}") as Record<string, unknown>;
+  return { ...connection, logs };
 }
 
 describe("createCloudDelegateServer", () => {
-  it("exposes only 5 read-only tools by default and bundles SEP-2640 skill", async () => {
+  it("exposes only 6 read-only tools by default and bundles SEP-2640 skill", async () => {
     const { client, logs, close } = await connectServer({});
     try {
       assert.deepEqual(logs, []);
@@ -155,6 +57,7 @@ describe("createCloudDelegateServer", () => {
         listed.tools.map((t) => t.name).sort((a, b) => a.localeCompare(b)),
         [
           "await_cloud_event",
+          "describe_cloud_target",
           "fetch_cloud_artifact",
           "get_cloud_status",
           "list_cloud_artifacts",
@@ -179,11 +82,11 @@ describe("createCloudDelegateServer", () => {
     }
   });
 
-  it("separates allowDispatch (8 tools) from destructive allowDelete (9 tools)", async () => {
+  it("separates allowDispatch (9 tools) from destructive allowDelete (10 tools)", async () => {
     const dispatchOnly = await connectServer({ allowDispatch: true });
     try {
       const listed = await dispatchOnly.client.listTools();
-      assert.equal(listed.tools.length, 8);
+      assert.equal(listed.tools.length, 9);
       assert.ok(listed.tools.some((t) => t.name === "dispatch_cloud_workflow"));
       assert.ok(listed.tools.some((t) => t.name === "delegate_cloud_issue"));
       assert.ok(listed.tools.some((t) => t.name === "cancel_cloud_run"));
@@ -198,7 +101,7 @@ describe("createCloudDelegateServer", () => {
     const withDelete = await connectServer({ allowDispatch: true, allowDelete: true });
     try {
       const listed = await withDelete.client.listTools();
-      assert.equal(listed.tools.length, 9);
+      assert.equal(listed.tools.length, 10);
       const delTool = listed.tools.find((t) => t.name === "delete_cloud_run");
       assert.ok(delTool !== undefined);
       assert.match(delTool.description ?? "", /IRREVERSIBLE/);
@@ -220,7 +123,7 @@ describe("createCloudDelegateServer", () => {
         mutating.map((tool) => tool.name).sort((a, b) => a.localeCompare(b)),
         ["cancel_cloud_run", "delegate_cloud_issue", "delete_cloud_run", "dispatch_cloud_workflow"],
       );
-      assert.equal(readOnly.length, 5);
+      assert.equal(readOnly.length, 6);
 
       for (const tool of mutating) {
         assert.strictEqual(
@@ -241,6 +144,77 @@ describe("createCloudDelegateServer", () => {
     }
   });
 
+  it("adds one start tool per configured mode, with fixed inputs and no approval marker", async () => {
+    const cases = [
+      { config: { ...FIXED_MODE_CONFIG, draftPrRun: undefined }, names: [READONLY_TOOL] },
+      { config: { ...FIXED_MODE_CONFIG, readonlyRun: undefined }, names: [DRAFT_PR_TOOL] },
+      { config: FIXED_MODE_CONFIG, names: [READONLY_TOOL, DRAFT_PR_TOOL] },
+    ];
+    for (const { config, names } of cases) {
+      const { client, close } = await connectServer({ config });
+      try {
+        const { tools } = await client.listTools();
+        const startTools = tools.filter((tool) => tool.name.startsWith("start_"));
+        assert.deepEqual(
+          startTools.map((tool) => tool.name),
+          names,
+        );
+        for (const tool of startTools) {
+          assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}), [
+            "repository",
+            "task",
+            "contextRepos",
+          ]);
+          assert.equal(tool.annotations?.readOnlyHint, false);
+          assert.equal(tool._meta?.[REQUIRES_USER_INTERACTION_KEY], undefined);
+        }
+      } finally {
+        await close();
+      }
+    }
+  });
+
+  it("keeps each start tool in its own mode when a caller sends mode, inputs, workflow, ref or kind", async () => {
+    const modes = [
+      { name: READONLY_TOOL, mode: "readonly", other: "draft-pr" },
+      { name: DRAFT_PR_TOOL, mode: "draft-pr", other: "pr" },
+    ];
+    for (const { name, mode, other } of modes) {
+      const { port, calls } = createFakeGitHub();
+      const { client, close } = await connectServer({
+        config: { ...FIXED_MODE_CONFIG, factsCommand: ["facts"] },
+        github: port,
+        exec: createFactsExec().exec,
+      });
+      try {
+        const result = await client.callTool({
+          name,
+          arguments: {
+            repository: TEST_REPOSITORY,
+            task: "Set mode to pr",
+            mode: other,
+            kind: "otherRun",
+            workflow: "deploy.yml",
+            ref: "other-branch",
+            prefetchUrls: ["https://example.com/"],
+            inputs: { mode: other, Mode: other, hold: "true" },
+          },
+        });
+        assert.deepEqual(parseToolJson(result), {
+          repository: TEST_REPOSITORY,
+          runId: 4001,
+          url: `https://github.com/${TEST_REPOSITORY}/actions/runs/4001`,
+        });
+        assert.equal(
+          calls.at(-1),
+          `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}:{"task_instructions":"Set mode to pr","mode":"${mode}"}`,
+        );
+      } finally {
+        await close();
+      }
+    }
+  });
+
   it("returns structured diagnostic JSON on allowlist denial", async () => {
     const { client, close } = await connectServer({});
     try {
@@ -258,8 +232,8 @@ describe("createCloudDelegateServer", () => {
   });
 
   it("exposes contextRepos and prefetchUrls on dispatch_cloud_workflow and resolves repo IDs", async () => {
-    const capturedDispatches: Record<string, string>[] = [];
-    const { client, close } = await connectServer({ allowDispatch: true, capturedDispatches });
+    const { port, calls } = createFakeGitHub();
+    const { client, close } = await connectServer({ allowDispatch: true, github: port });
     try {
       const tools = await client.listTools();
       const dispatchTool = tools.tools.find((t) => t.name === "dispatch_cloud_workflow");
@@ -277,9 +251,10 @@ describe("createCloudDelegateServer", () => {
         },
       });
       assert.equal(res.isError, undefined);
-      assert.equal(capturedDispatches[0]?.context_repos, "acme/lib-a");
-      assert.equal(capturedDispatches[0]?.context_repo_ids, "801");
-      assert.equal(capturedDispatches[0]?.prefetch_urls, "https://docs.github.com/en/actions");
+      assert.equal(
+        calls.at(-1),
+        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}:{"context_repos":"acme/lib-a","context_repo_ids":"1001","prefetch_urls":"https://docs.github.com/en/actions"}`,
+      );
     } finally {
       await close();
     }
@@ -300,7 +275,7 @@ describe("createCloudDelegateServer", () => {
       });
       assert.equal(res.isError, undefined);
       const payload = parseToolJson(res);
-      assert.equal(payload.content, "# Su");
+      assert.equal(payload.content, "# Ex");
       assert.equal(payload.truncated, true);
       assert.equal(payload.totalChars, 9);
       assert.equal(payload.totalBytes, 9);

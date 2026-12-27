@@ -1,8 +1,11 @@
+import type { Refusal } from "./placement-policy.ts";
+
 export type CloudDelegateErrorCode =
   | "USAGE"
   | "CONFIG_INVALID"
   | "CONFIG_NOT_FOUND"
   | "ALLOWLIST_DENIED"
+  | "POLICY_DENIED"
   | "PRECONDITION_FAILED"
   | "CONFIRMATION_REQUIRED"
   | "UPSTREAM_FAILED"
@@ -12,24 +15,31 @@ export interface DiagnosticPayload {
   readonly code: CloudDelegateErrorCode;
   readonly error: string;
   readonly hint?: string | undefined;
+  readonly reasons?: readonly Refusal[] | undefined;
 }
 
 export class CloudDelegateError extends Error {
   readonly code: CloudDelegateErrorCode;
   readonly hint?: string | undefined;
   readonly unreachable?: boolean | undefined;
+  readonly reasons?: readonly Refusal[] | undefined;
 
   constructor(
     code: CloudDelegateErrorCode,
     message: string,
     hint?: string,
-    options?: { readonly unreachable?: boolean | undefined; readonly cause?: unknown },
+    options?: {
+      readonly unreachable?: boolean | undefined;
+      readonly reasons?: readonly Refusal[] | undefined;
+      readonly cause?: unknown;
+    },
   ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "CloudDelegateError";
     this.code = code;
     this.hint = hint;
     this.unreachable = options?.unreachable;
+    this.reasons = options?.reasons;
   }
 
   toDiagnostic(): DiagnosticPayload {
@@ -37,6 +47,7 @@ export class CloudDelegateError extends Error {
       code: this.code,
       error: this.message,
       ...(this.hint === undefined ? {} : { hint: this.hint }),
+      ...(this.reasons === undefined ? {} : { reasons: this.reasons }),
     };
   }
 }

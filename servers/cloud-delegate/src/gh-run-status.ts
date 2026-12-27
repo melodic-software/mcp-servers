@@ -1,3 +1,5 @@
+import { constants } from "node:http2";
+
 import { CloudDelegateError } from "./errors.ts";
 import {
   asNumber,
@@ -7,6 +9,16 @@ import {
   parseJsonObject,
 } from "./gh-cli-transport.ts";
 import type { RunSummary } from "./port-types.ts";
+import { MS_PER_SECOND } from "./time-units.ts";
+
+const {
+  HTTP_STATUS_OK,
+  HTTP_STATUS_NOT_MODIFIED,
+  HTTP_STATUS_FORBIDDEN,
+  HTTP_STATUS_TOO_MANY_REQUESTS,
+  HTTP_STATUS_INTERNAL_SERVER_ERROR,
+} = constants;
+const COMPLETED_RUN_STATUS = "completed";
 
 export type RunStatusReading =
   | {
@@ -48,18 +60,20 @@ function headerNumber(response: HttpResponse, name: string): number | undefined 
 }
 
 function readLimit(response: HttpResponse, nowMs: number): RunStatusReading | undefined {
-  if (response.status !== 403 && response.status !== 429) return undefined;
+  const isTooManyRequests = response.status === HTTP_STATUS_TOO_MANY_REQUESTS;
+  if (!isTooManyRequests && response.status !== HTTP_STATUS_FORBIDDEN) return undefined;
   const retryAfterSec = headerNumber(response, "retry-after");
   if (retryAfterSec !== undefined) {
-    return { kind: "limited", resumeAtMs: nowMs + retryAfterSec * 1000 };
+    return { kind: "limited", resumeAtMs: nowMs + retryAfterSec * MS_PER_SECOND };
   }
   if (headerNumber(response, "x-ratelimit-remaining") === 0) {
     const resetSec = headerNumber(response, "x-ratelimit-reset");
-    return { kind: "limited", resumeAtMs: resetSec === undefined ? undefined : resetSec * 1000 };
+    return {
+      kind: "limited",
+      resumeAtMs: resetSec === undefined ? undefined : resetSec * MS_PER_SECOND,
+    };
   }
-  return response.status === 429 || /rate limit/i.test(response.body)
-    ? { kind: "limited" }
-    : undefined;
+  return isTooManyRequests || /rate limit/i.test(response.body) ? { kind: "limited" } : undefined;
 }
 
 export function toRunSummary(run: Record<string, unknown>, runId: number): RunSummary {
@@ -70,6 +84,10 @@ export function toRunSummary(run: Record<string, unknown>, runId: number): RunSu
     conclusion: typeof run.conclusion === "string" ? run.conclusion : null,
     htmlUrl: asString(run.html_url),
   };
+}
+
+export function isRunCompleted(run: Pick<RunSummary, "status">): boolean {
+  return run.status.toLowerCase() === COMPLETED_RUN_STATUS;
 }
 
 function firstPrNumber(run: Record<string, unknown>): number | undefined {
@@ -111,11 +129,13 @@ export async function readRunStatus(
   }
   const detail = res.stderr.trim() || `exit code ${res.exitCode}`;
   const response = parseIncludedResponse(res.stdout);
-  if (response === undefined || response.status >= 500) return { kind: "failed", detail };
-  if (response.status === 304) return { kind: "unchanged" };
+  if (response === undefined || response.status >= HTTP_STATUS_INTERNAL_SERVER_ERROR) {
+    return { kind: "failed", detail };
+  }
+  if (response.status === HTTP_STATUS_NOT_MODIFIED) return { kind: "unchanged" };
   const limited = readLimit(response, request.nowMs);
   if (limited !== undefined) return limited;
-  if (response.status !== 200) throw formatGhFailure(args, detail);
+  if (response.status !== HTTP_STATUS_OK) throw formatGhFailure(args, detail);
   if (res.exitCode !== 0) return { kind: "failed", detail };
 
   const run = parseJsonObject(response.body, "run metadata");
