@@ -9,6 +9,7 @@ const FALLBACK_WSL_POWERSHELL_COMMAND = "powershell.exe";
 const ENOENT_PATTERN = /\bENOENT\b/i;
 const PS_SINGLE_QUOTES = /['\u2018\u2019\u201A\u201B]/g;
 const MAX_UNCOMPRESSED_SSH_CMD_LEN = 6500;
+const MAX_UNCOMPRESSED_ENCODED_LEN = 20_000;
 
 export function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -18,34 +19,38 @@ export function quotePowerShellLiteral(value: string): string {
   return `'${value.replace(PS_SINGLE_QUOTES, "$&$&")}'`;
 }
 
-function powerShellArgs(script: string): readonly string[] {
-  return [
-    "-NoProfile",
-    "-NonInteractive",
-    "-InputFormat",
-    "None",
-    "-EncodedCommand",
-    encodePowerShellCommand(script),
-  ];
-}
-
-function compressPowerShellCommand(script: string, command: string): string {
+function compressPowerShellExpression(script: string): string {
   const compact = script
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "")
     .join("\n");
   const deflated = deflateRawSync(Buffer.from(compact, "utf8"), { level: 9 }).toString("base64");
-  const expr = `& ([scriptblock]::Create([IO.StreamReader]::new([IO.Compression.DeflateStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('${deflated}')),[IO.Compression.CompressionMode]::Decompress),[Text.Encoding]::UTF8).ReadToEnd()))`;
-  return `${command} -NoProfile -NonInteractive -InputFormat None -Command "${expr}"`;
+  return `& ([scriptblock]::Create([IO.StreamReader]::new([IO.Compression.DeflateStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('${deflated}')),[IO.Compression.CompressionMode]::Decompress),[Text.Encoding]::UTF8).ReadToEnd()))`;
+}
+
+function powerShellArgs(script: string): readonly string[] {
+  const encoded = encodePowerShellCommand(script);
+  if (encoded.length <= MAX_UNCOMPRESSED_ENCODED_LEN) {
+    return ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-EncodedCommand", encoded];
+  }
+  return [
+    "-NoProfile",
+    "-NonInteractive",
+    "-InputFormat",
+    "None",
+    "-Command",
+    compressPowerShellExpression(script),
+  ];
 }
 
 function powerShellCommand(script: string, command = DEFAULT_POWERSHELL_COMMAND): string {
-  const direct = [command, ...powerShellArgs(script)].join(" ");
+  const encoded = encodePowerShellCommand(script);
+  const direct = `${command} -NoProfile -NonInteractive -InputFormat None -EncodedCommand ${encoded}`;
   if (direct.length <= MAX_UNCOMPRESSED_SSH_CMD_LEN) {
     return direct;
   }
-  return compressPowerShellCommand(script, command);
+  return `${command} -NoProfile -NonInteractive -InputFormat None -Command "${compressPowerShellExpression(script)}"`;
 }
 
 export async function runPowerShellProbe(

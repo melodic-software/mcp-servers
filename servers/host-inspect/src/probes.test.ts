@@ -388,12 +388,14 @@ describe("probeGitWorkspaces", () => {
       git(env, "init", "-q", "-b", "feat/work", dirtyRepo);
       writeFileSync(join(dirtyRepo, "untracked.txt"), "x\n", "utf8");
 
+      const goneOriginBare = join(tmpRoot, "gone-origin.git");
+      git(env, "init", "-q", "--bare", goneOriginBare);
       const goneRepo = join(reposDir, "gone-branches");
       git(env, "init", "-q", "-b", "main", goneRepo);
       writeFileSync(join(goneRepo, "README.md"), "hello\n", "utf8");
       git(env, "-C", goneRepo, "add", "README.md");
       git(env, "-C", goneRepo, "commit", "-q", "-m", "init");
-      git(env, "-C", goneRepo, "remote", "add", "origin", originBare);
+      git(env, "-C", goneRepo, "remote", "add", "origin", goneOriginBare);
       git(env, "-C", goneRepo, "push", "-q", "-u", "origin", "main");
       git(env, "-C", goneRepo, "checkout", "-q", "-b", "feat/stale-one");
       git(env, "-C", goneRepo, "push", "-q", "-u", "origin", "feat/stale-one");

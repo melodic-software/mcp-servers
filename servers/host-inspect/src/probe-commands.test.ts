@@ -128,7 +128,57 @@ describe("probe commands", () => {
     assert.ok(hygieneGoneScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
     assert.ok(hygieneGoneScript.includes("$global:LASTEXITCODE = 1"));
     assert.ok(hygieneGoneScript.includes("New-CrossUserGitEnv"));
+    assert.ok(hygieneGoneScript.includes("SetAccessRuleProtection($true, $false)"));
+    assert.ok(hygieneGoneScript.includes("Set-Acl -LiteralPath $priv"));
     assert.equal(hygieneGoneScript.includes("safe.directory=*"), false);
+  });
+
+  it("compresses long PowerShell probes on wsl-interop and local Windows below CreateProcess 32767-char limit", async (t) => {
+    const wslTarget: TargetConfig = {
+      name: "win-wsl-xuser",
+      transport: "wsl-interop",
+      sshCommand: "ssh",
+      os: "windows",
+      reposRoot: "X:\\workspace",
+      worktreeRoots: ["X:\\worktrees"],
+      allowCrossUserGitRepos: true,
+      timeoutMs: 5000,
+    };
+    const { exec, calls } = recordingExec();
+
+    await probeGitWorkspaces(wslTarget, { exec });
+    await probeHostHygiene(wslTarget, { exec });
+    t.mock.property(process, "platform", "win32");
+    await probeHostHygiene({ ...wslTarget, transport: "local", name: "win-local-xuser" }, { exec });
+
+    assert.equal(calls.length, 5);
+    for (const call of calls) {
+      const totalArgvLen = call.join(" ").length;
+      assert.ok(
+        totalArgvLen < 32_767,
+        `PowerShell argv length exceeded CreateProcess limit (${totalArgvLen})`,
+      );
+    }
+
+    const wsCall = calls[0] ?? [];
+    assert.equal(wsCall.includes("-Command"), true);
+    assert.equal(wsCall.includes("-EncodedCommand"), false);
+    const wsExpr = wsCall[wsCall.indexOf("-Command") + 1] ?? "";
+    assert.ok(wsExpr.startsWith("& ([scriptblock]::Create("));
+    const wsMatch = /FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(wsExpr);
+    assert.ok(wsMatch?.[1] !== undefined);
+    const wsDecoded = inflateRawSync(Buffer.from(wsMatch[1], "base64")).toString("utf8");
+    assert.ok(wsDecoded.includes("SetAccessRuleProtection($true, $false)"));
+    assert.ok(wsDecoded.includes("refstorage"));
+    assert.ok(wsDecoded.includes("$isWt"));
+
+    for (const goneCall of [calls[2] ?? [], calls[4] ?? []]) {
+      assert.equal(goneCall.includes("-Command"), true);
+      assert.equal(goneCall.includes("-EncodedCommand"), false);
+      assert.ok(
+        (goneCall[goneCall.indexOf("-Command") + 1] ?? "").startsWith("& ([scriptblock]::Create("),
+      );
+    }
   });
 
   it("invokes pwsh.exe directly for wsl-interop and falls back to powershell.exe on ENOENT", async () => {

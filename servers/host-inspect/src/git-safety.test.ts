@@ -8,6 +8,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -46,12 +47,20 @@ describe("hasDangerousGitConfigContent", () => {
       "\tmerge = refs/heads/main",
       '[lfs "https://example.com/org/vscode-extension.git/info/lfs"]',
       "\tlocksverify = true",
+      "[extensions]",
+      "\tobjectformat = sha256",
+      '\trefstorage = "reftable"',
     ].join("\n");
     assert.equal(hasDangerousGitConfigContent(clean), false);
   });
 
   it("rejects dangerous sections, keys, redirects, inline directives, continuations, NUL bytes, and oversized configs", () => {
     const dangerousPayloads = [
+      "[extensions]\n\trefstorage = reftable://server/share\n",
+      "[extensions]\n\trefstorage = files:///srv/outside\n",
+      "[extensions]\n\trefstorage\n",
+      "[extensions]\n\tobjectformat = sha512\n",
+      "[extensions]\n\tobjectformat\n",
       '[filter "evil"]\n\tclean = touch /tmp/pwn\n',
       '[lfs "extension.evil"]\n\turl = x\n',
       '[lfs.extension "evil"]\n\turl = x\n',
@@ -280,6 +289,17 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         "[core]\n\tbare = false # comment\\\n[include]\n\tpath = /srv/evil.cfg\n",
       );
 
+      const evilRefstorageUri = join(reposDir, "evil-refstorage-uri");
+      git(env, "init", "-q", "-b", "main", evilRefstorageUri);
+      writeFileSync(
+        join(evilRefstorageUri, ".git", "config"),
+        "[core]\n\trepositoryformatversion = 1\n[extensions]\n\trefstorage = reftable://server/share\n",
+      );
+
+      const oversizedHead = join(reposDir, "oversized-head");
+      git(env, "init", "-q", "-b", "main", oversizedHead);
+      writeFileSync(join(oversizedHead, ".git", "HEAD"), `ref: refs/heads/${"a".repeat(5000)}\n`);
+
       const defaultCalls: string[][] = [];
       const recordingLocalExec = (bucket: string[][]): ExecPort => ({
         execFile: (file, args, options) => {
@@ -326,10 +346,24 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         localWs.workspaces.find((w) => w.path === evilInlineComment)?.skippedReason,
         UNSAFE_CROSS_USER_CONFIG_REASON,
       );
+      assert.equal(
+        localWs.workspaces.find((w) => w.path === evilRefstorageUri)?.skippedReason,
+        UNSAFE_CROSS_USER_CONFIG_REASON,
+      );
+      assert.equal(
+        localWs.workspaces.find((w) => w.path === oversizedHead)?.skippedReason,
+        UNSAFE_CROSS_USER_CONFIG_REASON,
+      );
       const safeSummary = localWs.workspaces.find((w) => w.path === safeRepo);
       assert.equal(safeSummary?.branch, "feat/ok");
 
-      for (const badRepo of [evilInclude, evilSemicolon, evilInlineComment]) {
+      for (const badRepo of [
+        evilInclude,
+        evilSemicolon,
+        evilInlineComment,
+        evilRefstorageUri,
+        oversizedHead,
+      ]) {
         assert.equal(
           optInCalls.some((c) => c.includes(badRepo)),
           false,
@@ -382,7 +416,7 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       });
       const sshHygiene = await probeHostHygiene(sshTarget, { exec: sshLoopbackExec });
       assert.equal(localHygiene.goneBranches?.scannedCount, 1);
-      assert.equal(localHygiene.goneBranches?.skippedCount, 3);
+      assert.equal(localHygiene.goneBranches?.skippedCount, 5);
       assert.deepEqual(sshHygiene.goneBranches, localHygiene.goneBranches);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -429,10 +463,47 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       writeFileSync(join(excludeRepo, ".git", "info", "exclude"), "ignored.local\n");
       writeFileSync(join(excludeRepo, "ignored.local"), "secret-scratch\n");
 
+      const attrsRepo = join(reposDir, "attrs-repo");
+      git(env, "init", "-q", "-b", "main", attrsRepo);
+      git(env, "-C", attrsRepo, "config", "core.autocrlf", "false");
+      writeFileSync(join(attrsRepo, ".git", "info", "attributes"), "*.txt text\n");
+      const notePath = join(attrsRepo, "note.txt");
+      writeFileSync(notePath, "hello\r\n");
+      git(env, "-C", attrsRepo, "add", "note.txt");
+      git(env, "-C", attrsRepo, "commit", "-q", "-m", "init");
+      const future = new Date(Date.now() + 2000);
+      utimesSync(notePath, future, future);
+
       const unreadableHeadRepo = join(reposDir, "unreadable-head");
       git(env, "init", "-q", "-b", "main", unreadableHeadRepo);
       const headFile = join(unreadableHeadRepo, ".git", "HEAD");
       chmodSync(headFile, 0o000);
+
+      const wtRoot = join(tmp, "worktrees");
+      mkdirSync(wtRoot, { recursive: true });
+
+      const syntheticRtRepo = join(tmp, "synthetic-rt-main");
+      const syntheticRtWt = join(wtRoot, "synthetic-rt-wt");
+      git(env, "init", "-q", "-b", "main", syntheticRtRepo);
+      writeFileSync(join(syntheticRtRepo, "s.txt"), "one\n");
+      git(env, "-C", syntheticRtRepo, "add", "s.txt");
+      git(env, "-C", syntheticRtRepo, "commit", "-q", "-m", "init");
+      git(env, "-C", syntheticRtRepo, "worktree", "add", "-q", syntheticRtWt, "-b", "feat/syn-wt");
+      mkdirSync(join(syntheticRtRepo, ".git", "reftable"), { recursive: true });
+
+      const reftableRepo = join(reposDir, "reftable-main");
+      const reftableWt = join(wtRoot, "reftable-wt");
+      let hasNativeReftable = false;
+      try {
+        git(env, "init", "-q", "--ref-format=reftable", "-b", "main", reftableRepo);
+        writeFileSync(join(reftableRepo, "r.txt"), "one\n");
+        git(env, "-C", reftableRepo, "add", "r.txt");
+        git(env, "-C", reftableRepo, "commit", "-q", "-m", "init");
+        git(env, "-C", reftableRepo, "worktree", "add", "-q", reftableWt, "-b", "feat/rt-wt");
+        hasNativeReftable = true;
+      } catch {
+        rmSync(reftableRepo, { recursive: true, force: true });
+      }
 
       try {
         const localExec: ExecPort = {
@@ -456,7 +527,7 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
           sshCommand: "ssh",
           os: "linux",
           reposRoot: reposDir,
-          worktreeRoots: [],
+          worktreeRoots: [wtRoot],
           allowCrossUserGitRepos: true,
           timeoutMs: 5000,
         };
@@ -479,6 +550,23 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         const excludeLocal = localWs.workspaces.find((w) => w.path === excludeRepo);
         assert.equal(excludeLocal?.error, undefined);
         assert.equal(excludeLocal?.dirtyCount, 0);
+
+        const attrsLocal = localWs.workspaces.find((w) => w.path === attrsRepo);
+        assert.equal(attrsLocal?.error, undefined);
+        assert.equal(attrsLocal?.dirtyCount, 0);
+
+        const syntheticRtWtLocal = localWs.workspaces.find((w) => w.path === syntheticRtWt);
+        assert.equal(syntheticRtWtLocal?.skippedReason, UNSAFE_CROSS_USER_CONFIG_REASON);
+
+        if (hasNativeReftable) {
+          const reftableMainLocal = localWs.workspaces.find((w) => w.path === reftableRepo);
+          assert.equal(reftableMainLocal?.error, undefined);
+          assert.equal(reftableMainLocal?.branch, "main");
+          assert.equal(reftableMainLocal?.dirtyCount, 0);
+
+          const reftableWtLocal = localWs.workspaces.find((w) => w.path === reftableWt);
+          assert.equal(reftableWtLocal?.skippedReason, UNSAFE_CROSS_USER_CONFIG_REASON);
+        }
 
         const unreadableLocal = localWs.workspaces.find((w) => w.path === unreadableHeadRepo);
         assert.equal(unreadableLocal?.skippedReason, UNSAFE_CROSS_USER_CONFIG_REASON);
