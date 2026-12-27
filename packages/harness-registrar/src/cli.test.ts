@@ -109,6 +109,60 @@ describe("mcp-register CLI", () => {
     }
   });
 
+  it("writes disabled: true into Antigravity plugin.json when --disabled is passed with --mode plugin", async () => {
+    const ctx = makeIo();
+    const code = await runCli(
+      [
+        "register",
+        "--harness",
+        "antigravity",
+        "--mode",
+        "plugin",
+        "--name",
+        "on-demand-tool",
+        "--description",
+        "On-demand server.",
+        "--disabled",
+        "--read-only",
+        "--",
+        "node",
+        "server.js",
+      ],
+      ctx.io,
+    );
+    assert.equal(code, 0, ctx.getStderr());
+    const manifestPath = "/virtual/user/.gemini/config/plugins/on-demand-tool/plugin.json";
+    assert.deepEqual(JSON.parse(ctx.files.get(manifestPath) ?? "{}"), {
+      name: "on-demand-tool",
+      description: "On-demand server.",
+      disabled: true,
+    });
+  });
+
+  it("warns when --disabled is passed with Antigravity --mode global", async () => {
+    const ctx = makeIo();
+    const code = await runCli(
+      [
+        "register",
+        "--harness",
+        "antigravity",
+        "--mode",
+        "global",
+        "--name",
+        "global-tool",
+        "--disabled",
+        "--read-only",
+        "--dry-run",
+        "--",
+        "node",
+        "server.js",
+      ],
+      ctx.io,
+    );
+    assert.equal(code, 0, ctx.getStderr());
+    assert.match(ctx.getStdout(), /--disabled.*--mode plugin/);
+  });
+
   it("fails closed on unverified harnesses for raw CLI commands unless --read-only or --unsafe-allow-unverified-write is set", async () => {
     for (const rawArgs of [
       ["--name", "miro", "--", "npx", "-y", "@melodic-software/miro-mcp"],

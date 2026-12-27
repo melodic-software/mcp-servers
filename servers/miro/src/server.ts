@@ -12,7 +12,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createMiroClients, type MiroClients } from "./miro-client.ts";
 import { writeStderr } from "./stderr.ts";
 import { registerBoardTools } from "./tools/boards.ts";
-import { registerBulkTools } from "./tools/bulk.ts";
 import { registerConnectorTools } from "./tools/connectors.ts";
 import { registerFrameTools } from "./tools/frames.ts";
 import { registerOverlapTools } from "./tools/overlaps.ts";
@@ -25,10 +24,10 @@ export const SERVER_VERSION = "0.3.0";
 export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
 
 const SERVER_INSTRUCTIONS =
-  "Reads and edits Miro boards: boards, sticky notes, frames, tags and connectors, " +
-  "plus bulk sticky-note creation and overlap detection. " +
-  "Search these tools when the user names a Miro board or asks to lay out an " +
-  "EventStorming, brainstorming or diagram board in Miro. " +
+  "Reads and edits Miro boards: boards, sticky notes, frames, tags, connectors, " +
+  "and overlap detection. " +
+  "Search these tools when the user names a Miro board or asks to lay out a " +
+  "brainstorming, architecture, or diagram board in Miro. " +
   "Every call needs a MIRO_API_TOKEN environment variable; without one, the tool returns " +
   "an error explaining how to configure it.";
 
@@ -60,7 +59,6 @@ export function createMiroServer(options: CreateMiroServerOptions = {}): McpServ
   registerFrameTools(server, api);
   registerTagTools(server, api);
   registerConnectorTools(server, lowLevel);
-  registerBulkTools(server, api);
   registerOverlapTools(server, api);
 
   const catalog =

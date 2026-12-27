@@ -23,21 +23,24 @@ Use this guide when reading, creating, or reorganizing Miro boards with the
 
 1. **Discover before creating or modifying**: Call `miro_list_boards` (with
    `query` when searching by name) to confirm whether a target board already
-   exists before calling `miro_create_board`.
+   exists before calling `miro_create_board`. List tools (`miro_list_boards`,
+   `miro_list_board_items`, `miro_get_frame_items`) return `{ items, hasMore }`;
+   check `hasMore` before assuming a result set is complete.
 2. **Understand coordinate systems**:
    - Top-level frames and board items use board-center coordinates (`0, 0` is
      the board center).
    - Sticky notes created with `parent_id` use coordinates relative to the
      parent frame's top-left corner.
-3. **Batch sticky notes safely**:
-   - Prefer `miro_bulk_create_sticky_notes` (up to 20 notes per call) over
-     repeated `miro_create_sticky_note` calls when placing multiple notes.
-   - Bulk creation runs sequentially without rollback. If a batch fails
-     mid-way, call `miro_list_board_items` before retrying so existing notes
-     are not duplicated.
-4. **Check for overlaps after bulk placement**:
-   - Run `miro_detect_overlaps` after placing groups of notes, then reposition
-     collisions with `miro_update_sticky_note`.
+3. **Create sticky notes safely**:
+   - Use `miro_create_sticky_notes` (1 to 20 notes per call) for both single
+     and multi-note placement.
+   - Creation runs sequentially without rollback. If a batch fails mid-way,
+     call `miro_list_board_items` before retrying so existing notes are not
+     duplicated.
+4. **Check for overlaps after placing notes**:
+   - Run `miro_detect_overlaps` after placing groups of notes (checking
+     `hasMore` if the board exceeds `max_items`), then reposition collisions
+     with `miro_update_sticky_note`.
    - Use the default `195` px threshold for square notes (~199 px wide), and
      raise the threshold on boards with many rectangular notes (~350 px wide).
 5. **Tags and connectors**:

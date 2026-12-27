@@ -102,6 +102,8 @@ export interface AwaitCloudEventResult extends AwaitEventResult {
   readonly kind: CloudTargetKind;
   readonly id: number;
   readonly resourceUrl: string;
+  readonly elapsedMs: number;
+  readonly timeoutSeconds: number;
   readonly status?: CloudStatusResult["status"] | undefined;
 }
 
@@ -695,6 +697,7 @@ export function createCloudDelegateService(
       const id = assertPositiveInt(input.id, `${input.kind} id`);
       const timeoutSeconds = resolveTimeoutSeconds(input.timeoutSeconds);
       const resourceUrl = buildGitHubResourceUrl(repository, input.kind, id);
+      const startedAt = Date.now();
 
       const shouldPreCheck = input.preCheckTerminal ?? consolePort !== undefined;
       if (shouldPreCheck) {
@@ -706,6 +709,8 @@ export function createCloudDelegateService(
             id,
             resourceUrl,
             timedOut: false,
+            elapsedMs: Math.max(0, Date.now() - startedAt),
+            timeoutSeconds,
             event: { source: "pre-check", terminal: true },
             status: current.status,
           };
@@ -735,6 +740,8 @@ export function createCloudDelegateService(
         id,
         resourceUrl,
         timedOut: waitResult.timedOut,
+        elapsedMs: Math.max(0, Date.now() - startedAt),
+        timeoutSeconds,
         event: waitResult.event,
         ...(waitResult.transport === undefined ? {} : { transport: waitResult.transport }),
         ...(waitResult.fallbackReason === undefined

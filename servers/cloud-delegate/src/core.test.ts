@@ -192,6 +192,9 @@ describe("createCloudDelegateService", () => {
     });
     assert.equal(sseOpened, false);
     assert.equal(waited.timedOut, false);
+    assert.equal(waited.timeoutSeconds, 300);
+    assert.equal(typeof waited.elapsedMs, "number");
+    assert.ok(waited.elapsedMs >= 0);
     assert.deepEqual(waited.event, { source: "pre-check", terminal: true });
   });
 
@@ -246,9 +249,13 @@ describe("createCloudDelegateService", () => {
       repository: "acme/demo-app",
       kind: "pr",
       id: 19,
+      timeoutSeconds: 45,
       fetchStatusAfter: false,
     });
     assert.equal(waitedPr.resourceUrl, buildGitHubResourceUrl("acme/demo-app", "pr", 19));
+    assert.equal(waitedPr.timeoutSeconds, 45);
+    assert.equal(typeof waitedPr.elapsedMs, "number");
+    assert.ok(waitedPr.elapsedMs >= 0);
 
     assert.deepEqual(consoleCalls, [
       "console.dispatch:on-ad-hoc-agent.yml",

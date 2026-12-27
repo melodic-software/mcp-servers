@@ -5,7 +5,12 @@ description: Delegate non-interactive repository discovery, research, scans, and
 
 # Cloud Delegation
 
-Use `cloud-delegate` (MCP tools or the `cloud-delegate` CLI shim) or `gh preflight dispatch` identically across local orchestrators (Antigravity, Claude Code, Codex, and shells) whenever work does not require live interactive edits or a local GPU/IDE.
+Use `cloud-delegate` (MCP tools or the `cloud-delegate` CLI shim) and `gh preflight dispatch` as complementary interfaces across local orchestrators (Antigravity, Claude Code, Codex, and shells) whenever work does not require live interactive edits or a local GPU/IDE.
+
+## Choosing Between `cloud-delegate` and `gh preflight dispatch`
+
+- **Use `gh preflight dispatch`** when triggering a repository workflow directly from a shell and you want local `automation.json` capability/effect validation, workflow input schema validation, `--dry-run --json` preflight, or `--watch` run monitoring.
+- **Use `cloud-delegate` (MCP tools or CLI shim)** when operating through an MCP harness or programmatic orchestrator that requires per-user repository/workflow allowlists, native Sub-Issue creation and linking (`delegate_cloud_issue`), loopback console SSE event waits with automatic `gh` fallback (`await_cloud_event`), bounded structured artifact reads (`list_cloud_artifacts`, `fetch_cloud_artifact`), or opt-in run cancellation/deletion.
 
 ## When to Delegate
 

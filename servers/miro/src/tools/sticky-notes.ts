@@ -4,9 +4,9 @@ import { z } from "zod";
 
 import { jsonResponse } from "../response.ts";
 import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
-import { collectUpTo, MAX_PAGE_SIZE } from "./pagination.ts";
+import { collectUpTo, MAX_PAGE_SIZE, type PaginatedItems } from "./pagination.ts";
 
-export const STICKY_NOTE_COLORS = [
+const STICKY_NOTE_COLORS = [
   "gray",
   "light_yellow",
   "yellow",
@@ -25,12 +25,23 @@ export const STICKY_NOTE_COLORS = [
   "black",
 ] as const;
 
-export const STICKY_NOTE_SHAPES = ["square", "rectangle"] as const;
+const STICKY_NOTE_SHAPES = ["square", "rectangle"] as const;
 
-export const POSITION_X_DESCRIPTION =
+const POSITION_X_DESCRIPTION =
   "X coordinate of the note's center. Board-center-relative (0 = board center) by default; relative to the parent frame's top-left corner when the note is in a frame (parent_id)";
-export const POSITION_Y_DESCRIPTION =
+const POSITION_Y_DESCRIPTION =
   "Y coordinate of the note's center. Board-center-relative (0 = board center) by default; relative to the parent frame's top-left corner when the note is in a frame (parent_id)";
+
+export const stickyNoteSchema = z.object({
+  content: z.string().describe("Text content"),
+  color: z.enum(STICKY_NOTE_COLORS).default("light_yellow").describe("Fill color name"),
+  shape: z
+    .enum(STICKY_NOTE_SHAPES)
+    .default("square")
+    .describe("Sticky note shape (square or rectangle)"),
+  x: z.number().describe(POSITION_X_DESCRIPTION),
+  y: z.number().describe(POSITION_Y_DESCRIPTION),
+});
 
 const BOARD_ITEM_TYPES = [
   "sticky_note",
@@ -53,7 +64,7 @@ interface StickyNotePayloadInput {
   parentId?: string | undefined;
 }
 
-export function buildStickyNotePayload(input: StickyNotePayloadInput) {
+function buildStickyNotePayload(input: StickyNotePayloadInput) {
   return {
     data: { content: input.content, shape: input.shape },
     style: {
@@ -72,7 +83,7 @@ type BoardItemType = (typeof BOARD_ITEM_TYPES)[number];
 async function collectConnectors(
   board: MiroBoard,
   limit: number,
-): Promise<Array<Record<string, unknown>>> {
+): Promise<PaginatedItems<Record<string, unknown>>> {
   return await collectUpTo(board.getAllConnectors(), limit, (connector) => ({
     id: connector.id,
     type: connector.type ?? "connector",
@@ -85,7 +96,7 @@ async function collectBoardItems(
   board: MiroBoard,
   type: BoardItemType | undefined,
   limit: number,
-): Promise<Array<Record<string, unknown>>> {
+): Promise<PaginatedItems<Record<string, unknown>>> {
   return await collectUpTo(board.getAllItems({ type, limit: MAX_PAGE_SIZE }), limit, (item) => ({
     id: item.id,
     type: item.type,
@@ -100,38 +111,51 @@ export function registerStickyNoteTools(
   lowLevel: MiroLowlevelApi,
 ): void {
   server.registerTool(
-    "miro_create_sticky_note",
+    "miro_create_sticky_notes",
     {
       description:
-        "Create one sticky note on a Miro board, optionally inside a frame (parent_id). Use this for a single note; to place several, use miro_bulk_create_sticky_notes (up to 20 per call). Returns the new note's { id, type } plus the content, color and position as sent. Run miro_detect_overlaps after placing many notes to find ones that cover each other.",
+        "Create 1 to 20 sticky notes on a Miro board, optionally inside a parent frame (parent_id). Notes are created sequentially with no rollback: if a later note fails, earlier notes remain on the board and the call returns an error without listing their IDs, so check with miro_list_board_items before retrying. Returns { count, items } with each created note's id, content, color, and position. Run miro_detect_overlaps after placing multiple notes to find collisions.",
       inputSchema: {
         board_id: z.string().describe("The board ID"),
-        content: z.string().describe("Text content for the sticky note"),
-        color: z.enum(STICKY_NOTE_COLORS).default("light_yellow").describe("Fill color"),
-        x: z.number().default(0).describe(POSITION_X_DESCRIPTION),
-        y: z.number().default(0).describe(POSITION_Y_DESCRIPTION),
-        shape: z.enum(STICKY_NOTE_SHAPES).default("square").describe("Sticky note shape"),
+        sticky_notes: z
+          .array(stickyNoteSchema)
+          .min(1)
+          .max(20)
+          .describe("Sticky notes to create (1 to 20 per call)"),
         parent_id: z
           .string()
           .optional()
           .describe(
-            "Parent frame ID to place the sticky inside. When set, x/y are interpreted relative to the frame's top-left corner, not the board center",
+            "Parent frame ID to place all stickies inside. When set, each note's x/y is interpreted relative to the frame's top-left corner, not the board center",
           ),
       },
       annotations: { destructiveHint: false, openWorldHint: true },
       _meta: REQUIRES_USER_INTERACTION_META,
     },
-    async ({ board_id, content, color, x, y, shape, parent_id }) => {
+    async ({ board_id, sticky_notes, parent_id }) => {
       const board = await api.getBoard(board_id);
-      const sticky = await board.createStickyNoteItem(
-        buildStickyNotePayload({ content, shape, color, x, y, parentId: parent_id }),
-      );
+      const created: Array<{
+        id: string;
+        content: string;
+        color: string;
+        position: { x: number; y: number };
+      }> = [];
+
+      for (const note of sticky_notes) {
+        const sticky = await board.createStickyNoteItem(
+          buildStickyNotePayload({ ...note, parentId: parent_id }),
+        );
+        created.push({
+          id: sticky.id ?? "",
+          content: note.content,
+          color: note.color,
+          position: { x: note.x, y: note.y },
+        });
+      }
+
       return jsonResponse({
-        id: sticky.id,
-        type: sticky.type,
-        content,
-        color,
-        position: { x, y },
+        count: created.length,
+        items: created,
       });
     },
   );
@@ -172,7 +196,7 @@ export function registerStickyNoteTools(
 
   server.tool(
     "miro_list_board_items",
-    "List items on a Miro board. Use this to see what is on a board, and to get item IDs, before changing or deleting items. Returns an array of { id, type, data, position }, with data and position only when Miro sends them. Stops at limit (default 20, max 1000) and gives no sign that more items exist: a result of exactly limit items may be incomplete, so raise limit if it is below 1000, or list one type at a time; at 1000 items of one type, the rest cannot be listed with this tool. Connectors are listed only when type is 'connector'; each then carries startItemId and endItemId, the IDs of the items it joins.",
+    "List items on a Miro board. Use this to see what is on a board, and to get item IDs, before changing or deleting items. Returns { items, hasMore }, where items are { id, type, data, position } (with data and position only when Miro sends them) and hasMore is true when additional matching items exist past limit (default 20, max 1000). Connectors are listed only when type is 'connector'; each then carries startItemId and endItemId, the IDs of the items it joins.",
     {
       board_id: z.string().describe("The board ID"),
       type: z
@@ -191,11 +215,11 @@ export function registerStickyNoteTools(
     { readOnlyHint: true, openWorldHint: true },
     async ({ board_id, type, limit }) => {
       const board = await api.getBoard(board_id);
-      const items =
+      const page =
         type === "connector"
           ? await collectConnectors(board, limit)
           : await collectBoardItems(board, type, limit);
-      return jsonResponse(items);
+      return jsonResponse(page);
     },
   );
 

@@ -43,11 +43,10 @@ const SkillsGetResultSchema = z.object({ skill: SkillSchema });
 
 const EXPECTED_TOOLS = [
   "miro_attach_tag",
-  "miro_bulk_create_sticky_notes",
   "miro_create_board",
   "miro_create_connector",
   "miro_create_frame",
-  "miro_create_sticky_note",
+  "miro_create_sticky_notes",
   "miro_create_tag",
   "miro_delete_board",
   "miro_delete_item",
@@ -133,7 +132,7 @@ describe("createMiroServer", () => {
     }
   });
 
-  it("attaches anthropic/requiresUserInteraction _meta to all 11 mutating tools and omits it on read-only tools", async () => {
+  it("attaches anthropic/requiresUserInteraction _meta to all 10 mutating tools and omits it on read-only tools", async () => {
     const { client, close } = await connectServer();
     try {
       const listedTools = await client.listTools();
@@ -146,11 +145,10 @@ describe("createMiroServer", () => {
         mutating.map((tool) => tool.name).sort((a, b) => a.localeCompare(b)),
         [
           "miro_attach_tag",
-          "miro_bulk_create_sticky_notes",
           "miro_create_board",
           "miro_create_connector",
           "miro_create_frame",
-          "miro_create_sticky_note",
+          "miro_create_sticky_notes",
           "miro_create_tag",
           "miro_delete_board",
           "miro_delete_item",

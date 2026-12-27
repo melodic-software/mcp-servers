@@ -69,7 +69,7 @@ export function registerBoardTools(
 
   server.tool(
     "miro_list_boards",
-    "List Miro boards the token can access. Use this to find a board's ID or check that a board exists before reading or changing it. Returns an array of { id, name, viewLink }. Stops at limit (default 10, max 50) and gives no sign that more boards exist: a result of exactly limit boards may be incomplete, so narrow it with query rather than assuming the board is missing.",
+    "List Miro boards the token can access. Use this to find a board's ID or check that a board exists before reading or changing it. Returns { items, hasMore }, where items are { id, name, viewLink } and hasMore is true when additional matching boards exist past limit (default 10, max 50).",
     {
       query: z
         .string()
@@ -84,12 +84,12 @@ export function registerBoardTools(
     },
     { readOnlyHint: true, openWorldHint: true },
     async ({ query, limit }) => {
-      const boards = await collectUpTo(api.getAllBoards({ query }), limit, (board) => ({
+      const page = await collectUpTo(api.getAllBoards({ query }), limit, (board) => ({
         id: board.id ?? "",
         name: board.name ?? "",
         viewLink: board.viewLink ?? "",
       }));
-      return jsonResponse(boards);
+      return jsonResponse(page);
     },
   );
 
