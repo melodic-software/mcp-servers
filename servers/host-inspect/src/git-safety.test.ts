@@ -50,6 +50,7 @@ describe("hasDangerousGitConfigContent", () => {
       "[extensions]",
       "\tobjectformat = sha256",
       '\trefstorage = "reftable"',
+      "\tworktreeConfig = true",
     ].join("\n");
     assert.equal(hasDangerousGitConfigContent(clean), false);
   });
@@ -61,6 +62,7 @@ describe("hasDangerousGitConfigContent", () => {
       "[extensions]\n\trefstorage\n",
       "[extensions]\n\tobjectformat = sha512\n",
       "[extensions]\n\tobjectformat\n",
+      "[extensions]\n\tworktreeConfig = maybe\n",
       '[filter "evil"]\n\tclean = touch /tmp/pwn\n',
       '[lfs "extension.evil"]\n\turl = x\n',
       '[lfs.extension "evil"]\n\turl = x\n',
@@ -482,6 +484,21 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       const wtRoot = join(tmp, "worktrees");
       mkdirSync(wtRoot, { recursive: true });
 
+      const wtCfgRepo = join(reposDir, "wt-cfg-main");
+      const wtCfgLinked = join(wtRoot, "wt-cfg-linked");
+      git(env, "init", "-q", "-b", "main", wtCfgRepo);
+      git(env, "-C", wtCfgRepo, "config", "core.repositoryformatversion", "1");
+      git(env, "-C", wtCfgRepo, "config", "core.filemode", "true");
+      git(env, "-C", wtCfgRepo, "config", "extensions.worktreeConfig", "true");
+      writeFileSync(join(wtCfgRepo, "run.sh"), "#!/bin/sh\n");
+      git(env, "-C", wtCfgRepo, "add", "run.sh");
+      git(env, "-C", wtCfgRepo, "commit", "-q", "-m", "init");
+      git(env, "-C", wtCfgRepo, "config", "--worktree", "core.filemode", "false");
+      chmodSync(join(wtCfgRepo, "run.sh"), 0o755);
+      git(env, "-C", wtCfgRepo, "worktree", "add", "-q", wtCfgLinked, "-b", "feat/wt-cfg");
+      git(env, "-C", wtCfgLinked, "config", "--worktree", "core.filemode", "false");
+      chmodSync(join(wtCfgLinked, "run.sh"), 0o755);
+
       const syntheticRtRepo = join(tmp, "synthetic-rt-main");
       const syntheticRtWt = join(wtRoot, "synthetic-rt-wt");
       git(env, "init", "-q", "-b", "main", syntheticRtRepo);
@@ -554,6 +571,15 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         const attrsLocal = localWs.workspaces.find((w) => w.path === attrsRepo);
         assert.equal(attrsLocal?.error, undefined);
         assert.equal(attrsLocal?.dirtyCount, 0);
+
+        const wtCfgMainLocal = localWs.workspaces.find((w) => w.path === wtCfgRepo);
+        assert.equal(wtCfgMainLocal?.error, undefined);
+        assert.equal(wtCfgMainLocal?.dirtyCount, 0);
+
+        const wtCfgLinkedLocal = localWs.workspaces.find((w) => w.path === wtCfgLinked);
+        assert.equal(wtCfgLinkedLocal?.error, undefined);
+        assert.equal(wtCfgLinkedLocal?.branch, "feat/wt-cfg");
+        assert.equal(wtCfgLinkedLocal?.dirtyCount, 0);
 
         const syntheticRtWtLocal = localWs.workspaces.find((w) => w.path === syntheticRtWt);
         assert.equal(syntheticRtWtLocal?.skippedReason, UNSAFE_CROSS_USER_CONFIG_REASON);

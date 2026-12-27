@@ -21,6 +21,8 @@ const execFileAsync = promisify(execFileCallback);
 const WINDOWS_SID_PATTERN = /\b(S-\d+(?:-\d+)+)\b/;
 const ALLOWED_REFSTORAGE_VALUE = /^(?:files|reftable|"files"|"reftable")$/i;
 const ALLOWED_OBJECTFORMAT_VALUE = /^(?:sha1|sha256|"sha1"|"sha256")$/i;
+const ALLOWED_BOOL_VALUE =
+  /^(?:true|false|yes|no|on|off|1|0|"true"|"false"|"yes"|"no"|"on"|"off"|"1"|"0")$/i;
 
 export const UNSAFE_CROSS_USER_CONFIG_REASON =
   "Repository .git/config contains disallowed execution/include directives or symlinked config; skipped for cross-user read-only safety.";
@@ -58,7 +60,7 @@ const ALLOWED_KEYS_BY_SECTION: Readonly<
     "quotepath",
     "longpaths",
   ]),
-  extensions: new Set(["objectformat", "refstorage"]),
+  extensions: new Set(["objectformat", "refstorage", "worktreeconfig"]),
   remote: new Set(["url", "fetch"]),
   branch: new Set(["remote", "merge"]),
 };
@@ -101,6 +103,9 @@ function classifySafeSection(header: string): AllowedSection | undefined {
 }
 
 function isValidExtensionDirective(lowerKey: string, eqIndex: number, trimmed: string): boolean {
+  if (lowerKey === "worktreeconfig") {
+    return eqIndex < 0 || ALLOWED_BOOL_VALUE.test(trimmed.slice(eqIndex + 1).trim());
+  }
   if (lowerKey !== "refstorage" && lowerKey !== "objectformat") return true;
   if (eqIndex < 0) return false;
   const val = trimmed.slice(eqIndex + 1).trim();
@@ -274,6 +279,7 @@ export interface ValidatedCrossUserRepo {
   readonly gitDir: string;
   readonly commonDir: string;
   readonly sanitizedConfig: string;
+  readonly sanitizedWorktreeConfig?: string;
 }
 
 async function hasReftableDir(commonDir: string, gitDir: string): Promise<boolean> {
@@ -301,6 +307,7 @@ async function validateDirectoryGitRepo(
     gitDir: gitPath,
     commonDir: gitPath,
     sanitizedConfig: mainCfg.sanitized,
+    ...(wtCfg.sanitized === undefined ? {} : { sanitizedWorktreeConfig: wtCfg.sanitized }),
   };
 }
 
@@ -330,6 +337,7 @@ async function validateLinkedWorktreeRepo(
     gitDir: resolved.gitDir,
     commonDir: resolved.commonDir,
     sanitizedConfig: commonCfg.sanitized,
+    ...(wtCfg.sanitized === undefined ? {} : { sanitizedWorktreeConfig: wtCfg.sanitized }),
   };
 }
 
@@ -424,6 +432,9 @@ async function populatePrivateGitDir(
   privDir: string,
 ): Promise<boolean> {
   await writeFile(join(privDir, "config"), validated.sanitizedConfig, "utf8");
+  if (validated.sanitizedWorktreeConfig !== undefined) {
+    await writeFile(join(privDir, "config.worktree"), validated.sanitizedWorktreeConfig, "utf8");
+  }
   await copyFile(join(validated.gitDir, "HEAD"), join(privDir, "HEAD"));
 
   const packedOk = await copyOptionalRegularFile(
@@ -588,7 +599,8 @@ export function buildPosixCrossUserGuardSnippet(): string {
     "    if (k ~ /^([a-z0-9.-]*\\.)?(fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper|worktree|excludesfile|attributesfile)$/ || k ~ /(^|\\.)lfs\\.extension(\\.|$)/) { bad=1; exit 1 }",
     '    if (sec=="extensions" && k=="refstorage" && (eq == 0 || v !~ /^(files|reftable|"files"|"reftable")$/)) { bad=1; exit 1 }',
     '    if (sec=="extensions" && k=="objectformat" && (eq == 0 || v !~ /^(sha1|sha256|"sha1"|"sha256")$/)) { bad=1; exit 1 }',
-    '    if (emit && ((sec=="core" && k ~ /^(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks|eol|safecrlf|quotepath|longpaths)$/) || (sec=="extensions" && k ~ /^(objectformat|refstorage)$/) || (sec=="remote" && k ~ /^(url|fetch)$/) || (sec=="branch" && k ~ /^(remote|merge)$/))) { print "\\t" s }',
+    '    if (sec=="extensions" && k=="worktreeconfig" && eq > 0 && v !~ /^(true|false|yes|no|on|off|1|0|"true"|"false"|"yes"|"no"|"on"|"off"|"1"|"0")$/) { bad=1; exit 1 }',
+    '    if (emit && ((sec=="core" && k ~ /^(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks|eol|safecrlf|quotepath|longpaths)$/) || (sec=="extensions" && k ~ /^(objectformat|refstorage|worktreeconfig)$/) || (sec=="remote" && k ~ /^(url|fetch)$/) || (sec=="branch" && k ~ /^(remote|merge)$/))) { print "\\t" s }',
     "  }",
     "}",
     "END{if (bad) exit 1}",
@@ -624,7 +636,7 @@ export function buildPosixCrossUserGuardSnippet(): string {
     '    [ ! -e "$rd/.git/commondir" ] && [ ! -L "$rd/.git/commondir" ] || return 1',
     '    gd="$rd/.git"; cm="$rd/.git"',
     '    check_cfg_file "$cm/config" 1 "$priv/config" || return 1',
-    '    check_cfg_file "$gd/config.worktree" 0 "" || return 1',
+    '    check_cfg_file "$gd/config.worktree" 0 "$priv/config.worktree" || return 1',
     "  else",
     '    gd_line="$(read_ptr_line "$rd/.git")" || return 1',
     '    case "$gd_line" in gitdir:*) ;; *) return 1 ;; esac',
@@ -644,11 +656,11 @@ export function buildPosixCrossUserGuardSnippet(): string {
     '      cm="$cm_abs"; is_wt=1',
     '      check_cfg_file "$cm/config" 1 "$priv/config" || return 1',
     '      check_cfg_file "$gd/config" 0 "" || return 1',
-    '      check_cfg_file "$gd/config.worktree" 0 "" || return 1',
+    '      check_cfg_file "$gd/config.worktree" 0 "$priv/config.worktree" || return 1',
     "    else",
     '      cm="$gd"',
     '      check_cfg_file "$cm/config" 1 "$priv/config" || return 1',
-    '      check_cfg_file "$gd/config.worktree" 0 "" || return 1',
+    '      check_cfg_file "$gd/config.worktree" 0 "$priv/config.worktree" || return 1',
     "    fi",
     "  fi",
     '  if [ "$is_wt" = "1" ] && { [ -e "$cm/reftable" ] || [ -L "$cm/reftable" ] || [ -e "$gd/reftable" ] || [ -L "$gd/reftable" ]; }; then return 1; fi',
@@ -750,7 +762,8 @@ function Read-SafePlainCfg([string]$filePath, [bool]$required) {
         if ($k -match '(?i)^([a-z0-9.-]*\\.)?(fsmonitor|sshcommand|hookspath|pager|external|credential|uploadpack|receivepack|alias|filter|gitproxy|askpass|editor|textconv|driver|clean|smudge|process|extension|alternaterefscommand|program|cmd|command|helper|worktree|excludesfile|attributesfile)$' -or $k -match '(?i)(^|\\.)lfs\\.extension(\\.|$)') { return $null }
         if ($sec -eq 'extensions' -and $k -match '(?i)^refstorage$' -and ($eq -lt 0 -or $v -notmatch '(?i)^(files|reftable|"files"|"reftable")$')) { return $null }
         if ($sec -eq 'extensions' -and $k -match '(?i)^objectformat$' -and ($eq -lt 0 -or $v -notmatch '(?i)^(sha1|sha256|"sha1"|"sha256")$')) { return $null }
-        $keep = ($sec -eq 'core' -and $k -match '(?i)^(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks|eol|safecrlf|quotepath|longpaths)$') -or ($sec -eq 'extensions' -and $k -match '(?i)^(objectformat|refstorage)$') -or ($sec -eq 'remote' -and $k -match '(?i)^(url|fetch)$') -or ($sec -eq 'branch' -and $k -match '(?i)^(remote|merge)$')
+        if ($sec -eq 'extensions' -and $k -match '(?i)^worktreeconfig$' -and $eq -ge 0 -and $v -notmatch '(?i)^(true|false|yes|no|on|off|1|0|"true"|"false"|"yes"|"no"|"on"|"off"|"1"|"0")$') { return $null }
+        $keep = ($sec -eq 'core' -and $k -match '(?i)^(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|autocrlf|symlinks|eol|safecrlf|quotepath|longpaths)$') -or ($sec -eq 'extensions' -and $k -match '(?i)^(objectformat|refstorage|worktreeconfig)$') -or ($sec -eq 'remote' -and $k -match '(?i)^(url|fetch)$') -or ($sec -eq 'branch' -and $k -match '(?i)^(remote|merge)$')
         if ($keep) { $san.Add("\`t" + $t) }
       }
     }
@@ -774,7 +787,8 @@ function New-CrossUserGitEnv([string]$d) {
       if (Test-Path -LiteralPath (Join-Path $gp 'commondir')) { return $null }
       $gd = $gp; $cm = $gp
       $san = Read-SafePlainCfg (Join-Path $cm 'config') $true
-      if ($null -eq $san -or $null -eq (Read-SafePlainCfg (Join-Path $gd 'config.worktree') $false)) { return $null }
+      $wtSan = Read-SafePlainCfg (Join-Path $gd 'config.worktree') $false
+      if ($null -eq $san -or $null -eq $wtSan) { return $null }
     } else {
       $raw = Read-SmallPtr $gp
       if ($null -eq $raw -or $raw -notmatch '^gitdir:\\s*(.+)$') { return $null }
@@ -797,7 +811,8 @@ function New-CrossUserGitEnv([string]$d) {
         $san = Read-SafePlainCfg (Join-Path $cm 'config') $true
         if ($null -eq $san) { return $null }
       }
-      if ($null -eq (Read-SafePlainCfg (Join-Path $gd 'config.worktree') $false)) { return $null }
+      $wtSan = Read-SafePlainCfg (Join-Path $gd 'config.worktree') $false
+      if ($null -eq $wtSan) { return $null }
     }
     if ($isWt -and ((Test-Path -LiteralPath (Join-Path $cm 'reftable')) -or (Test-Path -LiteralPath (Join-Path $gd 'reftable')))) { return $null }
     $head = Get-NoLink (Join-Path $gd 'HEAD') $false
@@ -830,6 +845,9 @@ function New-CrossUserGitEnv([string]$d) {
         if ($null -eq (Get-NoLink $priv $true) -or @(Get-ChildItem -LiteralPath $priv -Force).Count -ne 0) { throw 'bad priv' }
       }
       [IO.File]::WriteAllText((Join-Path $priv 'config'), $san, [Text.UTF8Encoding]::new($false))
+      if ($wtSan -ne '') {
+        [IO.File]::WriteAllText((Join-Path $priv 'config.worktree'), $wtSan, [Text.UTF8Encoding]::new($false))
+      }
       [IO.File]::Copy($head.FullName, (Join-Path $priv 'HEAD'), $true)
       $pk = Join-Path $cm 'packed-refs'
       if (Test-Path -LiteralPath $pk) {
