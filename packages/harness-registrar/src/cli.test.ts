@@ -284,7 +284,7 @@ describe("mcp-register CLI", () => {
     assert.ok(badEnv.getStderr().includes("KEY=VALUE"));
   });
 
-  it("supports --descriptor from a JSON file and from stdin (-) with ADR 0002 enforcement", async () => {
+  it("supports --descriptor from a JSON file and from stdin (-) with ADR 0003 enforcement", async () => {
     const writeDescriptor = JSON.stringify({
       name: "demo-write",
       description: "Example write server",

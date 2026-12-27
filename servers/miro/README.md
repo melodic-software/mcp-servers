@@ -46,7 +46,7 @@ Use `@melodic-software/harness-registrar` (`mcp-register`) to register
 or file output before applying.
 
 Because `miro-mcp` exposes remote mutating and destructive tools, it requires
-per-call interactive approval under ADR 0002. Registration succeeds directly on
+per-call interactive approval under ADR 0003. Registration succeeds directly on
 Claude Code and fails closed on `codex`, `antigravity`, and `json` unless
 `--unsafe-allow-unverified-write` is explicitly passed.
 
@@ -66,7 +66,7 @@ npx mcp-register register \
 
 ### Codex
 
-Delegates to native `codex mcp add` (requires explicit ADR 0002 opt-in because
+Delegates to native `codex mcp add` (requires explicit ADR 0003 opt-in because
 Codex is not verified to enforce per-call interactive write approval):
 
 ```bash
@@ -83,7 +83,7 @@ npx mcp-register register \
 
 Defaults to `--mode plugin`, generating a toggleable local plugin folder
 (`plugin.json` + `mcp_config.json`) so tools load only when enabled (requires
-explicit ADR 0002 opt-in):
+explicit ADR 0003 opt-in):
 
 ```bash
 npx mcp-register register \
@@ -102,7 +102,7 @@ Antigravity `mcp_config.json`.
 ### Generic `mcpServers` JSON
 
 Emits standard `mcpServers` JSON to stdout for any MCP-compatible client
-(requires explicit ADR 0002 opt-in):
+(requires explicit ADR 0003 opt-in):
 
 ```bash
 npx mcp-register register \

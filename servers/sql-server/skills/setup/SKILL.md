@@ -42,7 +42,7 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
 gave none. Refuse `--scope project` for `sql-server`: a registration lives only where the agent
 cannot edit it, and the repository is not such a place.
 
-## Multi-harness registration and write safety (ADR 0002)
+## Multi-harness registration and write safety (ADR 0003)
 
 Registration delegates to `@melodic-software/harness-registrar` and supports four harnesses:
 

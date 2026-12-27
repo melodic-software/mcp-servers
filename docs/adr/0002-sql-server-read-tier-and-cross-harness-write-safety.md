@@ -1,15 +1,13 @@
-# Bound reads by database grants, and refuse remote writes on tools not proven to ask a person each time
+# Enforce SQL Server read-only access through database login grants
 
-Agents need to query shared SQL Server databases without changing data. By default the guarantee is a database login with read grants only, because the engine enforces grants whatever SQL arrives. Remote writes depend on a person approving every call, and the server cannot enforce that itself: it sets a flag that [Claude Code honors on every call](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool), and we have verified no other tool that does. The registrar therefore refuses to register a server with remote writes on any other tool, unless the caller passes an override that names the risk.
+Agents need to run ad-hoc diagnostic queries against shared SQL Server and Azure SQL databases without modifying data. Rather than trusting application-layer SQL filtering, the server relies on a least-privilege database principal with read grants only as its security boundary. The database engine enforces those grants regardless of what T-SQL arrives, closing parser evasion and side-effect bypasses that application checks cannot reliably stop. Our statement reject list remains in place only as an early heuristic, never as the read-only guarantee.
 
 ## Considered options
 
-- **A statement parser or a rolled-back transaction as the read guarantee:** a prior server that relied on them suffered multiple read-only bypasses, because static T-SQL checks and rolled-back transactions cannot stop every side effect. Our own statement check is only a heuristic.
-- **Register everywhere and warn in the documentation:** a tool that ignores the flag would change remote data without asking anyone.
-- **Hide the write tools on other tools:** the [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities) forbids a tool list that varies per connection, and a hidden tool can still be called by name.
-- **Check the client's name inside the server:** the client reports that name itself, so it proves nothing.
+- **Static T-SQL parsing or rolled-back transactions as the read guarantee:** a prior server relying on them suffered multiple read-only bypasses because parsers and rollbacks cannot block every side effect.
+- **Microsoft Data API builder (DAB) SQL MCP Server:** exposes curated CRUD over pre-declared entities rather than ad-hoc diagnostic T-SQL across arbitrary schemas and system catalogs, and requires maintaining entity configuration for every exposed object.
 
 ## Consequences
 
-- Read-only registrations, and write registrations where every database is local, work on every tool.
-- Marking another tool as verified removes the refusal for it, so that change needs proof that it asks a person on every call.
+- A registration configured with a login that can write is not read-only, regardless of statement filtering; operators must provision and verify least-privilege read principals.
+- Remote write-tier approval enforcement is governed separately by [ADR 0003](0003-fail-closed-remote-writes-without-verified-harness-approval.md).
