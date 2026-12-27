@@ -6,7 +6,7 @@ import { jsonResponse } from "../response.ts";
 import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { collectUpTo, MAX_PAGE_SIZE, type PaginatedItems } from "./pagination.ts";
 
-export const STICKY_NOTE_COLORS = [
+const STICKY_NOTE_COLORS = [
   "gray",
   "light_yellow",
   "yellow",
@@ -25,11 +25,11 @@ export const STICKY_NOTE_COLORS = [
   "black",
 ] as const;
 
-export const STICKY_NOTE_SHAPES = ["square", "rectangle"] as const;
+const STICKY_NOTE_SHAPES = ["square", "rectangle"] as const;
 
-export const POSITION_X_DESCRIPTION =
+const POSITION_X_DESCRIPTION =
   "X coordinate of the note's center. Board-center-relative (0 = board center) by default; relative to the parent frame's top-left corner when the note is in a frame (parent_id)";
-export const POSITION_Y_DESCRIPTION =
+const POSITION_Y_DESCRIPTION =
   "Y coordinate of the note's center. Board-center-relative (0 = board center) by default; relative to the parent frame's top-left corner when the note is in a frame (parent_id)";
 
 export const stickyNoteSchema = z.object({
@@ -64,7 +64,7 @@ interface StickyNotePayloadInput {
   parentId?: string | undefined;
 }
 
-export function buildStickyNotePayload(input: StickyNotePayloadInput) {
+function buildStickyNotePayload(input: StickyNotePayloadInput) {
   return {
     data: { content: input.content, shape: input.shape },
     style: {
