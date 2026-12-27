@@ -17,7 +17,11 @@
     "prePrCommand": "bash scripts/pre-pr-check.sh",
     "runChecks": {
       "biomeMode": "auto",
-      "commentLintMaxFindings": 0
+      "commentLintMaxFindings": 0,
+      "tsc": {
+        "enabled": false,
+        "reason": "owner-keep: check-workspace already runs workspace and root tsc --noEmit after build: https://github.com/melodic-software/control-hub/issues/164"
+      }
     },
     "staticAnalysis": {
       "mode": "enforcing",

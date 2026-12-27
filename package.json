@@ -17,7 +17,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit -p tsconfig.json",
     "lint": "biome check --config-path=biome.json",
     "lint:fix": "biome check --write --config-path=biome.json",
-    "test": "npm run test --workspaces --if-present && node --test 'scripts/*.test.mjs'",
+    "test": "node --test 'packages/*/src/**/*.test.ts' 'servers/*/src/**/*.test.ts' 'servers/*/test/**/*.test.mjs' 'scripts/*.test.mjs'",
     "check:agnostic": "node scripts/check-agnostic.mjs",
     "check": "npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic"
   },
