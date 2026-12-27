@@ -348,9 +348,37 @@ describe("createCloudDelegateDescriptor", () => {
       true,
     );
     assert.equal(
+      createCloudDelegateDescriptor({ env: { CLOUD_DELEGATE_ALLOW_DISPATCH: " TRUE " } })
+        .capabilities?.requiresInteractiveApproval,
+      true,
+    );
+    assert.equal(
       createCloudDelegateDescriptor({ env: { CLOUD_DELEGATE_ALLOW_DELETE: "true" } }).capabilities
         ?.requiresInteractiveApproval,
       true,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({ env: { CLOUD_DELEGATE_ALLOW_DELETE: "True" } }).capabilities
+        ?.requiresInteractiveApproval,
+      true,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({
+        env: {
+          CLOUD_DELEGATE_DISPATCH_ENABLED: "false",
+          CLOUD_DELEGATE_ALLOW_DISPATCH: "true",
+        },
+      }).capabilities?.requiresInteractiveApproval,
+      false,
+    );
+    assert.equal(
+      createCloudDelegateDescriptor({
+        env: {
+          CLOUD_DELEGATE_DELETE_ENABLED: "false",
+          CLOUD_DELEGATE_ALLOW_DELETE: "true",
+        },
+      }).capabilities?.requiresInteractiveApproval,
+      false,
     );
     assert.equal(
       createCloudDelegateDescriptor({

@@ -6,8 +6,11 @@ const SKIP_DIRS = new Set(["node_modules", "dist", ".git", ".worktrees"]);
 const SOURCE_EXTENSIONS = /\.(?:[cm]?js|[cm]?ts)$/;
 const TEST_FILE_PATTERN = /\.test\.(?:[cm]?js|[cm]?ts)$/;
 
-const IMPORT_SPECIFIER_RE =
-  /(?:^|[^\w$])(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?(['"])([^'"]+)\1|\bimport\s*\(\s*(['"])([^'"]+)\3\s*\)/gm;
+const IMPORT_SPECIFIER_PATTERNS = [
+  /(?:^|[^\w$])import\s+(['"])([^'"]+)\1/gm,
+  /(?:^|[^\w$])(?:import|export)\s+(?:type\s+)?[\w$*{},\s]+(?<=\s|\})from\s*(['"])([^'"]+)\1/gm,
+  /\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/gm,
+];
 
 function stripComments(source) {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
@@ -16,9 +19,10 @@ function stripComments(source) {
 function extractImportSpecifiers(source) {
   const cleaned = stripComments(source);
   const specifiers = [];
-  for (const match of cleaned.matchAll(IMPORT_SPECIFIER_RE)) {
-    const spec = match[2] ?? match[4];
-    if (spec !== undefined) specifiers.push(spec);
+  for (const pattern of IMPORT_SPECIFIER_PATTERNS) {
+    for (const match of cleaned.matchAll(pattern)) {
+      if (match[2] !== undefined) specifiers.push(match[2]);
+    }
   }
   return specifiers;
 }

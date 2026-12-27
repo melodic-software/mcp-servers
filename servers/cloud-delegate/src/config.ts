@@ -19,18 +19,30 @@ function isEnabledFlag(value: string | undefined): boolean {
   return value === "true";
 }
 
+function isLegacyEnabledFlag(value: string | undefined): boolean {
+  return value?.trim().toLowerCase() === "true";
+}
+
+function resolveBooleanEnvSwitch(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  canonicalKey: string,
+  legacyKey: string,
+): boolean {
+  const canonical = env?.[canonicalKey];
+  if (canonical !== undefined) return isEnabledFlag(canonical);
+  return isLegacyEnabledFlag(env?.[legacyKey]);
+}
+
 export function isDispatchEnabledFromEnv(
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): boolean {
-  return (
-    isEnabledFlag(env?.[DISPATCH_ENABLED_ENV_VAR]) || isEnabledFlag(env?.[ALLOW_DISPATCH_ENV_VAR])
-  );
+  return resolveBooleanEnvSwitch(env, DISPATCH_ENABLED_ENV_VAR, ALLOW_DISPATCH_ENV_VAR);
 }
 
 export function isDeleteEnabledFromEnv(
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): boolean {
-  return isEnabledFlag(env?.[DELETE_ENABLED_ENV_VAR]) || isEnabledFlag(env?.[ALLOW_DELETE_ENV_VAR]);
+  return resolveBooleanEnvSwitch(env, DELETE_ENABLED_ENV_VAR, ALLOW_DELETE_ENV_VAR);
 }
 
 export const VALID_REPO =

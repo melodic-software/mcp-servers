@@ -79,4 +79,36 @@ describe("workspace architecture boundaries", () => {
     assert.equal(result.violations.length, 1);
     assert.match(result.violations[0], /without declaring it in servers\/alpha\/package\.json/);
   });
+
+  it("catches forbidden side-effect and dynamic imports mixed with named imports", () => {
+    const root = makeFixtureRepo({
+      "servers/alpha/package.json": JSON.stringify({
+        name: "@org/alpha",
+        dependencies: { "@org/beta": "*" },
+      }),
+      "servers/alpha/src/side-effect.ts": [
+        'import "@org/beta";',
+        'import { readFileSync } from "node:fs";',
+        "export { readFileSync };",
+        "",
+      ].join("\n"),
+      "servers/alpha/src/dynamic.ts": [
+        'import "../../beta/src/secret.ts";',
+        'export const load = () => import("@org/beta");',
+        'export { readFileSync } from "node:fs";',
+        "",
+      ].join("\n"),
+      "servers/beta/package.json": JSON.stringify({ name: "@org/beta" }),
+      "servers/beta/src/secret.ts": "export const x = 1;\n",
+    });
+    const result = checkWorkspaceBoundaries(root);
+    assert.equal(result.violations.length, 3);
+    assert.ok(
+      result.violations.some((v) => v.includes("side-effect.ts") && v.includes("@org/beta")),
+    );
+    assert.ok(
+      result.violations.some((v) => v.includes("dynamic.ts") && v.includes("escaping workspace")),
+    );
+    assert.ok(result.violations.some((v) => v.includes("dynamic.ts") && v.includes("@org/beta")));
+  });
 });
