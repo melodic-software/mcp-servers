@@ -9,11 +9,17 @@ import {
   probeLocalGoneBranches,
 } from "./git-support.ts";
 import {
+  buildJournalctlRecentErrorArgs,
   buildPosixHygieneCommand,
+  buildSystemdFailedUnitsArgs,
   buildWindowsGoneBranchesScript,
   buildWindowsHostHygieneScript,
+  isSystemdUnitType,
   JOURNAL_ERR_CAP,
   MAX_HYGIENE_REPOS,
+  normalizeSystemdUnitTypes,
+  SYSTEMD_MARKERS,
+  type SystemdUnitType,
 } from "./hygiene-scripts.ts";
 import { execFailed, runPowerShellProbe } from "./support.ts";
 
@@ -34,6 +40,7 @@ interface GoneBranchesHygiene {
 
 interface SystemdUserHygiene {
   readonly available: boolean;
+  readonly unitTypes?: readonly SystemdUnitType[] | undefined;
   readonly totalTimers: number;
   readonly failedUnitCount: number;
   readonly failedUnits: readonly string[];
@@ -91,6 +98,7 @@ export interface ProbeHygieneOptions {
   readonly exec?: ExecPort | undefined;
   readonly taskAuthor?: string | undefined;
   readonly includeHealthyTasks?: boolean | undefined;
+  readonly systemdUnitTypes?: readonly SystemdUnitType[] | undefined;
 }
 
 const UNSAFE_FILTER_CHARS = /[\0\r\n]/;
@@ -329,6 +337,7 @@ function applyGoneLine(parts: readonly string[], acc: PosixGoneAccumulator): voi
 interface SystemdAccumulator {
   available: boolean;
   seen: boolean;
+  unitTypes?: readonly SystemdUnitType[] | undefined;
   note?: string | undefined;
   totalTimers: number;
   recentFailureCount?: number | undefined;
@@ -342,22 +351,32 @@ function applyPosixHygieneLine(
 ): void {
   const parts = line.split("\t");
   switch (parts[0]) {
-    case "===SYSTEMD_AVAIL===": {
+    case SYSTEMD_MARKERS.available: {
       systemd.seen = true;
       systemd.available = parts[1] === "1";
       systemd.note = parts[2]?.trim() || undefined;
       return;
     }
-    case "===SYSTEMD_TIMERS===": {
+    case SYSTEMD_MARKERS.unitTypes: {
+      const parsed = (parts[1] ?? "")
+        .split(",")
+        .map((part) => part.trim())
+        .filter(isSystemdUnitType);
+      if (parsed.length > 0) {
+        systemd.unitTypes = normalizeSystemdUnitTypes(parsed);
+      }
+      return;
+    }
+    case SYSTEMD_MARKERS.timers: {
       systemd.totalTimers = Number(parts[1]) || 0;
       return;
     }
-    case "===SYSTEMD_FAILED===": {
+    case SYSTEMD_MARKERS.failed: {
       const unit = parts[1]?.trim();
       if (unit) systemd.failedUnits.push(unit);
       return;
     }
-    case "===SYSTEMD_RECENT_ERR===": {
+    case SYSTEMD_MARKERS.recentErr: {
       const count = Number(parts[1]);
       if (Number.isFinite(count)) systemd.recentFailureCount = count;
       return;
@@ -378,12 +397,15 @@ function applyPosixHygieneLine(
 function finalizeSystemdUser(
   os: TargetOs,
   systemd: SystemdAccumulator,
+  fallbackUnitTypes: readonly SystemdUnitType[],
 ): SystemdUserHygiene | undefined {
   if (os !== "linux" || !systemd.seen) return undefined;
   const capped =
     systemd.recentFailureCount !== undefined && systemd.recentFailureCount >= JOURNAL_ERR_CAP;
+  const unitTypes = systemd.available ? (systemd.unitTypes ?? fallbackUnitTypes) : undefined;
   return {
     available: systemd.available,
+    ...(unitTypes === undefined ? {} : { unitTypes }),
     totalTimers: systemd.totalTimers,
     failedUnitCount: systemd.failedUnits.length,
     failedUnits: systemd.failedUnits,
@@ -414,6 +436,7 @@ function finalizeGoneBranches(
 function parsePosixHygiene(
   target: TargetConfig,
   stdout: string,
+  systemdUnitTypes: readonly SystemdUnitType[],
   durationMs: number,
 ): HostHygieneResult {
   const systemd: SystemdAccumulator = {
@@ -435,7 +458,7 @@ function parsePosixHygiene(
     applyPosixHygieneLine(line, systemd, gone);
   }
 
-  const systemdUser = finalizeSystemdUser(target.os, systemd);
+  const systemdUser = finalizeSystemdUser(target.os, systemd, systemdUnitTypes);
   const goneBranches = finalizeGoneBranches(target.reposRoot, gone);
 
   return {
@@ -447,7 +470,11 @@ function parsePosixHygiene(
   };
 }
 
-async function probeLocalSystemd(exec: ExecPort, timeoutMs: number): Promise<SystemdUserHygiene> {
+async function probeLocalSystemd(
+  exec: ExecPort,
+  timeoutMs: number,
+  unitTypes: readonly SystemdUnitType[],
+): Promise<SystemdUserHygiene> {
   const timers = await exec.execFile(
     "systemctl",
     ["--user", "list-timers", "--all", "--no-legend", "--no-pager"],
@@ -464,27 +491,12 @@ async function probeLocalSystemd(exec: ExecPort, timeoutMs: number): Promise<Sys
   }
 
   const [failedRes, journalRes] = await Promise.all([
-    exec.execFile("systemctl", ["--user", "--failed", "--no-legend", "--no-pager", "--plain"], {
+    exec.execFile("systemctl", buildSystemdFailedUnitsArgs(unitTypes), {
       timeoutMs,
     }),
-    exec.execFile(
-      "journalctl",
-      [
-        "--user",
-        "--since",
-        "24 hours ago",
-        "-p",
-        "err",
-        "--no-pager",
-        "-q",
-        "-n",
-        String(JOURNAL_ERR_CAP),
-        "-o",
-        "json",
-        "--output-fields=PRIORITY",
-      ],
-      { timeoutMs },
-    ),
+    exec.execFile("journalctl", buildJournalctlRecentErrorArgs(unitTypes), {
+      timeoutMs,
+    }),
   ]);
 
   const failedUnits = execFailed(failedRes)
@@ -500,6 +512,7 @@ async function probeLocalSystemd(exec: ExecPort, timeoutMs: number): Promise<Sys
 
   return {
     available: true,
+    unitTypes,
     totalTimers: nonEmptyLines(timers.stdout).length,
     failedUnitCount: failedUnits.length,
     failedUnits,
@@ -672,10 +685,11 @@ async function probeWindowsHygiene(
 async function probeLocalPosixHygiene(
   target: TargetConfig,
   exec: ExecPort,
+  systemdUnitTypes: readonly SystemdUnitType[],
   startedAt: number,
 ): Promise<HostHygieneResult> {
   const [systemdUser, goneBranches] = await Promise.all([
-    target.os === "linux" ? probeLocalSystemd(exec, target.timeoutMs) : undefined,
+    target.os === "linux" ? probeLocalSystemd(exec, target.timeoutMs, systemdUnitTypes) : undefined,
     target.reposRoot === undefined
       ? undefined
       : probeLocalGoneRoot(target.reposRoot, {
@@ -707,6 +721,7 @@ export async function probeHostHygiene(
   try {
     const taskAuthor = sanitizeTaskAuthor(options.taskAuthor);
     const includeHealthyTasks = options.includeHealthyTasks ?? false;
+    const systemdUnitTypes = normalizeSystemdUnitTypes(options.systemdUnitTypes);
 
     if (target.transport === "wsl-interop" || target.os === "windows") {
       return await probeWindowsHygiene(
@@ -718,15 +733,19 @@ export async function probeHostHygiene(
     }
 
     if (target.transport === "local") {
-      return await probeLocalPosixHygiene(target, exec, startedAt);
+      return await probeLocalPosixHygiene(target, exec, systemdUnitTypes, startedAt);
     }
 
-    const res = await runRemotePosixProbe(exec, target, buildPosixHygieneCommand(target));
+    const res = await runRemotePosixProbe(
+      exec,
+      target,
+      buildPosixHygieneCommand(target, { systemdUnitTypes }),
+    );
     const durationMs = Date.now() - startedAt;
     if (execFailed(res)) {
       return offlineHygiene(target, durationMs, formatExecError(res));
     }
-    return parsePosixHygiene(target, res.stdout, durationMs);
+    return parsePosixHygiene(target, res.stdout, systemdUnitTypes, durationMs);
   } catch (error) {
     return offlineHygiene(
       target,

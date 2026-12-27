@@ -146,9 +146,12 @@ function handleFakeSshExec(args: readonly string[]): ExecResult {
   const b64Match = /printf %s ([A-Za-z0-9+/=]+)/.exec(cmd);
   const decoded = b64Match?.[1] ? Buffer.from(b64Match[1], "base64").toString("utf8") : "";
   if (decoded.includes("SYSTEMD_AVAIL")) {
+    const unitTypesMatch = /===SYSTEMD_UNIT_TYPES===\\t%s\\n" '([^']+)'/.exec(decoded);
+    const unitTypes = unitTypesMatch?.[1] ?? "service,timer";
     return okExec(
       [
         "===SYSTEMD_AVAIL===\t1",
+        `===SYSTEMD_UNIT_TYPES===\t${unitTypes}`,
         "===SYSTEMD_TIMERS===\t3",
         "===GONE===\t/srv/repos/demo\tok\t1",
       ].join("\n"),
@@ -274,17 +277,45 @@ describe("createHostInspectServer", () => {
         results: Array<{
           target: string;
           online: boolean;
-          systemdUser?: { totalTimers: number };
+          systemdUser?: { totalTimers: number; unitTypes?: readonly string[] };
           vhdx?: { totalCount: number };
           goneBranches?: { totalGoneBranches: number };
         }>;
       }>(client, "get_host_hygiene", {});
       assert.equal(hygieneJson.results.length, 3);
       assert.equal(hygieneJson.results[0]?.systemdUser?.totalTimers, 3);
+      assert.deepEqual(hygieneJson.results[0]?.systemdUser?.unitTypes, ["service", "timer"]);
       assert.equal(hygieneJson.results[0]?.goneBranches?.totalGoneBranches, 1);
       assert.equal(hygieneJson.results[1]?.online, false);
       assert.equal(hygieneJson.results[2]?.vhdx?.totalCount, 1);
       assert.equal(hygieneJson.results[2]?.goneBranches?.totalGoneBranches, 2);
+
+      const scopedHygieneJson = await callToolJson<{
+        results: Array<{
+          target: string;
+          systemdUser?: { unitTypes?: readonly string[] };
+        }>;
+      }>(client, "get_host_hygiene", {
+        target: "box-online",
+        systemdUnitTypes: ["scope", "service", "timer"],
+      });
+      assert.deepEqual(scopedHygieneJson.results[0]?.systemdUser?.unitTypes, [
+        "service",
+        "timer",
+        "scope",
+      ]);
+
+      const invalidUnitTypeResult = await client.callTool({
+        name: "get_host_hygiene",
+        arguments: { target: "box-online", systemdUnitTypes: ["invalid-type"] },
+      });
+      assert.equal(invalidUnitTypeResult.isError, true);
+
+      const emptyUnitTypesResult = await client.callTool({
+        name: "get_host_hygiene",
+        arguments: { target: "box-online", systemdUnitTypes: [] },
+      });
+      assert.equal(emptyUnitTypesResult.isError, true);
     } finally {
       await close();
     }
