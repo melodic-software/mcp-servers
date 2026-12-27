@@ -503,6 +503,23 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       git(env, "-C", wtCfgLinked, "config", "--worktree", "core.filemode", "false");
       chmodSync(join(wtCfgLinked, "run.sh"), 0o755);
 
+      const bracketBranchRepo = join(reposDir, "bracket-branch");
+      git(env, "clone", "-q", `file://${upstream}`, bracketBranchRepo);
+      git(
+        env,
+        "-C",
+        bracketBranchRepo,
+        "checkout",
+        "-q",
+        "-b",
+        "topic]test",
+        "--track",
+        "origin/main",
+      );
+      writeFileSync(join(bracketBranchRepo, "b.txt"), "ahead\n");
+      git(env, "-C", bracketBranchRepo, "add", "b.txt");
+      git(env, "-C", bracketBranchRepo, "commit", "-q", "-m", "ahead");
+
       const syntheticRtRepo = join(tmp, "synthetic-rt-main");
       const syntheticRtWt = join(wtRoot, "synthetic-rt-wt");
       git(env, "init", "-q", "-b", "main", syntheticRtRepo);
@@ -584,6 +601,13 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         assert.equal(wtCfgLinkedLocal?.error, undefined);
         assert.equal(wtCfgLinkedLocal?.branch, "feat/wt-cfg");
         assert.equal(wtCfgLinkedLocal?.dirtyCount, 0);
+
+        const bracketLocal = localWs.workspaces.find((w) => w.path === bracketBranchRepo);
+        assert.equal(bracketLocal?.error, undefined);
+        assert.equal(bracketLocal?.branch, "topic]test");
+        assert.equal(bracketLocal?.upstream, "origin/main");
+        assert.equal(bracketLocal?.ahead, 1);
+        assert.equal(bracketLocal?.dirtyCount, 0);
 
         const syntheticRtWtLocal = localWs.workspaces.find((w) => w.path === syntheticRtWt);
         assert.equal(syntheticRtWtLocal?.skippedReason, UNSAFE_CROSS_USER_CONFIG_REASON);
@@ -779,6 +803,16 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         raw: '[lfs "https://example.com/org/vscode-extension.git/info/lfs"]\n\tlocksverify = true\n',
         dangerous: false,
       },
+      {
+        name: "bracket-branch-clean",
+        raw: '[branch "topic]test"]\n\tremote = origin\n\tmerge = refs/heads/main\n[remote "origin"]\n\turl = https://[::1]/repo.git\n',
+        dangerous: false,
+      },
+      {
+        name: "bracket-branch-inline-evil",
+        raw: '[branch "topic]test"] fsmonitor = evil\n',
+        dangerous: true,
+      },
       { name: "filter-section", raw: '[filter "evil"]\n\tclean = pwn\n', dangerous: true },
       { name: "include-section", raw: "[include]\n\tpath = /srv/evil\n", dangerous: true },
       { name: "lfs-extension", raw: '[lfs.extension "evil"]\n\turl = x\n', dangerous: true },
@@ -857,6 +891,8 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
           ),
           ")",
           "foreach ($p in $paths) { if ($null -eq (Read-SafePlainCfg $p $true)) { '1' } else { '0' } }",
+          `Write-Output '===BRACKET==='`,
+          `Read-SafePlainCfg '${(files.find((f) => f.name === "bracket-branch-clean")?.filePath ?? "").replaceAll("'", "''")}' $true`,
         ].join("\n");
         const psRes = await nodeExecPort.execFile(
           "pwsh",
@@ -864,7 +900,8 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
           { timeoutMs: 15_000 },
         );
         assert.equal(psRes.exitCode, 0);
-        const psDecisions = psRes.stdout.trim().split(/\r?\n/);
+        const [decisionsBlock = "", bracketOut = ""] = psRes.stdout.split("===BRACKET===");
+        const psDecisions = decisionsBlock.trim().split(/\r?\n/);
         assert.equal(psDecisions.length, files.length);
         for (let i = 0; i < files.length; i += 1) {
           assert.equal(
@@ -873,6 +910,10 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
             `PowerShell mismatch: ${files[i]?.name}`,
           );
         }
+        assert.ok(bracketOut.includes('[branch "topic]test"]'));
+        assert.ok(bracketOut.includes("remote = origin"));
+        assert.ok(bracketOut.includes("merge = refs/heads/main"));
+        assert.ok(bracketOut.includes("url = https://[::1]/repo.git"));
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });

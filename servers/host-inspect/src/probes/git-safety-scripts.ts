@@ -11,18 +11,19 @@ export function buildPosixCrossUserGuardSnippet(): string {
     "{",
     '  sub(/\\r$/, "")',
     '  if (NR==1) sub(/^\\357\\273\\277/, "")',
-    '  out=""; inq=0; len=length($0)',
+    '  out=""; inq=0; insec=0; atstart=1; len=length($0)',
     "  for (i=1; i<=len; i++) {",
     "    ch = substr($0, i, 1)",
     '    if (ch == "\\\\") {',
-    "      if (i < len) { out = out ch substr($0, i+1, 1); i++; continue }",
+    "      if (i < len) { out = out ch substr($0, i+1, 1); atstart=0; i++; continue }",
     "      bad=1; exit 1",
     "    }",
     '    if (!inq && (ch == "#" || ch == ";")) break',
-    '    if (ch == "\\"") inq = !inq',
+    '    if (ch == "\\"") { inq = !inq; atstart=0; out = out ch; continue }',
+    '    if (insec && !inq && ch == "]") { out = out "]\\n"; insec=0; atstart=1; continue }',
+    '    if (atstart && ch != " " && ch != "\\t") { if (ch == "[") insec=1; atstart=0 }',
     "    out = out ch",
     "  }",
-    '  gsub(/\\]/, "]\\n", out)',
     '  n = split(out, arr, "\\n")',
     "  for (j=1; j<=n; j++) {",
     '    s = arr[j]; sub(/^[ \\t]+/, "", s); sub(/[ \\t]+$/, "", s)',
@@ -32,8 +33,8 @@ export function buildPosixCrossUserGuardSnippet(): string {
     '      if (ls ~ /^\\[[ \\t]*(filter|include|includeif|credential|alias|difftool|mergetool|gpg|pager|uploadpack|receivepack)([ \\t"\\].]|$)/ || ls ~ /^\\[[ \\t]*lfs([ \\t]*\\.[ \\t]*|[ \\t]+")extension([."\\]]|[ \\t]|$)/) { bad=1; exit 1 }',
     '      if (ls ~ /^\\[[ \\t]*core[ \\t]*\\]$/) { sec="core"; if (emit) print s }',
     '      else if (ls ~ /^\\[[ \\t]*extensions[ \\t]*\\]$/) { sec="extensions"; if (emit) print s }',
-    '      else if (ls ~ /^\\[[ \\t]*remote[ \\t]+"[^"]+"[ \\t]*\\]$/) { sec="remote"; if (emit) print s }',
-    '      else if (ls ~ /^\\[[ \\t]*branch[ \\t]+"[^"]+"[ \\t]*\\]$/) { sec="branch"; if (emit) print s }',
+    '      else if (ls ~ /^\\[[ \\t]*remote[ \\t]+"([^"\\\\]|\\\\.)+"[ \\t]*\\]$/) { sec="remote"; if (emit) print s }',
+    '      else if (ls ~ /^\\[[ \\t]*branch[ \\t]+"([^"\\\\]|\\\\.)+"[ \\t]*\\]$/) { sec="branch"; if (emit) print s }',
     '      else { sec="other" }',
     "      continue",
     "    }",
@@ -186,26 +187,28 @@ function Read-SafePlainCfg([string]$filePath, [bool]$required) {
     $san = [Collections.Generic.List[string]]::new()
     foreach ($phys in ($txt -split '\\r?\\n')) {
       $sb = [Text.StringBuilder]::new()
-      $inq = $false
+      $inq = $false; $insec = $false; $atstart = $true
       for ($i = 0; $i -lt $phys.Length; $i++) {
         $ch = $phys[$i]
         if ($ch -eq [char]92) {
-          if (($i + 1) -lt $phys.Length) { [void]$sb.Append($ch).Append($phys[$i + 1]); $i++; continue }
+          if (($i + 1) -lt $phys.Length) { [void]$sb.Append($ch).Append($phys[$i + 1]); $atstart = $false; $i++; continue }
           return $null
         }
         if (-not $inq -and ($ch -eq '#' -or $ch -eq ';')) { break }
-        if ($ch -eq '"') { $inq = -not $inq }
+        if ($ch -eq '"') { $inq = -not $inq; $atstart = $false; [void]$sb.Append($ch); continue }
+        if ($insec -and -not $inq -and $ch -eq ']') { [void]$sb.Append("]\`n"); $insec = $false; $atstart = $true; continue }
+        if ($atstart -and $ch -ne ' ' -and $ch -ne "\`t") { if ($ch -eq '[') { $insec = $true }; $atstart = $false }
         [void]$sb.Append($ch)
       }
-      foreach ($ln in ([regex]::Replace($sb.ToString(), '\\](?=[^\\r\\n])', "]\`n") -split '\\n')) {
+      foreach ($ln in ($sb.ToString() -split '\\n')) {
         $t = $ln.Trim()
         if ($t -eq '') { continue }
         if ($t.StartsWith('[')) {
           if ($t -match '(?i)^\\[\\s*(filter|include|includeif|credential|alias|difftool|mergetool|gpg|pager|uploadpack|receivepack)([\\s"\\].]|$)' -or $t -match '(?i)^\\[\\s*lfs(\\s*\\.\\s*|\\s+")extension([."\\]]|\\s|$)') { return $null }
           if ($t -match '(?i)^\\[\\s*core\\s*\\]$') { $sec = 'core'; $san.Add($t) }
           elseif ($t -match '(?i)^\\[\\s*extensions\\s*\\]$') { $sec = 'extensions'; $san.Add($t) }
-          elseif ($t -match '(?i)^\\[\\s*remote\\s+"[^"]+"\\s*\\]$') { $sec = 'remote'; $san.Add($t) }
-          elseif ($t -match '(?i)^\\[\\s*branch\\s+"[^"]+"\\s*\\]$') { $sec = 'branch'; $san.Add($t) }
+          elseif ($t -match '(?i)^\\[\\s*remote\\s+"([^"\\\\]|\\\\.)+"\\s*\\]$') { $sec = 'remote'; $san.Add($t) }
+          elseif ($t -match '(?i)^\\[\\s*branch\\s+"([^"\\\\]|\\\\.)+"\\s*\\]$') { $sec = 'branch'; $san.Add($t) }
           else { $sec = 'other' }
           continue
         }
@@ -294,7 +297,8 @@ function New-CrossUserGitEnv([string]$d) {
         $full = [Security.AccessControl.FileSystemRights]::FullControl
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($me, $full, $inherit, $prop, $allow)))
         $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sys, $full, $inherit, $prop, $allow)))
-        Set-Acl -LiteralPath $priv -AclObject $acl
+        Set-Acl -LiteralPath $priv -AclObject $acl -ErrorAction Stop
+        if (-not (Get-Acl -LiteralPath $priv -ErrorAction Stop).AreAccessRulesProtected) { throw 'acl not protected' }
         if ($null -eq (Get-NoLink $priv $true) -or @(Get-ChildItem -LiteralPath $priv -Force).Count -ne 0) { throw 'bad priv' }
       }
       $cfgBody = $(if ($null -ne $script:xuCfgPrefix) { $script:xuCfgPrefix } else { '' }) + $san

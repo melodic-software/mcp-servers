@@ -103,14 +103,42 @@ function stripCommentAndCheckContinuation(
   return { ok: true, text: out };
 }
 
+function splitConfigSegments(line: string): string[] {
+  const parts: string[] = [];
+  let inQuote = false;
+  let inSection = false;
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === "\\" && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = !inQuote;
+      continue;
+    }
+    if (!inQuote && ch === "[" && line.slice(start, i).trim() === "") {
+      inSection = true;
+    } else if (inSection && !inQuote && ch === "]") {
+      parts.push(line.slice(start, i + 1).trim());
+      start = i + 1;
+      inSection = false;
+    }
+  }
+  const tail = line.slice(start).trim();
+  if (tail !== "") parts.push(tail);
+  return parts;
+}
+
 function classifySafeSection(header: string): AllowedSection | undefined {
   if (DANGEROUS_SECTION_PATTERN.test(header) || DANGEROUS_LFS_SECTION_PATTERN.test(header)) {
     return undefined;
   }
   if (/^\[\s*core\s*\]$/i.test(header)) return "core";
   if (/^\[\s*extensions\s*\]$/i.test(header)) return "extensions";
-  if (/^\[\s*remote\s+"[^"]+"\s*\]$/i.test(header)) return "remote";
-  if (/^\[\s*branch\s+"[^"]+"\s*\]$/i.test(header)) return "branch";
+  if (/^\[\s*remote\s+"(?:[^"\\]|\\.)+"\s*\]$/i.test(header)) return "remote";
+  if (/^\[\s*branch\s+"(?:[^"\\]|\\.)+"\s*\]$/i.test(header)) return "branch";
   return "other";
 }
 
@@ -166,9 +194,8 @@ function sanitizeCrossUserGitConfig(raw: string): string | undefined {
   for (const phys of raw.replace(/^\uFEFF/, "").split(/\r?\n/)) {
     const stripped = stripCommentAndCheckContinuation(phys);
     if (!stripped.ok) return undefined;
-    const splitSections = stripped.text.replace(/\](?=[^\r\n])/g, "]\n");
-    for (const part of splitSections.split("\n")) {
-      if (!validateAndSanitizePart(part.trim(), state)) {
+    for (const part of splitConfigSegments(stripped.text)) {
+      if (!validateAndSanitizePart(part, state)) {
         return undefined;
       }
     }

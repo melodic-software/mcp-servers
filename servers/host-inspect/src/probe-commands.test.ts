@@ -130,7 +130,10 @@ describe("probe commands", () => {
     assert.ok(hygieneGoneScript.includes("$global:LASTEXITCODE = 1"));
     assert.ok(hygieneGoneScript.includes("New-CrossUserGitEnv"));
     assert.ok(hygieneGoneScript.includes("SetAccessRuleProtection($true, $false)"));
-    assert.ok(hygieneGoneScript.includes("Set-Acl -LiteralPath $priv"));
+    assert.ok(
+      hygieneGoneScript.includes("Set-Acl -LiteralPath $priv -AclObject $acl -ErrorAction Stop"),
+    );
+    assert.ok(hygieneGoneScript.includes("AreAccessRulesProtected"));
     assert.equal(hygieneGoneScript.includes("safe.directory=*"), false);
   });
 
