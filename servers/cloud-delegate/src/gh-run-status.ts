@@ -92,6 +92,7 @@ export async function readRunStatus(
     readonly runId: number;
     readonly etag?: string | undefined;
     readonly nowMs: number;
+    readonly timeoutMs: number;
     readonly signal?: AbortSignal | undefined;
   },
 ): Promise<RunStatusReading> {
@@ -102,7 +103,7 @@ export async function readRunStatus(
     ...(request.etag === undefined ? [] : ["-H", `If-None-Match: ${request.etag}`]),
   ];
   const res = await runner.exec.execFile(runner.gh, args, {
-    timeoutMs: runner.timeoutMs,
+    timeoutMs: request.timeoutMs,
     signal: request.signal,
   });
   if (res.aborted) {

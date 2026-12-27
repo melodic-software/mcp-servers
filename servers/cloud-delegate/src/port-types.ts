@@ -127,7 +127,7 @@ interface AwaitEventRequest {
   readonly signal?: AbortSignal | undefined;
 }
 
-export interface AwaitEventResult {
+interface AwaitEventResult {
   readonly timedOut: boolean;
   readonly event: unknown;
 }

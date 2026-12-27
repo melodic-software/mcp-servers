@@ -14,6 +14,7 @@ import type {
 const EVENT_LISTEN_TIMEOUT_EXIT_CODE = 8;
 const PR_CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1";
 const MISSED_EVENT_RECHECK_SECONDS = 90;
+const FINAL_READ_GRACE_MS = 5_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
 const UNTIMED_LIMIT_BASE_DELAY_MS = 60_000;
 
@@ -158,6 +159,7 @@ function createRunReader(
     readonly runId: number;
     readonly signal?: AbortSignal | undefined;
   },
+  deadlineMs: number,
 ) {
   let last: Extract<RunStatusReading, { kind: "changed" }> | undefined;
   return async (): Promise<{
@@ -165,10 +167,12 @@ function createRunReader(
     readonly run: RunSummary | undefined;
     readonly prNumber: number | undefined;
   }> => {
+    const nowMs = clock.now();
     const reading = await readRunStatus(runner, {
       ...request,
       etag: last?.etag,
-      nowMs: clock.now(),
+      nowMs,
+      timeoutMs: Math.min(runner.timeoutMs, Math.max(FINAL_READ_GRACE_MS, deadlineMs - nowMs)),
     });
     if (reading.kind === "changed") last = reading;
     const succeeded = reading.kind === "changed" || reading.kind === "unchanged";
@@ -196,7 +200,7 @@ export function createGhChangeWaiter(
     async watchRun(request): Promise<RunWaitResult> {
       const deadlineMs = clock.now() + request.timeoutSeconds * 1000;
       const paceAfter = createReadingPacer(options.runCheckIntervalSeconds * 1000);
-      const readRun = createRunReader(runner, clock, request);
+      const readRun = createRunReader(runner, clock, request, deadlineMs);
       const waitForChange = createRunChangeWaiter(runner, clock, request);
       let change: ObservedChange = { observedBy: "first-read", event: null };
 

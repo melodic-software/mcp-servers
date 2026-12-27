@@ -58,6 +58,7 @@ function harness(script: {
 }) {
   const calls: string[][] = [];
   const sleeps: number[] = [];
+  const readTimeouts: number[] = [];
   const reads = [...script.reads];
   const listens = [...(script.listens ?? [])];
   let nowMs = 0;
@@ -73,6 +74,7 @@ function harness(script: {
         return next;
       }
       assert.deepEqual(args.slice(0, 3), ["api", "--include", RUN_PATH]);
+      readTimeouts.push(options.timeoutMs);
       const next = reads.length > 1 ? reads.shift() : reads[0];
       assert.ok(next, "unexpected run read");
       return next;
@@ -94,6 +96,7 @@ function harness(script: {
   });
   return {
     sleeps,
+    readTimeouts,
     reads: () => calls.filter((c) => c[0] === "api"),
     listens: () => calls.filter((c) => c[0] === "event"),
     wait: (timeoutSeconds = 600, signal?: AbortSignal) =>
@@ -155,6 +158,7 @@ describe("waiting for a workflow run", () => {
     assert.equal(waited.timedOut, true);
     assert.deepEqual(waited.run, summary("in_progress"));
     assert.deepEqual(h.sleeps, [30_000, 10_000]);
+    assert.deepEqual(h.readTimeouts, [30_000, 10_000, 5_000]);
   });
 
   it("listens for PR events and re-reads the run after each one", async () => {
