@@ -1,10 +1,9 @@
 import { type ExecFileException, execFile as nodeExecFile } from "node:child_process";
 
 import {
-  extractSafeZipEntries,
   MAX_ARTIFACT_ZIP_BYTES,
   normalizeSafeZipEntryPath,
-  selectZipEntryText,
+  readRunArtifactPayloadText,
 } from "./artifact-zip.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { ArtifactSummary, AwaitEventResult, ExecPort, GitHubPort } from "./port-types.ts";
@@ -749,10 +748,11 @@ export function createGhGitHubPort(options: {
         ["api", `/repos/${request.repository}/actions/artifacts/${request.artifactId}/zip`],
         { maxBufferBytes: MAX_ARTIFACT_ZIP_BYTES + 65_536 },
       );
-      const entries = extractSafeZipEntries(
-        new Uint8Array(zipBuffer.buffer, zipBuffer.byteOffset, zipBuffer.byteLength),
-      );
-      return selectZipEntryText(entries, request.entry);
+      return readRunArtifactPayloadText({
+        bytes: new Uint8Array(zipBuffer.buffer, zipBuffer.byteOffset, zipBuffer.byteLength),
+        artifactName: asString(meta.name),
+        requestedEntry: request.entry,
+      });
     },
 
     async awaitEvent(request) {

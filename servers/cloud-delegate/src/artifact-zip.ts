@@ -21,7 +21,75 @@ const MAX_ARTIFACT_TOTAL_UNCOMPRESSED_BYTES = 8 * 1024 * 1024;
 const MAX_ARTIFACT_ZIP_ENTRIES = 64;
 const MAX_CENTRAL_DIR_RECORDS = 512;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 const UNSAFE_ENTRY_CHARS = /[\0\r\n]/;
+
+function hasZipSignature(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    ((bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06))
+  );
+}
+
+function hasTruncatedPkPrefix(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+}
+
+function decodeRawSingleFileArtifact(
+  bytes: Uint8Array,
+  artifactName: string,
+  requestedEntry: string | undefined,
+  maxEntryBytes: number,
+): string {
+  if (hasTruncatedPkPrefix(bytes)) {
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      "Invalid artifact ZIP: truncated or corrupt PK archive header.",
+    );
+  }
+  if (bytes.byteLength > maxEntryBytes) {
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      `Raw artifact size (${bytes.byteLength} bytes) exceeds limit (${maxEntryBytes} bytes).`,
+    );
+  }
+  if (bytes.includes(0)) {
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      "Refusing binary raw artifact payload containing NUL bytes.",
+    );
+  }
+  let text: string;
+  try {
+    text = STRICT_UTF8_DECODER.decode(bytes);
+  } catch {
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      "Refusing raw artifact payload: content is not valid UTF-8 text.",
+    );
+  }
+  if (requestedEntry !== undefined && requestedEntry.trim() !== "") {
+    const safeReq = normalizeSafeZipEntryPath(requestedEntry.trim());
+    if (safeReq === null) {
+      throw new CloudDelegateError(
+        "USAGE",
+        `Invalid artifact entry path "${requestedEntry}".`,
+        "Entry paths must be relative POSIX paths without '..' segments or drive prefixes.",
+      );
+    }
+    const safeName = normalizeSafeZipEntryPath(artifactName.trim());
+    if (safeName !== safeReq) {
+      throw new CloudDelegateError(
+        "UPSTREAM_FAILED",
+        `Artifact entry "${safeReq}" not found in single-file artifact.`,
+        safeName === null ? undefined : `Available entry: ${safeName}`,
+      );
+    }
+  }
+  return text;
+}
 
 export interface ZipEntry {
   readonly name: string;
@@ -326,7 +394,26 @@ export function extractSafeZipEntries(
   return Object.freeze(entries);
 }
 
-export function selectZipEntryText(
+export function readRunArtifactPayloadText(options: {
+  readonly bytes: Uint8Array;
+  readonly artifactName: string;
+  readonly requestedEntry?: string | undefined;
+  readonly limits?: ExtractZipLimits | undefined;
+}): string {
+  if (hasZipSignature(options.bytes)) {
+    const entries = extractSafeZipEntries(options.bytes, options.limits);
+    return selectZipEntryText(entries, options.requestedEntry);
+  }
+  const maxEntryBytes = Math.max(1, options.limits?.maxEntryBytes ?? MAX_ARTIFACT_ENTRY_BYTES);
+  return decodeRawSingleFileArtifact(
+    options.bytes,
+    options.artifactName,
+    options.requestedEntry,
+    maxEntryBytes,
+  );
+}
+
+function selectZipEntryText(
   entries: readonly ZipEntry[],
   requestedEntry: string | undefined,
 ): string {
