@@ -9,6 +9,7 @@ import {
   readFile,
   realpath,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -28,6 +29,8 @@ const ALLOWED_EOL_VALUE = /^(?:lf|crlf|native)$/i;
 export interface TrustedGitLineEndingDefaults {
   readonly autocrlf?: "true" | "false" | "input";
   readonly eol?: "lf" | "crlf" | "native";
+  readonly excludesFile?: string;
+  readonly attributesFile?: string;
 }
 
 export interface PrivateCrossUserOptions {
@@ -494,13 +497,46 @@ async function readTrustedGitKey(
   return undefined;
 }
 
+async function validateTrustedGitPathValue(rawStdout: string): Promise<string | undefined> {
+  const value = rawStdout.replace(/[\r\n]+$/, "");
+  if (/[\r\n\0]/.test(value)) return undefined;
+  if (value === "") return "";
+  if (UNC_OR_DEVICE_PREFIX_PATTERN.test(value)) return undefined;
+  try {
+    const st = await stat(value);
+    return st.isFile() ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readTrustedGitPathKey(
+  exec: ExecPort,
+  key: string,
+  timeoutMs: number,
+): Promise<string | undefined> {
+  for (const scope of ["--global", "--system"] as const) {
+    const res = await exec.execFile(
+      "git",
+      ["config", scope, "--includes", "--type=path", "--get", key],
+      { timeoutMs },
+    );
+    if (res.exitCode === 0 && !res.timedOut && !(res.truncated ?? false)) {
+      return await validateTrustedGitPathValue(res.stdout);
+    }
+  }
+  return undefined;
+}
+
 export async function readTrustedGitLineEndingDefaults(
   exec: ExecPort,
   timeoutMs: number,
 ): Promise<TrustedGitLineEndingDefaults> {
-  const [rawAutocrlf, rawEol] = await Promise.all([
+  const [rawAutocrlf, rawEol, excludesFile, attributesFile] = await Promise.all([
     readTrustedGitKey(exec, "core.autocrlf", timeoutMs),
     readTrustedGitKey(exec, "core.eol", timeoutMs),
+    readTrustedGitPathKey(exec, "core.excludesFile", timeoutMs),
+    readTrustedGitPathKey(exec, "core.attributesFile", timeoutMs),
   ]);
   const autocrlf =
     rawAutocrlf !== undefined && ALLOWED_AUTOCRLF_VALUE.test(rawAutocrlf)
@@ -513,6 +549,8 @@ export async function readTrustedGitLineEndingDefaults(
   return {
     ...(autocrlf === undefined ? {} : { autocrlf }),
     ...(eol === undefined ? {} : { eol }),
+    ...(excludesFile === undefined ? {} : { excludesFile }),
+    ...(attributesFile === undefined ? {} : { attributesFile }),
   };
 }
 

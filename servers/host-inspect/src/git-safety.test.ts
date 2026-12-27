@@ -712,10 +712,18 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
     }
   });
 
-  it("prepends trusted global core.autocrlf before repo config while letting repo config override", async () => {
+  it("prepends trusted global core.autocrlf, excludesFile, and attributesFile while letting repo config override", async () => {
     const tmp = mkdtempSync(join(os.tmpdir(), "host-inspect-xuser-crlf-"));
+    const globalIgnore = join(tmp, "global.ignore");
+    writeFileSync(globalIgnore, "settings.local\n", "utf8");
+    const globalAttrs = join(tmp, "global.attributes");
+    writeFileSync(globalAttrs, "*.norm text\n", "utf8");
     const globalCfg = join(tmp, "global.gitconfig");
-    writeFileSync(globalCfg, "[core]\n\tautocrlf = true\n", "utf8");
+    writeFileSync(
+      globalCfg,
+      `[core]\n\tautocrlf = true\n\texcludesFile = ${globalIgnore}\n\tattributesFile = ${globalAttrs}\n`,
+      "utf8",
+    );
     const gitEnv = { GIT_CONFIG_GLOBAL: globalCfg, GIT_CONFIG_NOSYSTEM: "1" };
     const env = {
       ...process.env,
@@ -736,6 +744,7 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       writeFileSync(inheritFile, "hello\r\n");
       git(env, "-C", inheritsRepo, "add", "line.txt");
       git(env, "-C", inheritsRepo, "commit", "-q", "-m", "init");
+      writeFileSync(join(inheritsRepo, "settings.local"), "ignored-globally\n");
       const fut = new Date(Date.now() + 2000);
       utimesSync(inheritFile, fut, fut);
 
@@ -747,6 +756,15 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
       git(env, "-C", overridesRepo, "commit", "-q", "-m", "init");
       git(env, "-C", overridesRepo, "config", "core.autocrlf", "false");
       utimesSync(overrideFile, fut, fut);
+
+      const globalAttrRepo = join(reposDir, "global-attr");
+      git(env, "init", "-q", "-b", "main", globalAttrRepo);
+      git(env, "-C", globalAttrRepo, "config", "core.autocrlf", "false");
+      const normFile = join(globalAttrRepo, "doc.norm");
+      writeFileSync(normFile, "hello\r\n");
+      git(env, "-C", globalAttrRepo, "add", "doc.norm");
+      git(env, "-C", globalAttrRepo, "commit", "-q", "-m", "init");
+      utimesSync(normFile, fut, fut);
 
       const localExec: ExecPort = {
         execFile: (file, args, options) =>
@@ -781,7 +799,26 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
 
       assert.equal(localWs.workspaces.find((w) => w.path === inheritsRepo)?.dirtyCount, 0);
       assert.equal(localWs.workspaces.find((w) => w.path === overridesRepo)?.dirtyCount, 1);
+      assert.equal(localWs.workspaces.find((w) => w.path === globalAttrRepo)?.dirtyCount, 0);
       assert.deepEqual(sshWs.workspaces, localWs.workspaces);
+
+      const pwshCheck = await nodeExecPort.execFile("pwsh", ["-NoProfile", "-Command", "1"], {
+        timeoutMs: 5000,
+      });
+      if (pwshCheck.exitCode === 0) {
+        const pwshWs = await probeGitWorkspaces(
+          {
+            ...target,
+            name: "crlf-pwsh",
+            transport: "wsl-interop",
+            os: "windows",
+            powershellCommand: "pwsh",
+            timeoutMs: 15_000,
+          },
+          { exec: localExec, includeClean: true },
+        );
+        assert.deepEqual(pwshWs.workspaces, localWs.workspaces);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

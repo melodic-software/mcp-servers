@@ -226,7 +226,10 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         '  printf "===REPO===\\t%s\\t%s\\tunsafe-config\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
         "  exit 0",
         "fi",
-        'out="$(GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" GIT_INDEX_FILE="$XU_INDEX" git -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false --work-tree="$safe_dir" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
+        'set -- -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false',
+        '[ "$XU_EXCLUDES_SET" = "1" ] && set -- "$@" -c "core.excludesFile=$XU_EXCLUDES"',
+        '[ "$XU_ATTRS_SET" = "1" ] && set -- "$@" -c "core.attributesFile=$XU_ATTRS"',
+        'out="$(GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" GIT_INDEX_FILE="$XU_INDEX" git "$@" --work-tree="$safe_dir" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
         "rc=$?",
         'if [ "$rc" -ne 0 ]; then',
         '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
@@ -290,7 +293,15 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         'xu_eol="$(printf "%s" "$xu_eol" | tr \'[:upper:]\' \'[:lower:]\')"',
         'case "$xu_aclf" in true|false|input) ;; *) xu_aclf="" ;; esac',
         'case "$xu_eol" in lf|crlf|native) ;; *) xu_eol="" ;; esac',
-        'export XU_AUTOCRLF="$xu_aclf" XU_EOL="$xu_eol"',
+        'export XU_AUTOCRLF="$xu_aclf" XU_EOL="$xu_eol" XU_EXCLUDES_SET=0 XU_EXCLUDES="" XU_ATTRS_SET=0 XU_ATTRS=""',
+        "read_trusted_path() {",
+        '  v="$(git config --global --includes --type=path --get "$1" 2>/dev/null)" || v="$(git config --system --includes --type=path --get "$1" 2>/dev/null)" || return 1',
+        '  case "$v" in [\\\\/][\\\\/]* | \\\\\\?\\?\\\\*) return 1 ;; esac',
+        '  if [ -z "$v" ] || [ -f "$v" ]; then printf "%s" "$v"; return 0; fi',
+        "  return 1",
+        "}",
+        'if v="$(read_trusted_path core.excludesFile)"; then export XU_EXCLUDES_SET=1 XU_EXCLUDES="$v"; fi',
+        'if v="$(read_trusted_path core.attributesFile)"; then export XU_ATTRS_SET=1 XU_ATTRS="$v"; fi',
       ]
     : [];
 
@@ -414,7 +425,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
     $env:GIT_OBJECT_DIRECTORY = $xu.objects
     $env:GIT_INDEX_FILE = $xu.index
     $global:LASTEXITCODE = 1
-    $stRes = Split-GitOutput @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false ('--work-tree=' + $xu.safeDir) status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
+    $stRes = Split-GitOutput @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false @($script:xuExtraArgs) ('--work-tree=' + $xu.safeDir) status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
     if ($LASTEXITCODE -ne 0) {
       $kind = if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'exit-' + $LASTEXITCODE }
       Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`t" + $kind + "\`t\`t\`t0\`t0\`t0\`t")
@@ -462,6 +473,7 @@ function buildWindowsWorkspaceScript(
     ? [
         buildWindowsCrossUserGuardSnippet(),
         "$script:xuCfgPrefix = ''",
+        "$script:xuExtraArgs = [Collections.Generic.List[string]]::new()",
         "if ($hasGit) {",
         "  $ac = ((& git config --global --includes --get core.autocrlf 2>$null) | Select-Object -Last 1)",
         "  if ([string]::IsNullOrWhiteSpace($ac)) { $ac = ((& git config --system --includes --get core.autocrlf 2>$null) | Select-Object -Last 1) }",
@@ -471,6 +483,17 @@ function buildWindowsWorkspaceScript(
         `  if ($null -ne $ac -and ([string]$ac).Trim() -match '(?i)^(true|false|input)$') { $pl.Add("\`tautocrlf = " + ([string]$ac).Trim().ToLowerInvariant()) }`,
         `  if ($null -ne $eo -and ([string]$eo).Trim() -match '(?i)^(lf|crlf|native)$') { $pl.Add("\`teol = " + ([string]$eo).Trim().ToLowerInvariant()) }`,
         `  if ($pl.Count -gt 0) { $script:xuCfgPrefix = "[core]\`n" + ($pl -join "\`n") + "\`n" }`,
+        "  foreach ($pk in @('core.excludesFile', 'core.attributesFile')) {",
+        "    $global:LASTEXITCODE = 1",
+        "    $pv = @(& git config --global --includes --type=path --get $pk 2>$null)",
+        "    if ($LASTEXITCODE -ne 0) { $global:LASTEXITCODE = 1; $pv = @(& git config --system --includes --type=path --get $pk 2>$null) }",
+        "    if ($LASTEXITCODE -eq 0 -and $pv.Count -le 1) {",
+        "      $pStr = if ($pv.Count -eq 1) { [string]$pv[0] } else { '' }",
+        "      if ($pStr -eq '' -or ($pStr -notmatch '[\\r\\n\\0]' -and $pStr -notmatch '^([\\\\/]{2}|\\\\\\?\\?\\\\)' -and (Test-Path -LiteralPath $pStr -PathType Leaf))) {",
+        "        $script:xuExtraArgs.Add('-c'); $script:xuExtraArgs.Add($pk + '=' + $pStr)",
+        "      }",
+        "    }",
+        "  }",
         "}",
         "",
       ].join("\n")
@@ -544,6 +567,13 @@ async function inspectLocalCrossUserRepo(
   const summary = await withPrivateCrossUserGitDir(
     safety,
     async ({ env, safeDir }) => {
+      const extraStatusArgs: string[] = [];
+      if (trustedDefaults?.excludesFile !== undefined) {
+        extraStatusArgs.push("-c", `core.excludesFile=${trustedDefaults.excludesFile}`);
+      }
+      if (trustedDefaults?.attributesFile !== undefined) {
+        extraStatusArgs.push("-c", `core.attributesFile=${trustedDefaults.attributesFile}`);
+      }
       const res = await exec.execFile(
         "git",
         [
@@ -552,6 +582,7 @@ async function inspectLocalCrossUserRepo(
           "--no-optional-locks",
           "-c",
           "core.fsmonitor=false",
+          ...extraStatusArgs,
           `--work-tree=${safeDir}`,
           "status",
           "--porcelain=v2",
