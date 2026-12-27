@@ -184,6 +184,71 @@ describe("parseHostInspectConfig", () => {
       );
     }
   });
+
+  it("parses vhdxSearchRoots and allowCrossUserGitRepos with strict validation", () => {
+    const parsed = parseTargets(
+      {
+        name: "win-admin",
+        transport: "ssh",
+        sshHost: "win-admin",
+        os: "windows",
+        reposRoot: "X:\\workspace",
+        vhdxSearchRoots: ["X:\\profile\\wsl", "X:\\profile\\Docker\\wsl"],
+        allowCrossUserGitRepos: true,
+      },
+      {
+        name: "linux-default",
+        transport: "local",
+        os: "linux",
+      },
+    );
+
+    assert.deepEqual(parsed.targets[0]?.vhdxSearchRoots, [
+      "X:\\profile\\wsl",
+      "X:\\profile\\Docker\\wsl",
+    ]);
+    assert.equal(parsed.targets[0]?.allowCrossUserGitRepos, true);
+    assert.equal(parsed.targets[1]?.allowCrossUserGitRepos, undefined);
+    assert.equal(parsed.targets[1]?.vhdxSearchRoots, undefined);
+
+    assert.throws(
+      () =>
+        parseTargets({
+          name: "linux-vhdx",
+          transport: "local",
+          os: "linux",
+          vhdxSearchRoots: ["/srv/wsl"],
+        }),
+      /vhdxSearchRoots.*Windows/i,
+    );
+    assert.throws(
+      () =>
+        parseTargets({
+          name: "rel-vhdx",
+          transport: "wsl-interop",
+          vhdxSearchRoots: ["relative\\wsl"],
+        }),
+      /absolute path/i,
+    );
+    assert.throws(
+      () =>
+        parseTargets({
+          name: "bad-char-vhdx",
+          transport: "wsl-interop",
+          vhdxSearchRoots: ["X:\\wsl\nwhoami"],
+        }),
+      /vhdxSearchRoots/i,
+    );
+    assert.throws(
+      () =>
+        parseTargets({
+          name: "too-many-vhdx",
+          transport: "wsl-interop",
+          vhdxSearchRoots: Array.from({ length: 17 }, (_, i) => `X:\\wsl${i}`),
+        }),
+      /16|too_big|maximum/i,
+    );
+  });
 });
 
 describe("loadHostInspectConfig", () => {

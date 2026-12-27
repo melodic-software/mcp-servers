@@ -113,27 +113,36 @@ function countGoneBranchesFromOutput(stdout: string): number {
   return count;
 }
 
+export interface LocalGoneProbeOverrides {
+  readonly safeDir?: string | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}
+
 export async function probeLocalGoneBranches(
   repoPath: string,
   exec: ExecPort,
   timeoutMs: number,
+  overrides?: LocalGoneProbeOverrides,
 ): Promise<
   | { readonly ok: true; readonly count: number }
   | { readonly ok: false; readonly accessDenied: boolean; readonly detail: string }
 > {
+  const safeArgs =
+    overrides?.safeDir === undefined ? [] : ["-c", `safe.directory=${overrides.safeDir}`];
+  const repoArgs = overrides?.env?.GIT_DIR === undefined ? ["-C", repoPath] : [];
   const res = await exec.execFile(
     "git",
     [
+      ...safeArgs,
       "--no-optional-locks",
       "-c",
       "core.fsmonitor=false",
-      "-C",
-      repoPath,
+      ...repoArgs,
       "for-each-ref",
       "--format=%(worktreepath)%09%(upstream:track)",
       "refs/heads",
     ],
-    { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" } },
+    { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1", LC_ALL: "C", ...(overrides?.env ?? {}) } },
   );
   if (execFailed(res)) {
     return {

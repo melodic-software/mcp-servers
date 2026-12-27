@@ -43,21 +43,17 @@ const okResult = (stdout: string): ExecResult => ({
 function decodeEncodedPowerShell(call: RecordedCall | undefined): string {
   const args = call?.args ?? [];
   const encodedIdx = args.indexOf("-EncodedCommand");
-  let raw: string;
   if (encodedIdx >= 0 && args[encodedIdx + 1] !== undefined) {
-    raw = Buffer.from(args[encodedIdx + 1] ?? "", "base64").toString("utf16le");
-  } else {
-    const remoteCmd = args.at(-1) ?? "";
-    const match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
-    assert.ok(match?.[1] !== undefined);
-    raw = Buffer.from(match[1], "base64").toString("utf16le");
+    return Buffer.from(args[encodedIdx + 1] ?? "", "base64").toString("utf16le");
   }
-  const compressed =
-    /FromBase64String\('([A-Za-z0-9+/=]+)'\)\);\$d=\[IO\.Compression\.DeflateStream\]/.exec(raw);
-  if (compressed?.[1] !== undefined) {
-    return inflateRawSync(Buffer.from(compressed[1], "base64")).toString("utf8");
+  const remoteCmd = args.at(-1) ?? "";
+  const encMatch = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
+  if (encMatch?.[1] !== undefined) {
+    return Buffer.from(encMatch[1], "base64").toString("utf16le");
   }
-  return raw;
+  const compMatch = /FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(remoteCmd);
+  assert.ok(compMatch?.[1] !== undefined);
+  return inflateRawSync(Buffer.from(compMatch[1], "base64")).toString("utf8");
 }
 
 function git(env: NodeJS.ProcessEnv, ...args: string[]): void {

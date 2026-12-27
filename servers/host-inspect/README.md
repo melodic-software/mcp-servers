@@ -28,6 +28,11 @@ Supported transports:
 
 Optional `powershellCommand` (top-level or per-target) overrides the PowerShell executable name/path used for Windows targets (e.g. `pwsh`, `pwsh.exe`, `powershell`).
 
+Optional target fields for elevated/cross-user remote Windows SSH accounts:
+
+- `vhdxSearchRoots` (Windows targets only, up to 16 absolute Windows paths): Additional directories searched (max depth 3, skipping reparse points/symlinks, deduplicated by resolved path, passed safely as UTF-8 Base64 JSON) for `*.vhdx` files when an SSH admin account has a different `%LOCALAPPDATA%` / `HKCU:\...\Lxss` than the interactive console user.
+- `allowCrossUserGitRepos` (boolean, default `false`): Opt-in support for inspecting Git repos owned by another local user. Before invoking `git`, the server validates each repo's plain `.git/config` (and linked worktree `commondir`/`config.worktree`, rejecting symlinks/reparse points, `.git/commondir` on main repos, UNC/device `gitdir:` paths, backslash-newline continuations, `..` traversal, `objects/info/alternates`, linked reftable worktrees, non-allowlisted `extensions.refstorage`/`extensions.objectformat` values, and execution/include/path-redirect directives), synthesizes an allowlisted config copy inside a private temp `GIT_DIR` owned by the inspecting account (`0700` on POSIX; explicit inheritance-disabled current-user/SYSTEM-only DACL on Windows, preventing TOCTOU config swaps), and runs `git` with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` (`NUL` on Windows), and `-c safe.directory=<exact-repo-realpath>` (never `*`).
+
 Example `targets.json`:
 
 ```json
@@ -76,7 +81,7 @@ Example `targets.json`:
 - **Zero arbitrary shell execution**: Only fixed read-only host and Git probes run.
 - **Explicit target allowlist**: SSH connections are only opened to targets declared in config; `sshHost` values starting with `-` or containing shell metacharacters are rejected, and `powershellCommand` rejects whitespace and shell metacharacters.
 - **Redacted process and task inspection**: Process lists never read or return command-line arguments (`argv`) or environment variables, and Scheduled Task summaries never read task action commands or arguments.
-- **Read-only Git safety**: Workspace and hygiene scans set `GIT_NO_LAZY_FETCH=1`, disable `core.fsmonitor`, skip repos defining repo-local `filter.*` or `lfs.extension.*` hooks, perform zero network fetches, and fail soft on `safe.directory` ownership errors.
+- **Read-only Git safety**: Workspace and hygiene scans set `GIT_NO_LAZY_FETCH=1`, disable `core.fsmonitor`, skip repos defining repo-local `filter.*` or `lfs.extension.*` hooks, perform zero network fetches, and fail soft on `safe.directory` ownership errors. When `allowCrossUserGitRepos: true` is explicitly configured, plain-text `.git/config` validation (rejecting symlinks, `..` traversal, and execution/include directives) runs before any `git` call, and `safe.directory` is scoped strictly to each validated repo path (never `*`). Note on Windows: scanning untrusted cross-user working trees carries a residual Git exposure if nested `.git` pointer files inside subdirectories target a UNC path during `git status`; key-based SSH logons hold no reusable SMB credentials, and operators inspecting untrusted cross-user Windows repos should restrict outbound SMB (TCP 445) from the inspecting host.
 - **Zero idle overhead**: No remote daemon or background poller is installed; queries run strictly on demand with bounded timeouts (`BatchMode=yes`).
 
 ## Registration

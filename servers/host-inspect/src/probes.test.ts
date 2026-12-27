@@ -44,15 +44,13 @@ const okResult = (stdout: string): ExecResult => ({
 
 function decodePowerShell(calls: readonly RecordedCall[]): string {
   const remoteCmd = calls[0]?.args.at(-1) ?? "";
-  const match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
-  assert.ok(match?.[1] !== undefined);
-  const raw = Buffer.from(match[1], "base64").toString("utf16le");
-  const compressed =
-    /FromBase64String\('([A-Za-z0-9+/=]+)'\)\);\$d=\[IO\.Compression\.DeflateStream\]/.exec(raw);
-  if (compressed?.[1] !== undefined) {
-    return inflateRawSync(Buffer.from(compressed[1], "base64")).toString("utf8");
+  const encMatch = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
+  if (encMatch?.[1] !== undefined) {
+    return Buffer.from(encMatch[1], "base64").toString("utf16le");
   }
-  return raw;
+  const compMatch = /FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(remoteCmd);
+  assert.ok(compMatch?.[1] !== undefined);
+  return inflateRawSync(Buffer.from(compMatch[1], "base64")).toString("utf8");
 }
 
 const isolatedGitEnv = (globalConfigPath: string) => ({
@@ -390,12 +388,14 @@ describe("probeGitWorkspaces", () => {
       git(env, "init", "-q", "-b", "feat/work", dirtyRepo);
       writeFileSync(join(dirtyRepo, "untracked.txt"), "x\n", "utf8");
 
+      const goneOriginBare = join(tmpRoot, "gone-origin.git");
+      git(env, "init", "-q", "--bare", goneOriginBare);
       const goneRepo = join(reposDir, "gone-branches");
       git(env, "init", "-q", "-b", "main", goneRepo);
       writeFileSync(join(goneRepo, "README.md"), "hello\n", "utf8");
       git(env, "-C", goneRepo, "add", "README.md");
       git(env, "-C", goneRepo, "commit", "-q", "-m", "init");
-      git(env, "-C", goneRepo, "remote", "add", "origin", originBare);
+      git(env, "-C", goneRepo, "remote", "add", "origin", goneOriginBare);
       git(env, "-C", goneRepo, "push", "-q", "-u", "origin", "main");
       git(env, "-C", goneRepo, "checkout", "-q", "-b", "feat/stale-one");
       git(env, "-C", goneRepo, "push", "-q", "-u", "origin", "feat/stale-one");
