@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -358,6 +358,21 @@ describe("check-agnostic scanner", () => {
     );
     assert.deepEqual(parseCliArgs(["--help"], {}), { help: true, extraPatternsFile: undefined });
     assert.throws(() => parseCliArgs(["--extra-patterns", "   "], {}), /non-empty file path/);
+  });
+
+  it("exits 1 when only the root AGENTS.md contains a forbidden harness variable", () => {
+    const script = "scripts/check-agnostic.mjs";
+    withTempRepo(
+      {
+        [script]: readFileSync(SCRIPT_PATH),
+        "AGENTS.md": "# Setup\nCODEX_HOME\n",
+      },
+      (root) => {
+        const run = spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8", env: {} });
+        assert.equal(run.status, 1, run.stderr || run.stdout);
+        assert.match(run.stderr, /^AGENTS\.md:2: \[harness-codex-env\]/m);
+      },
+    );
   });
 
   it("exits 0 on --help and exits 2 on invalid CLI arguments", () => {
