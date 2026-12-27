@@ -101,7 +101,10 @@ function createStubGitHub(capturedDispatches?: Record<string, string>[]): GitHub
       return { timedOut: false, event: { type: "com.github.pull_request.review.submitted.v1" } };
     },
     async watchRun(req) {
-      return { timedOut: false, event: { source: "gh-run-watch", runId: req.runId } };
+      return { timedOut: false, event: { source: "run-status-check", runId: req.runId } };
+    },
+    async listRunJobs() {
+      return [];
     },
     async cancelRun() {},
     async deleteRun() {},

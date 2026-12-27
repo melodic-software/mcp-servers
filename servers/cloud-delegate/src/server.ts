@@ -31,7 +31,7 @@ export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta
 
 const SERVER_INSTRUCTIONS =
   "Harness- and vendor-agnostic cloud workflow delegation over allowlisted repositories. " +
-  "Exposes read-only status, event-driven await (zero polling), and artifact tools by default; " +
+  "Exposes read-only status, waiting, and artifact tools by default; " +
   "workflow dispatch, issue delegation, and run cancellation require --allow-dispatch, and " +
   "irreversible run deletion requires explicit --allow-delete.";
 
@@ -155,15 +155,15 @@ export function createCloudDelegateServer(
     "await_cloud_event",
     {
       description:
-        "Waits event-driven (zero polling) for a GitHub event on an issue, pull request, or workflow run, then fetches fresh status.",
+        "Waits until a workflow run completes or a pull request changes, or until the timeout passes, then returns its status. Call it again after a timeout; do not add your own loop.",
       inputSchema: {
         repository: z.string().min(3).describe("Allowlisted repository in owner/name format."),
-        kind: TargetKindSchema.describe("Target resource kind: issue, pr, or run."),
-        id: z.number().int().positive().describe("Issue number, PR number, or workflow run ID."),
+        kind: TargetKindSchema.exclude(["issue"]).describe("Target resource kind: pr or run."),
+        id: z.number().int().positive().describe("PR number or workflow run ID."),
         events: z
           .array(z.string().min(1))
           .optional()
-          .describe("Optional GitHub event names to listen for."),
+          .describe("Optional pull request event names to listen for."),
         timeoutSeconds: z
           .number()
           .int()
@@ -425,7 +425,7 @@ export function createCloudDelegateDescriptor(
     ...(options.env === undefined ? {} : { env: options.env }),
     description: hasMutations
       ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
-      : "Read-only cloud delegation inspection, event-driven await, and artifact reader MCP server.",
+      : "Read-only cloud delegation inspection, waiting, and artifact reader MCP server.",
     capabilities: {
       requiresInteractiveApproval: hasMutations,
       eagerContextWarning: true,

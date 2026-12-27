@@ -1,5 +1,7 @@
+import { DEFAULT_RUN_CHECK_INTERVAL_SECONDS } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import { createGhArtifactReader } from "./gh-artifact-reader.ts";
+import { createGhChangeWaiter } from "./gh-change-waiter.ts";
 import {
   asNumber,
   asString,
@@ -9,8 +11,8 @@ import {
   parsePaginatedArray,
   splitRepo,
 } from "./gh-cli-transport.ts";
-import { createGhEventWatcher } from "./gh-event-watcher.ts";
-import type { ExecPort, GitHubPort } from "./port-types.ts";
+import { toRunSummary } from "./gh-run-status.ts";
+import type { ClockPort, ExecPort, GitHubPort, RunJobSummary } from "./port-types.ts";
 
 async function resolveIssueNodeId(
   runner: GhRunner,
@@ -50,8 +52,27 @@ export function createGhGitHubPort(options: {
   readonly exec?: ExecPort | undefined;
   readonly ghCommand?: string | undefined;
   readonly defaultTimeoutMs?: number | undefined;
+  readonly runCheckIntervalSeconds?: number | undefined;
+  readonly clock?: ClockPort | undefined;
 }): GitHubPort {
   const runner = createGhRunner(options);
+
+  async function listRunJobs(request: {
+    readonly repository: string;
+    readonly runId: number;
+  }): Promise<readonly RunJobSummary[]> {
+    const out = await runner.runGh([
+      "api",
+      "--paginate",
+      "--slurp",
+      `/repos/${request.repository}/actions/runs/${request.runId}/jobs?per_page=100`,
+    ]);
+    return parsePaginatedArray(out, "jobs").map((job) => ({
+      name: asString(job.name),
+      status: asString(job.status),
+      conclusion: typeof job.conclusion === "string" ? job.conclusion : null,
+    }));
+  }
 
   return {
     async getRepositoryMetadata(request) {
@@ -227,30 +248,14 @@ export function createGhGitHubPort(options: {
     },
 
     async getRunStatus(request) {
-      const [runRaw, jobsRaw] = await Promise.all([
+      const [runRaw, jobs] = await Promise.all([
         runner.runGh(["api", `/repos/${request.repository}/actions/runs/${request.runId}`]),
-        runner.runGh([
-          "api",
-          "--paginate",
-          "--slurp",
-          `/repos/${request.repository}/actions/runs/${request.runId}/jobs?per_page=100`,
-        ]),
+        listRunJobs(request),
       ]);
-      const runDoc = parseJsonObject(runRaw, "run status");
-      const rawJobs = parsePaginatedArray(jobsRaw, "jobs");
-      return {
-        id: asNumber(runDoc.id) ?? request.runId,
-        name: asString(runDoc.name),
-        status: asString(runDoc.status),
-        conclusion: typeof runDoc.conclusion === "string" ? runDoc.conclusion : null,
-        htmlUrl: asString(runDoc.html_url),
-        jobs: rawJobs.map((j) => ({
-          name: asString(j.name),
-          status: asString(j.status),
-          conclusion: typeof j.conclusion === "string" ? j.conclusion : null,
-        })),
-      };
+      return { ...toRunSummary(parseJsonObject(runRaw, "run status"), request.runId), jobs };
     },
+
+    listRunJobs,
 
     async getPrStatus(request) {
       const out = await runner.runGh([
@@ -274,7 +279,11 @@ export function createGhGitHubPort(options: {
     },
 
     ...createGhArtifactReader(runner),
-    ...createGhEventWatcher(runner),
+    ...createGhChangeWaiter(runner, {
+      runCheckIntervalSeconds:
+        options.runCheckIntervalSeconds ?? DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
+      clock: options.clock,
+    }),
 
     async cancelRun(request) {
       await runner.runGh([

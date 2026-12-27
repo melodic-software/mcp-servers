@@ -1,7 +1,6 @@
 import { DEFAULT_TIMEOUT_MS } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { ConsolePort, FetchPort } from "./port-types.ts";
-import { readFirstMatchingSseEvent } from "./sse-client.ts";
 
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
@@ -77,44 +76,9 @@ async function readResponseText(
   }
 }
 
-function combineAbortSignals(
-  timeoutMs: number,
-  callerSignal: AbortSignal | undefined,
-): {
-  readonly controller: AbortController;
-  readonly cleanup: () => void;
-  readonly wasTimedOut: () => boolean;
-} {
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  const onCallerAbort = () => {
-    controller.abort();
-  };
-  if (callerSignal?.aborted) {
-    controller.abort();
-  } else {
-    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
-  }
-
-  return {
-    controller,
-    wasTimedOut: () => timedOut,
-    cleanup: () => {
-      clearTimeout(timer);
-      callerSignal?.removeEventListener("abort", onCallerAbort);
-    },
-  };
-}
-
 /**
- * Optional loopback HTTP/SSE adapter implementing {@link ConsolePort}.
- * Uses `/api/session` CSRF negotiation for `/api/hil/*` and `/api/runs/*` requests,
- * and `/api/events` (`text/event-stream`) for event-driven waits.
+ * Optional loopback HTTP adapter implementing {@link ConsolePort}.
+ * Uses `/api/session` CSRF negotiation for `/api/hil/*` and `/api/runs/*` requests.
  */
 export function createHttpConsolePort(options: {
   readonly baseUrl: string;
@@ -290,39 +254,6 @@ export function createHttpConsolePort(options: {
         );
       }
       return readResponseText(res, endpoint, requestTimeoutMs, false);
-    },
-
-    async awaitConsoleEvent(request) {
-      const { controller, cleanup, wasTimedOut } = combineAbortSignals(
-        request.timeoutSeconds * 1000,
-        request.signal,
-      );
-      try {
-        const res = await fetchFn(`${baseUrl}/api/events`, {
-          headers: { accept: "text/event-stream" },
-          signal: controller.signal,
-        });
-        if (!res.ok || res.body === null) {
-          throw new CloudDelegateError(
-            "UPSTREAM_FAILED",
-            `Console /api/events failed with HTTP ${res.status}.`,
-          );
-        }
-        const matched = await readFirstMatchingSseEvent(res.body, request);
-        return matched === undefined
-          ? { timedOut: true, event: null }
-          : { timedOut: false, event: matched };
-      } catch (error) {
-        if (request.signal?.aborted) {
-          throw new CloudDelegateError("ABORTED", "Event wait cancelled by caller signal.");
-        }
-        if (wasTimedOut()) {
-          return { timedOut: true, event: null };
-        }
-        throw error;
-      } finally {
-        cleanup();
-      }
     },
   };
 }

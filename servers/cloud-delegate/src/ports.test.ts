@@ -239,37 +239,6 @@ describe("createGhGitHubPort", () => {
     );
   });
 
-  it("propagates AbortSignal and handles timeouts on watchRun and awaitEvent", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const exec: ExecPort = {
-      async execFile(_cmd, _args, opts) {
-        if (opts.signal?.aborted) {
-          return { stdout: "", stderr: "Aborted", exitCode: 130, aborted: true };
-        }
-        return { stdout: "", stderr: "", exitCode: 1, timedOut: true };
-      },
-    };
-    const port = createGhGitHubPort({ exec });
-    await assert.rejects(
-      () =>
-        port.watchRun({
-          repository: "acme/demo-app",
-          runId: 55,
-          timeoutSeconds: 10,
-          signal: controller.signal,
-        }),
-      (err: unknown) => err instanceof CloudDelegateError && err.code === "ABORTED",
-    );
-
-    const expired = await port.watchRun({
-      repository: "acme/demo-app",
-      runId: 55,
-      timeoutSeconds: 1,
-    });
-    assert.equal(expired.timedOut, true);
-  });
-
   it("reads Issue Artifacts and PR Artifacts via gh extensions", async () => {
     const responses: Record<string, string> = {
       "issue artifact list": JSON.stringify([{ number: 1, name: "explore.md", type: "markdown" }]),
@@ -345,93 +314,6 @@ describe("createGhGitHubPort", () => {
           timeoutSeconds: 5,
         }),
       isUpstreamJsonFailure,
-    );
-  });
-
-  it("uses gh event listen for PR-linked workflow runs until target run completes, short-circuits already-completed runs, and falls back to gh run watch otherwise", async () => {
-    const mutableSeen: string[][] = [];
-    let run501Checks = 0;
-    const handleRunApi = (endpoint: string) => {
-      if (endpoint === "/repos/acme/demo-app/actions/runs/500") {
-        return JSON.stringify({ id: 500, status: "completed", pull_requests: [{ number: 42 }] });
-      }
-      if (endpoint === "/repos/acme/demo-app/actions/runs/501") {
-        run501Checks += 1;
-        return JSON.stringify({
-          id: 501,
-          status: run501Checks >= 3 ? "completed" : "in_progress",
-          pull_requests: [{ number: 42 }],
-        });
-      }
-      return JSON.stringify({ id: 502, status: "in_progress", pull_requests: [] });
-    };
-    const exec: ExecPort = {
-      async execFile(_cmd, args) {
-        mutableSeen.push([...args]);
-        if (args[0] === "api") {
-          return { stdout: handleRunApi(args[1] ?? ""), stderr: "", exitCode: 0 };
-        }
-        if (args[0] === "event" && args[1] === "listen") {
-          return {
-            stdout: `${JSON.stringify({ type: "com.github.pull_request.check_suite.status.changed.v1", seq: run501Checks })}\n`,
-            stderr: "",
-            exitCode: 0,
-          };
-        }
-        return { stdout: "", stderr: "", exitCode: 0 };
-      },
-    };
-    const port = createGhGitHubPort({ exec });
-
-    const alreadyDone = await port.watchRun({
-      repository: "acme/demo-app",
-      runId: 500,
-      timeoutSeconds: 30,
-    });
-    assert.equal(alreadyDone.timedOut, false);
-    assert.deepEqual(alreadyDone.event, { source: "pre-check", runId: 500 });
-
-    const prLinked = await port.watchRun({
-      repository: "acme/demo-app",
-      runId: 501,
-      timeoutSeconds: 30,
-    });
-    assert.equal(prLinked.timedOut, false);
-    assert.equal(run501Checks, 3);
-    assert.deepEqual(prLinked.event, {
-      type: "com.github.pull_request.check_suite.status.changed.v1",
-      seq: 2,
-    });
-    assert.equal(
-      mutableSeen.filter(
-        (a) =>
-          a[0] === "event" &&
-          a[1] === "listen" &&
-          a.includes("https://github.com/acme/demo-app/pull/42"),
-      ).length,
-      2,
-    );
-
-    const standalone = await port.watchRun({
-      repository: "acme/demo-app",
-      runId: 502,
-      timeoutSeconds: 30,
-    });
-    assert.equal(standalone.timedOut, false);
-    assert.deepEqual(standalone.event, { source: "gh-run-watch", runId: 502 });
-    assert.ok(mutableSeen.some((a) => a[0] === "run" && a[1] === "watch" && a[2] === "502"));
-
-    const abortedController = new AbortController();
-    abortedController.abort();
-    await assert.rejects(
-      () =>
-        port.watchRun({
-          repository: "acme/demo-app",
-          runId: 500,
-          timeoutSeconds: 30,
-          signal: abortedController.signal,
-        }),
-      (err: unknown) => err instanceof CloudDelegateError && err.code === "ABORTED",
     );
   });
 
@@ -713,51 +595,7 @@ describe("createHttpConsolePort", () => {
     assert.equal(requests[1]?.token, "csrf-test-token");
   });
 
-  it("subscribes to live /api/events and matches strictly on repository, kind, and ID", async () => {
-    const encoder = new TextEncoder();
-    let seenUrl = "";
-    const fetchImpl: FetchPort = async (url) => {
-      seenUrl = url;
-      return new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(encoder.encode('data: {"repository":"acme/other","runId":888}\n\n'));
-            controller.enqueue(
-              encoder.encode('data: {"data":{"repository":"acme/other","issueNumber":77}}\n\n'),
-            );
-            controller.enqueue(
-              encoder.encode('data: {"repository":"acme/demo-app","prNumber":77}\n\n'),
-            );
-            controller.enqueue(
-              encoder.encode('data: {"repository":"acme/demo-app","runId":888}\n\n'),
-            );
-            controller.close();
-          },
-        }),
-        { status: 200, headers: { "content-type": "text/event-stream" } },
-      );
-    };
-    const consolePort = createHttpConsolePort({ baseUrl: "http://127.0.0.1:43110", fetchImpl });
-    const res = await consolePort.awaitConsoleEvent({
-      repository: "acme/demo-app",
-      kind: "run",
-      id: 888,
-      timeoutSeconds: 5,
-    });
-    assert.equal(seenUrl, "http://127.0.0.1:43110/api/events");
-    assert.equal(res.timedOut, false);
-    assert.deepEqual(res.event, { repository: "acme/demo-app", runId: 888 });
-
-    const wrongKind = await consolePort.awaitConsoleEvent({
-      repository: "acme/demo-app",
-      kind: "issue",
-      id: 77,
-      timeoutSeconds: 5,
-    });
-    assert.equal(wrongKind.timedOut, true);
-  });
-
-  it("attaches AbortSignal.timeout to all 6 non-streaming console requests and aborts hung calls", async () => {
+  it("attaches AbortSignal.timeout to every console request and aborts hung calls", async () => {
     const seenSignals: Array<{ readonly url: string; readonly hasSignal: boolean }> = [];
     const fetchImpl: FetchPort = async (url, init) => {
       seenSignals.push({ url, hasSignal: init?.signal instanceof AbortSignal });

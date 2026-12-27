@@ -104,7 +104,23 @@ function createStubGitHubPort(
     },
     async watchRun(req) {
       calls.push(`gh.watchRun:${req.runId}`);
-      return { timedOut: false, event: { source: "gh-run-watch", runId: req.runId } };
+      const completed = runStatus === "completed";
+      return {
+        timedOut: !completed,
+        event: null,
+        ...(completed ? { observedBy: "first-read" } : {}),
+        run: {
+          id: req.runId,
+          name: "Ad-hoc Agent",
+          status: runStatus,
+          conclusion: completed ? "success" : null,
+          htmlUrl: `https://github.com/${req.repository}/actions/runs/${req.runId}`,
+        },
+      };
+    },
+    async listRunJobs(req) {
+      calls.push(`gh.runJobs:${req.runId}`);
+      return [{ name: "agent", status: "completed", conclusion: "success" }];
     },
     async cancelRun(req) {
       calls.push(`gh.cancel:${req.runId}`);
@@ -160,46 +176,70 @@ describe("createCloudDelegateService", () => {
     ]);
   });
 
-  it("short-circuits awaitEvent when terminal pre-check finds an already-completed run", async () => {
-    const { port } = createStubGitHubPort("completed");
-    let sseOpened = false;
-    const consolePort: ConsolePort = {
-      async dispatchWorkflow() {
-        return { via: "console" };
-      },
-      async cancelRun() {},
-      async deleteRun() {},
-      async listRunArtifacts() {
-        return [];
-      },
-      async fetchRunArtifactText() {
-        return "";
-      },
-      async awaitConsoleEvent() {
-        sseOpened = true;
-        return { timedOut: true, event: null };
-      },
-    };
-    const service = createCloudDelegateService({
-      config: BASE_CONFIG,
-      github: port,
-      console: consolePort,
-    });
+  it("returns a completed run with its jobs, reading the run only once", async () => {
+    const { port, calls } = createStubGitHubPort("completed");
+    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
     const waited = await service.awaitEvent({
       repository: "acme/demo-app",
       kind: "run",
       id: 4001,
     });
-    assert.equal(sseOpened, false);
     assert.equal(waited.timedOut, false);
+    assert.equal(waited.observedBy, "first-read");
     assert.equal(waited.timeoutSeconds, 300);
-    assert.equal(typeof waited.elapsedMs, "number");
     assert.ok(waited.elapsedMs >= 0);
-    assert.deepEqual(waited.event, { source: "pre-check", terminal: true });
+    assert.ok(waited.status !== undefined && "jobs" in waited.status);
+    assert.equal(waited.status.jobs[0]?.name, "agent");
+    assert.deepEqual(calls, ["gh.watchRun:4001", "gh.runJobs:4001"]);
   });
 
-  it("routes dispatch, PR/run await, cancel, delete, and run artifact reads through ConsolePort", async () => {
-    const { port } = createStubGitHubPort("in_progress");
+  it("returns the last run state without reading jobs when the wait times out", async () => {
+    const { port, calls } = createStubGitHubPort("in_progress");
+    const service = createCloudDelegateService({ config: BASE_CONFIG, github: port });
+    const waited = await service.awaitEvent({ repository: "acme/demo-app", kind: "run", id: 4001 });
+    assert.equal(waited.timedOut, true);
+    assert.ok(waited.status !== undefined && "status" in waited.status);
+    assert.equal(waited.status.status, "in_progress");
+    assert.deepEqual(calls, ["gh.watchRun:4001"]);
+  });
+
+  it("keeps a finished wait when the follow-up read fails", async () => {
+    const { port } = createStubGitHubPort("completed");
+    const service = createCloudDelegateService({
+      config: BASE_CONFIG,
+      github: {
+        ...port,
+        async listRunJobs() {
+          throw new CloudDelegateError("UPSTREAM_FAILED", "HTTP 502");
+        },
+      },
+    });
+    const waited = await service.awaitEvent({ repository: "acme/demo-app", kind: "run", id: 4001 });
+    assert.equal(waited.timedOut, false);
+    assert.equal(waited.statusError, "HTTP 502");
+    assert.ok(waited.status !== undefined && "conclusion" in waited.status);
+    assert.equal(waited.status.conclusion, "success");
+  });
+
+  it("returns a pull request that is already merged without listening", async () => {
+    const { port, calls } = createStubGitHubPort();
+    const service = createCloudDelegateService({
+      config: BASE_CONFIG,
+      github: {
+        ...port,
+        async getPrStatus(req) {
+          return { ...(await port.getPrStatus(req)), state: "MERGED" };
+        },
+      },
+    });
+    const waited = await service.awaitEvent({ repository: "acme/demo-app", kind: "pr", id: 19 });
+    assert.equal(waited.timedOut, false);
+    assert.equal(waited.observedBy, "first-read");
+    assert.deepEqual(calls, ["gh.prStatus:19"]);
+  });
+
+  it("routes dispatch, cancel, delete, and run artifact reads through ConsolePort, but waits on GitHub", async () => {
+    const { port, calls } = createStubGitHubPort("in_progress");
     const consoleCalls: string[] = [];
     const consolePort: ConsolePort = {
       async dispatchWorkflow(req) {
@@ -219,10 +259,6 @@ describe("createCloudDelegateService", () => {
       async fetchRunArtifactText(req) {
         consoleCalls.push(`console.fetchArtifact:${req.artifactId}:${req.entry ?? ""}`);
         return "console artifact content";
-      },
-      async awaitConsoleEvent(req) {
-        consoleCalls.push(`console.await:${req.kind}:${req.id}`);
-        return { timedOut: false, event: { repository: req.repository, prNumber: req.id } };
       },
     };
 
@@ -263,8 +299,9 @@ describe("createCloudDelegateService", () => {
       "console.fetchArtifact:55:report.md",
       "console.cancel:9001",
       "console.delete:9001",
-      "console.await:pr:19",
     ]);
+    assert.ok(calls.some((call) => call.startsWith("gh.await:")));
+    assert.equal(waitedPr.observedBy, "live-event");
   });
 
   it("includes gh run download fallback hint when fetching run artifact without ConsolePort or GitHub binary download", async () => {
@@ -315,9 +352,6 @@ describe("createCloudDelegateService", () => {
       async fetchRunArtifactText() {
         throw econnRefused;
       },
-      async awaitConsoleEvent() {
-        throw econnRefused;
-      },
     };
 
     const service = createCloudDelegateService({
@@ -333,16 +367,6 @@ describe("createCloudDelegateService", () => {
     assert.equal(dispatched.via, "github");
     assert.equal(dispatched.transport, "gh-fallback");
     assert.match(dispatched.fallbackReason ?? "", /ECONNREFUSED/);
-
-    const waited = await service.awaitEvent({
-      repository: "acme/demo-app",
-      kind: "run",
-      id: 4001,
-      fetchStatusAfter: false,
-      preCheckTerminal: false,
-    });
-    assert.equal(waited.transport, "gh-fallback");
-    assert.match(waited.fallbackReason ?? "", /ECONNREFUSED/);
 
     const listed = await service.listArtifacts({
       repository: "acme/demo-app",
@@ -371,7 +395,6 @@ describe("createCloudDelegateService", () => {
     assert.equal(deleted.transport, "gh-fallback");
 
     assert.ok(calls.includes("gh.fetchRunArtifact:4001:3:summary.json"));
-    assert.ok(calls.includes("gh.watchRun:4001"));
     assert.ok(calls.includes("gh.cancel:4001"));
     assert.ok(calls.includes("gh.delete:4001"));
   });
@@ -403,9 +426,6 @@ describe("createCloudDelegateService", () => {
           "UPSTREAM_FAILED",
           "Console artifact media failed with HTTP 404",
         );
-      },
-      async awaitConsoleEvent() {
-        throw new CloudDelegateError("UPSTREAM_FAILED", "Console /api/events failed with HTTP 403");
       },
     };
     const service = createCloudDelegateService({
@@ -444,16 +464,6 @@ describe("createCloudDelegateService", () => {
         }),
       /HTTP 404/,
     );
-    await assert.rejects(
-      () =>
-        service.awaitEvent({
-          repository: "acme/demo-app",
-          kind: "run",
-          id: 4001,
-          preCheckTerminal: false,
-        }),
-      /HTTP 403/,
-    );
     assert.deepEqual(calls, []);
   });
 
@@ -479,9 +489,6 @@ describe("createCloudDelegateService", () => {
         throw socketClosed;
       },
       async fetchRunArtifactText() {
-        throw socketClosed;
-      },
-      async awaitConsoleEvent() {
         throw socketClosed;
       },
     };

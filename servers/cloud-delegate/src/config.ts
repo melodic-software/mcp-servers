@@ -13,6 +13,7 @@ export const ALLOW_DISPATCH_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DISPATCH";
 export const ALLOW_DELETE_ENV_VAR = "CLOUD_DELEGATE_ALLOW_DELETE";
 export const DEFAULT_GH_COMMAND = "gh";
 export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_RUN_CHECK_INTERVAL_SECONDS = 30;
 export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([]);
 
 function isEnabledFlag(value: string | undefined): boolean {
@@ -59,6 +60,7 @@ export interface ResolvedCloudDelegateConfig {
   readonly consoleUrl?: string | undefined;
   readonly ghCommand: string;
   readonly defaultTimeoutMs: number;
+  readonly runCheckIntervalSeconds?: number | undefined;
 }
 
 export interface ConfigFsPort {
@@ -117,6 +119,7 @@ const RawConfigSchema = z.object({
   consoleUrl: z.string().min(1).optional(),
   ghCommand: z.string().min(1).optional(),
   defaultTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
+  runCheckIntervalSeconds: z.number().int().min(5).max(300).optional(),
 });
 
 export function parseCloudDelegateConfig(
@@ -170,6 +173,8 @@ export function parseCloudDelegateConfig(
     ...(consoleUrl === undefined ? {} : { consoleUrl }),
     ghCommand,
     defaultTimeoutMs: parsed.data.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS,
+    runCheckIntervalSeconds:
+      parsed.data.runCheckIntervalSeconds ?? DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
   };
 }
 
@@ -303,6 +308,7 @@ export async function loadCloudDelegateConfig(
       allowedWorkflows: [...DEFAULT_ALLOWED_WORKFLOWS],
       ghCommand: DEFAULT_GH_COMMAND,
       defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+      runCheckIntervalSeconds: DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
     };
   }
 

@@ -13,7 +13,6 @@ import {
 import { createGhGitHubPort } from "./github-port.ts";
 import type {
   ArtifactSummary,
-  AwaitEventResult,
   CloudDelegateTransport,
   ConsolePort,
   CreatedIssue,
@@ -24,9 +23,13 @@ import type {
   IssueStatusSummary,
   PrStatusSummary,
   RunStatusSummary,
+  RunSummary,
+  WaitObservation,
 } from "./port-types.ts";
 
 export type CloudTargetKind = "issue" | "pr" | "run";
+/** Issues are absent because no source reports their changes. */
+export type AwaitableTargetKind = Exclude<CloudTargetKind, "issue">;
 
 const VALID_REF = /^[A-Za-z0-9._/-]{1,256}$/;
 const VALID_INPUT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
@@ -88,23 +91,30 @@ export type CloudStatusResult =
 
 export interface AwaitCloudEventInput {
   readonly repository: string;
-  readonly kind: CloudTargetKind;
+  readonly kind: AwaitableTargetKind;
   readonly id: number;
   readonly events?: readonly string[] | undefined;
   readonly timeoutSeconds?: number | undefined;
   readonly fetchStatusAfter?: boolean | undefined;
-  readonly preCheckTerminal?: boolean | undefined;
   readonly signal?: AbortSignal | undefined;
 }
 
-export interface AwaitCloudEventResult extends AwaitEventResult {
+interface TargetWaitResult {
+  readonly timedOut: boolean;
+  readonly event: unknown;
+  readonly observedBy?: WaitObservation | undefined;
+  readonly fallbackReason?: string | undefined;
+  readonly status?: PrStatusSummary | RunStatusSummary | RunSummary | undefined;
+  readonly statusError?: string | undefined;
+}
+
+export interface AwaitCloudEventResult extends TargetWaitResult {
   readonly repository: string;
-  readonly kind: CloudTargetKind;
+  readonly kind: AwaitableTargetKind;
   readonly id: number;
   readonly resourceUrl: string;
   readonly elapsedMs: number;
   readonly timeoutSeconds: number;
-  readonly status?: CloudStatusResult["status"] | undefined;
 }
 
 export interface ListCloudArtifactsInput {
@@ -327,19 +337,6 @@ async function prepareDelegateDispatch(options: {
   return { ref, inputs, issueKey };
 }
 
-function isTerminalStatus(result: CloudStatusResult): boolean {
-  switch (result.kind) {
-    case "run":
-      return result.status.status.toLowerCase() === "completed";
-    case "pr": {
-      const state = result.status.state.toUpperCase();
-      return state === "MERGED" || state === "CLOSED";
-    }
-    case "issue":
-      return result.status.state.toUpperCase() === "CLOSED";
-  }
-}
-
 async function withConsoleFallback<T>(options: {
   readonly consolePort: ConsolePort | undefined;
   readonly mutating?: boolean | undefined;
@@ -365,72 +362,60 @@ async function withConsoleFallback<T>(options: {
   }
 }
 
-async function waitForGitHubTargetEvent(options: {
-  readonly repository: string;
-  readonly kind: CloudTargetKind;
-  readonly id: number;
-  readonly resourceUrl: string;
-  readonly events: readonly string[] | undefined;
-  readonly timeoutSeconds: number;
-  readonly signal: AbortSignal | undefined;
+interface TargetWaitRequest {
   readonly github: GitHubPort;
-}): Promise<AwaitEventResult> {
-  if (options.kind === "pr") {
-    return options.github.awaitEvent({
-      resourceUrl: options.resourceUrl,
-      events: resolvePrEvents(options.events),
-      timeoutSeconds: options.timeoutSeconds,
-      signal: options.signal,
-    });
-  }
-  if (options.kind === "run") {
-    return options.github.watchRun({
-      repository: options.repository,
-      runId: options.id,
-      timeoutSeconds: options.timeoutSeconds,
-      signal: options.signal,
-    });
-  }
-  throw new CloudDelegateError(
-    "PRECONDITION_FAILED",
-    'Direct GitHub event streaming ("gh event listen") only supports pull requests (kind: "pr").',
-    'Use kind "pr" or "run", or configure loopback consoleUrl in cloud-delegate config for issue SSE events.',
-  );
+  readonly repository: string;
+  readonly id: number;
+  readonly timeoutSeconds: number;
+  readonly fetchStatusAfter: boolean;
+  readonly signal: AbortSignal | undefined;
 }
 
-async function waitForTargetEvent(options: {
-  readonly repository: string;
-  readonly kind: CloudTargetKind;
-  readonly id: number;
-  readonly resourceUrl: string;
-  readonly events: readonly string[] | undefined;
-  readonly timeoutSeconds: number;
-  readonly signal: AbortSignal | undefined;
-  readonly github: GitHubPort;
-  readonly consolePort: ConsolePort | undefined;
-}): Promise<AwaitEventResult> {
-  const hasExplicitGitHubEvents = options.events !== undefined && options.events.length > 0;
-  if (options.consolePort !== undefined && !(options.kind === "pr" && hasExplicitGitHubEvents)) {
-    const res = await withConsoleFallback({
-      consolePort: options.consolePort,
-      runConsole: (port) =>
-        port.awaitConsoleEvent({
-          repository: options.repository,
-          kind: options.kind,
-          id: options.id,
-          timeoutSeconds: options.timeoutSeconds,
-          signal: options.signal,
-        }),
-      runGitHub: () => waitForGitHubTargetEvent(options),
-    });
-    return {
-      ...res.value,
-      transport: res.transport,
-      ...(res.fallbackReason === undefined ? {} : { fallbackReason: res.fallbackReason }),
-    };
+async function readAfterWait<T>(
+  read: () => Promise<T>,
+): Promise<{ readonly value?: T; readonly statusError?: string }> {
+  try {
+    return { value: await read() };
+  } catch (error) {
+    if (error instanceof CloudDelegateError && error.code === "ABORTED") throw error;
+    return { statusError: error instanceof Error ? error.message : String(error) };
   }
-  const ghResult = await waitForGitHubTargetEvent(options);
-  return { ...ghResult, transport: "github" };
+}
+
+async function awaitRunCompletion(request: TargetWaitRequest): Promise<TargetWaitResult> {
+  const { github, repository, id: runId, timeoutSeconds, signal } = request;
+  const { run, ...waited } = await github.watchRun({ repository, runId, timeoutSeconds, signal });
+  if (!request.fetchStatusAfter || run === undefined) return waited;
+  if (waited.timedOut) return { ...waited, status: run };
+  const { value: jobs, statusError } = await readAfterWait(() =>
+    github.listRunJobs({ repository, runId }),
+  );
+  return jobs === undefined
+    ? { ...waited, status: run, statusError }
+    : { ...waited, status: { ...run, jobs } };
+}
+
+async function awaitPullRequestChange(
+  request: TargetWaitRequest & {
+    readonly resourceUrl: string;
+    readonly events: readonly string[] | undefined;
+  },
+): Promise<TargetWaitResult> {
+  const { github, repository, id: prNumber, resourceUrl, timeoutSeconds, signal } = request;
+  const events = resolvePrEvents(request.events);
+  const current = await github.getPrStatus({ repository, prNumber });
+  if (["MERGED", "CLOSED"].includes(current.state.toUpperCase())) {
+    return { timedOut: false, event: null, observedBy: "first-read", status: current };
+  }
+  const waited = await github.awaitEvent({ resourceUrl, events, timeoutSeconds, signal });
+  const observed: TargetWaitResult = waited.timedOut
+    ? waited
+    : { ...waited, observedBy: "live-event" };
+  if (!request.fetchStatusAfter) return observed;
+  const { value: status, statusError } = await readAfterWait(() =>
+    github.getPrStatus({ repository, prNumber }),
+  );
+  return { ...observed, status, statusError };
 }
 
 export function buildGitHubResourceUrl(
@@ -535,6 +520,7 @@ export function createCloudDelegateService(
       exec: options.exec,
       ghCommand: config.ghCommand,
       defaultTimeoutMs: config.defaultTimeoutMs,
+      runCheckIntervalSeconds: config.runCheckIntervalSeconds,
     });
   const consolePort: ConsolePort | undefined =
     options.console ??
@@ -693,61 +679,32 @@ export function createCloudDelegateService(
     },
 
     async awaitEvent(input) {
+      const { kind } = input;
       const repository = assertRepositoryAllowed(config, input.repository);
-      const id = assertPositiveInt(input.id, `${input.kind} id`);
+      const id = assertPositiveInt(input.id, `${kind} id`);
       const timeoutSeconds = resolveTimeoutSeconds(input.timeoutSeconds);
-      const resourceUrl = buildGitHubResourceUrl(repository, input.kind, id);
+      const resourceUrl = buildGitHubResourceUrl(repository, kind, id);
       const startedAt = Date.now();
-
-      const shouldPreCheck = input.preCheckTerminal ?? consolePort !== undefined;
-      if (shouldPreCheck) {
-        const current = await service.getStatus({ repository, kind: input.kind, id });
-        if (isTerminalStatus(current)) {
-          return {
-            repository,
-            kind: input.kind,
-            id,
-            resourceUrl,
-            timedOut: false,
-            elapsedMs: Math.max(0, Date.now() - startedAt),
-            timeoutSeconds,
-            event: { source: "pre-check", terminal: true },
-            status: current.status,
-          };
-        }
-      }
-
-      const waitResult = await waitForTargetEvent({
-        repository,
-        kind: input.kind,
-        id,
-        resourceUrl,
-        events: input.events,
-        timeoutSeconds,
-        signal: input.signal,
+      const request = {
         github,
-        consolePort,
-      });
-
-      const shouldFetchStatus = input.fetchStatusAfter ?? true;
-      const status = shouldFetchStatus
-        ? (await service.getStatus({ repository, kind: input.kind, id })).status
-        : undefined;
-
+        repository,
+        id,
+        timeoutSeconds,
+        fetchStatusAfter: input.fetchStatusAfter ?? true,
+        signal: input.signal,
+      };
+      const waited =
+        kind === "run"
+          ? await awaitRunCompletion(request)
+          : await awaitPullRequestChange({ ...request, resourceUrl, events: input.events });
       return {
         repository,
-        kind: input.kind,
+        kind,
         id,
         resourceUrl,
-        timedOut: waitResult.timedOut,
         elapsedMs: Math.max(0, Date.now() - startedAt),
         timeoutSeconds,
-        event: waitResult.event,
-        ...(waitResult.transport === undefined ? {} : { transport: waitResult.transport }),
-        ...(waitResult.fallbackReason === undefined
-          ? {}
-          : { fallbackReason: waitResult.fallbackReason }),
-        ...(status === undefined ? {} : { status }),
+        ...waited,
       };
     },
 

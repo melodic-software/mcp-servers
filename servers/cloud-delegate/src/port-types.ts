@@ -33,6 +33,12 @@ export interface ExecPort {
   ): Promise<ExecBinaryResult>;
 }
 
+export interface ClockPort {
+  now(): number;
+  /** Rejects with an `ABORTED` error when `signal` aborts. */
+  sleep(ms: number, signal?: AbortSignal | undefined): Promise<void>;
+}
+
 export type FetchPort = (url: string, init?: RequestInit) => Promise<Response>;
 
 interface DispatchWorkflowRequest {
@@ -78,17 +84,22 @@ export interface IssueStatusSummary {
   readonly subIssuesTruncated: boolean;
 }
 
-export interface RunStatusSummary {
+export interface RunSummary {
   readonly id: number;
   readonly name: string;
   readonly status: string;
   readonly conclusion: string | null;
   readonly htmlUrl: string;
-  readonly jobs: readonly {
-    readonly name: string;
-    readonly status: string;
-    readonly conclusion: string | null;
-  }[];
+}
+
+export interface RunJobSummary {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+}
+
+export interface RunStatusSummary extends RunSummary {
+  readonly jobs: readonly RunJobSummary[];
 }
 
 export interface PrStatusSummary {
@@ -116,11 +127,20 @@ interface AwaitEventRequest {
   readonly signal?: AbortSignal | undefined;
 }
 
-export interface AwaitEventResult {
+interface AwaitEventResult {
   readonly timedOut: boolean;
   readonly event: unknown;
-  readonly transport?: CloudDelegateTransport | undefined;
+}
+
+/** How a wait learned its answer: the state it first read, a live event, or a later check. */
+export type WaitObservation = "first-read" | "live-event" | "status-check";
+
+export interface RunWaitResult extends AwaitEventResult {
+  readonly observedBy?: WaitObservation | undefined;
+  /** Why live events were not used for a run that could have had them. */
   readonly fallbackReason?: string | undefined;
+  /** The last state read, or undefined if no read succeeded. */
+  readonly run?: RunSummary | undefined;
 }
 
 interface RepositoryMetadata {
@@ -189,7 +209,11 @@ export interface GitHubPort {
     readonly runId: number;
     readonly timeoutSeconds: number;
     readonly signal?: AbortSignal | undefined;
-  }): Promise<AwaitEventResult>;
+  }): Promise<RunWaitResult>;
+  listRunJobs(request: {
+    readonly repository: string;
+    readonly runId: number;
+  }): Promise<readonly RunJobSummary[]>;
   cancelRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
   deleteRun(request: { readonly repository: string; readonly runId: number }): Promise<void>;
 }
@@ -208,11 +232,4 @@ export interface ConsolePort {
     readonly artifactId: number;
     readonly entry?: string | undefined;
   }): Promise<string>;
-  awaitConsoleEvent(request: {
-    readonly repository: string;
-    readonly kind: "issue" | "pr" | "run";
-    readonly id: number;
-    readonly timeoutSeconds: number;
-    readonly signal?: AbortSignal | undefined;
-  }): Promise<AwaitEventResult>;
 }
