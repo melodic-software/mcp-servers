@@ -468,6 +468,96 @@ describe("host-inspect-cli", () => {
     ]);
   });
 
+  it("resolves flat and chezmoi worktrees deterministically via origin repoSlug with zero omitted warnings", async () => {
+    const flatExec: ExecPort = {
+      async execFile() {
+        return {
+          stdout: [
+            "===REPO===\t/srv/worktrees/control-hub-ci-win\t1\tok\tfeat/ci-win\t\t1\t0\t2\t\tacme/control-hub",
+            "===REPO===\t/srv/worktrees/dotfiles-ci-win\t1\tok\tfeat/dots\t\t0\t0\t1\t\tacme/dotfiles",
+            "",
+          ].join("\n"),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+
+    const flatCap = captureIo();
+    assert.equal(
+      await runCli(
+        [
+          "workspaces",
+          "--format",
+          "preflight-v1",
+          "--target",
+          "dev-wsl",
+          "--repo-slug",
+          "acme/control-hub",
+        ],
+        { config: sampleConfig(), exec: flatExec, io: flatCap.io },
+      ),
+      0,
+    );
+    const flatOut = JSON.parse(flatCap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.equal(flatOut.failures.length, 0);
+    assert.equal(flatOut.workspaces.length, 1);
+    assert.equal(flatOut.workspaces[0]?.path, "/srv/worktrees/control-hub-ci-win");
+    assert.equal(flatOut.workspaces[0]?.repoSlug, "acme/control-hub");
+
+    const slashExec: ExecPort = {
+      async execFile() {
+        return {
+          stdout: "===REPO===\t/srv/worktrees/widget/feat/demo\t1\tok\tfeat/demo\t\t0\t0\t1\t\t\n",
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+    const slashBranchCap = captureIo();
+    assert.equal(
+      await runCli(
+        [
+          "workspaces",
+          "--format",
+          "preflight-v1",
+          "--target",
+          "dev-wsl",
+          "--repo-slug",
+          "acme/widget",
+        ],
+        { config: sampleConfig(), exec: slashExec, io: slashBranchCap.io },
+      ),
+      0,
+    );
+    const slashOut = JSON.parse(slashBranchCap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.equal(slashOut.failures.length, 0);
+    assert.equal(slashOut.workspaces.length, 1);
+    assert.equal(slashOut.workspaces[0]?.path, "/srv/worktrees/widget/feat/demo");
+  });
+
+  it("rejects malformed --repo-slug values with exit code 2", async () => {
+    for (const badSlug of [
+      "widget",
+      "github.com/acme/widget",
+      "-acme/widget",
+      "acme/-widget",
+      "--include-clean",
+      "acme/..",
+      "acme/wid get",
+    ]) {
+      const cap = captureIo();
+      const code = await runCli(["workspaces", "--repo-slug", badSlug], {
+        config: sampleConfig(),
+        io: cap.io,
+      });
+      assert.equal(code, 2, `Expected exit 2 for --repo-slug ${badSlug}`);
+      assert.match(cap.getStderr(), /Invalid --repo-slug/);
+    }
+  });
+
   it("returns exit 1 when an unknown --target is requested", async () => {
     const cap = captureIo();
     const code = await runCli(["workspaces", "--target", "does-not-exist"], {

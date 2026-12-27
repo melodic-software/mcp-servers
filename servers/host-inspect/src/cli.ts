@@ -6,6 +6,7 @@ import {
   type TargetConfig,
 } from "./config.ts";
 import { type ExecPort, nodeExecPort } from "./exec.ts";
+import { isValidRepoSlug } from "./probes/repo-slug.ts";
 import { type GitWorkspacesResult, probeGitWorkspaces } from "./probes/workspaces.ts";
 
 export const CLI_VERSION = "0.1.0";
@@ -250,6 +251,17 @@ function hasConsecutivePair(segments: readonly string[], first: string, second: 
   return false;
 }
 
+function parseRepoSlugFlag(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!isValidRepoSlug(trimmed)) {
+    throw new CliUsageError(
+      `Invalid --repo-slug "${raw}": expected "<owner>/<repo>" with segments matching [A-Za-z0-9._-]+ and not starting with "-".`,
+    );
+  }
+  return trimmed;
+}
+
 function classifyWorktreeSegments(
   segments: readonly string[],
   repoName: string,
@@ -257,7 +269,7 @@ function classifyWorktreeSegments(
   if (segments.length === 2) {
     return segments[0] === repoName ? "match" : "mismatch";
   }
-  if (segments.length === 1) {
+  if (segments.length >= 1) {
     return segments[0] === repoName ? "match" : "underivable";
   }
   return "underivable";
@@ -369,7 +381,7 @@ function filterSingleTargetWorkspaces(
   let omittedUnderivableCount = 0;
 
   for (const ws of result.workspaces) {
-    const repoSlug = deriveRepoSlugFromPath(ws.path);
+    const repoSlug = ws.repoSlug ?? deriveRepoSlugFromPath(ws.path);
     if (hasFilter) {
       const verdict = classifyRepoSlugMatch(ws.path, repoSlug, repoSlugFilter, configuredRoots);
       if (verdict === "mismatch") continue;
@@ -528,7 +540,7 @@ async function runWorkspacesCommand(
   const maxRepos = parseBoundedInt(flags.singles.get("max-repos"), "max-repos", 1, 500);
   const timeoutMs = parseBoundedInt(flags.singles.get("timeout-ms"), "timeout-ms", 1000, 60000);
   const targetName = flags.singles.get("target");
-  const repoSlug = flags.singles.get("repo-slug");
+  const repoSlug = parseRepoSlugFlag(flags.singles.get("repo-slug"));
   const includeClean = flags.booleans.has("include-clean");
 
   const targets = selectTargets(config, targetName, timeoutMs);
