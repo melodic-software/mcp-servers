@@ -1,0 +1,14 @@
+# Fail closed when registering remote writes on harnesses without verified approval
+
+First-party servers here (`sql-server`, `miro`, and `cloud-delegate`) can mutate remote databases, boards, or cloud workflows, where unattended writes risk data loss. Because an MCP server cannot verify that its host prompted a person before calling a tool, mutating tools declare `_meta["anthropic/requiresUserInteraction"]` and `packages/harness-registrar` refuses remote-write registrations on unverified harnesses unless the caller passes an explicit override. Today only [Claude Code](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool) is verified to enforce that prompt on every call.
+
+## Considered options
+
+- **Register everywhere and warn in documentation:** a harness ignoring the flag silently mutates remote state without confirmation.
+- **Vary `tools/list` per connected harness:** the [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities) forbids connection-dependent tool lists, and hiding a tool from discovery does not enforce access control.
+- **Gate writes on `clientInfo.name` inside the server:** clients self-report that string, making it at most an optional heuristic, never a security boundary.
+
+## Consequences
+
+- Read-only registrations and local-only SQL Server write registrations work across every harness; verifying another harness requires proof of unskippable per-call approval.
+- Revisit this boundary when MCP 2026-07-28 Elicitation or host controls such as Codex `approval_mode` achieve verified per-call enforcement.

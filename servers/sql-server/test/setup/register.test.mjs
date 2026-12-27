@@ -134,7 +134,7 @@ describe("multi-harness registration delegation via @melodic-software/harness-re
     }
   });
 
-  it("allows local: true write registrations across all four harnesses (ADR 0002)", async () => {
+  it("allows local: true write registrations across all four harnesses (ADR 0003)", async () => {
     const configPath = writeConfigFile("local-write.json", localWriteConfig);
     const built = descriptorFromConfig({
       config: localWriteConfig,

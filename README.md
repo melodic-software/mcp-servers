@@ -10,7 +10,7 @@ Security-hardened read/write/script MCP server for SQL Server and Azure SQL Data
 
 - Built-in JSON-RPC stdio server supporting MCP `2026-07-28` and `2025-11-25` (without `@modelcontextprotocol/sdk`), exposing ten fixed tools over a read-only database principal by default with an opt-in write and script tier.
 - Bundles four SEP-2640 usage skills (`choose-environment`, `query-safely`, `write-rows`, and `run-scripts`) loaded via `@melodic-software/mcp-skills`.
-- Multi-harness setup (`servers/sql-server/skills/setup/scripts/register.mjs`) backed by `@melodic-software/harness-registrar`, enforcing [ADR 0002](docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md) cross-harness write safety.
+- Multi-harness setup (`servers/sql-server/skills/setup/scripts/register.mjs`) backed by `@melodic-software/harness-registrar`, enforcing [ADR 0003](docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md) cross-harness write safety.
 
 ### `@melodic-software/miro-mcp` (`servers/miro`)
 
@@ -33,7 +33,7 @@ Pull-on-demand, read-only local, SSH, and WSL-interop host inspection MCP server
 Harness- and vendor-agnostic cloud workflow delegation CLI (`cloud-delegate`) and MCP server (`cloud-delegate-mcp`) ([README](servers/cloud-delegate/README.md)):
 
 - Single-source core enforcing explicit repository/workflow allowlists, loopback-only optional console integration, native GitHub Sub-Issue linking, unified Issue/PR/Run artifact reads, and event-driven waiting (`gh event listen`, zero polling).
-- Read-only by default (5 inspection/event/artifact tools); mutating dispatch, issue delegation, and run cancellation/deletion tools require explicit `--allow-dispatch` / `CLOUD_DELEGATE_ALLOW_DISPATCH=true` opt-in and declare ADR 0002 `requiresInteractiveApproval: true`.
+- Read-only by default (5 inspection/event/artifact tools); mutating dispatch, issue delegation, and run cancellation/deletion tools require explicit `--allow-dispatch` / `CLOUD_DELEGATE_ALLOW_DISPATCH=true` opt-in and declare ADR 0003 `requiresInteractiveApproval: true`.
 - Bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://cloud-delegation/SKILL.md` + `io.modelcontextprotocol/skills`).
 
 ## Packages
@@ -87,7 +87,7 @@ node packages/harness-registrar/dist/bin.js register \
   -- npx -y @melodic-software/miro-mcp
 
 # Register miro-mcp for Antigravity as a toggleable local plugin (dry-run;
-# Miro exposes remote write/delete tools, so non-Claude harnesses require explicit ADR 0002 opt-in)
+# Miro exposes remote write/delete tools, so non-Claude harnesses require explicit ADR 0003 opt-in)
 node packages/harness-registrar/dist/bin.js register \
   --harness antigravity \
   --mode plugin \
@@ -118,8 +118,9 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
 
 ## Architecture Decision Records
 
-- [ADR 0001: Keep servers independent of any AI coding tool, and register them through one adapter per tool](docs/adr/0001-vendor-agnostic-mcp-workspace-and-harness-seams.md)
-- [ADR 0002: Bound reads by database grants, and refuse remote writes on tools not proven to ask a person each time](docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md)
+- [ADR 0001: Keep servers independent of any AI coding tool, and isolate registration in adapters](docs/adr/0001-vendor-agnostic-mcp-workspace-and-harness-seams.md)
+- [ADR 0002: Enforce SQL Server read-only access through database login grants](docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md)
+- [ADR 0003: Fail closed when registering remote writes on harnesses without verified approval](docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md)
 
 ## License
 

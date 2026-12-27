@@ -190,7 +190,7 @@ describe("createMiroServer", () => {
 });
 
 describe("createMiroDescriptor", () => {
-  it("builds a default stdio descriptor using harness-registrar with ADR 0002 approval", () => {
+  it("builds a default stdio descriptor using harness-registrar with ADR 0003 approval", () => {
     const descriptor = createMiroDescriptor();
     assert.equal(descriptor.name, "miro");
     assert.ok(descriptor.transport.kind === "stdio");
@@ -200,7 +200,7 @@ describe("createMiroDescriptor", () => {
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
   });
 
-  it("describes HTTP and stdio transports with the same metadata and ADR 0002 capabilities", () => {
+  it("describes HTTP and stdio transports with the same metadata and ADR 0003 capabilities", () => {
     const shared = {
       name: "miro",
       description:

@@ -2,7 +2,7 @@
 
 Vendor-agnostic MCP server for SQL Server and Azure SQL Database: read-only by default under a
 read-only database principal, with an opt-in write tier guarded by per-call human approval
-([ADR 0002](../../docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md)).
+([ADR 0002](../../docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md), [ADR 0003](../../docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md)).
 
 This package ships the versioned config schema, its loader, the single-statement reject list, the
 stdio MCP server with its ten fixed tools, the `tedious` executor, four SEP-2640 usage skills
@@ -80,7 +80,7 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
   --wrapper "my-secret-launcher --profile db-ro --" --no-env-forward --dry-run
 ```
 
-### Cross-harness write safety (ADR 0002)
+### Cross-harness write safety (ADR 0003)
 
 - Read-only registrations (no `--write`) and write registrations where every write-enabled
   environment declares `local: true` set `requiresInteractiveApproval: false` and register cleanly
