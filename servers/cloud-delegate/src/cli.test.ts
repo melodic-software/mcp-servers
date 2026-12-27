@@ -92,8 +92,11 @@ function createFakeGitHubPort(
     async watchRun(req) {
       return {
         timedOut: Boolean(options.timedOut),
-        event: options.timedOut ? null : { source: "gh-run-watch", runId: req.runId },
+        event: options.timedOut ? null : { source: "run-status-check", runId: req.runId },
       };
+    },
+    async listRunJobs() {
+      return [];
     },
     async cancelRun() {},
     async deleteRun() {},
@@ -232,6 +235,25 @@ describe("cloud-delegate CLI", () => {
       0,
     );
     assert.equal(JSON.parse(okDelete).deleted, true);
+  });
+
+  it("rejects awaiting an issue as a usage error", async () => {
+    let stderr = "";
+    const code = await runCli(
+      ["await", "--repo", "acme/demo-app", "--kind", "issue", "--id", "9"],
+      {
+        config: TEST_CONFIG,
+        github: createFakeGitHubPort(),
+        io: {
+          stdout: () => {},
+          stderr: (t) => {
+            stderr += t;
+          },
+        },
+      },
+    );
+    assert.equal(code, 2);
+    assert.match(stderr, /Issues cannot be awaited/);
   });
 
   it("reads --body-file through injected fs/io ports without touching the real filesystem", async () => {

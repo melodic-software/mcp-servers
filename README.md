@@ -32,7 +32,7 @@ Pull-on-demand, read-only local, SSH, and WSL-interop host inspection MCP server
 
 Harness- and vendor-agnostic cloud workflow delegation CLI (`cloud-delegate`) and MCP server (`cloud-delegate-mcp`) ([README](servers/cloud-delegate/README.md)):
 
-- Single-source core enforcing explicit repository/workflow allowlists, loopback-only optional console integration, native GitHub Sub-Issue linking, unified Issue/PR/Run artifact reads, and event-driven waiting (`gh event listen`, zero polling).
+- Single-source core enforcing explicit repository/workflow allowlists, loopback-only optional console integration, native GitHub Sub-Issue linking, unified Issue/PR/Run artifact reads, and waiting that prefers live events (`gh event listen`).
 - Read-only by default (5 inspection/event/artifact tools); mutating dispatch, issue delegation, and run cancellation/deletion tools require explicit `--allow-dispatch` / `CLOUD_DELEGATE_DISPATCH_ENABLED=true` opt-in and declare ADR 0003 `requiresInteractiveApproval: true`.
 - Bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk` (`skill://cloud-delegation/SKILL.md` + `io.modelcontextprotocol/skills`).
 

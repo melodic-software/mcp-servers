@@ -7,6 +7,7 @@ import {
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
 import {
+  type AwaitableTargetKind,
   type CloudDelegateService,
   type CloudTargetKind,
   createCloudDelegateService,
@@ -61,7 +62,7 @@ Commands:
                  [--context-repo <o/r> ...] [--prefetch-url <https-url> ...]
                  [--no-issue-number-input] [--issue-number-key <key>]
   status         --repo <o/r> --kind <issue|pr|run> --id <num>
-  await          --repo <o/r> --kind <issue|pr|run> --id <num>
+  await          --repo <o/r> --kind <pr|run> --id <num>
                  [--event <name> ...] [--timeout <sec>] [--no-status] [--fail-on-timeout]
   artifacts      --repo <o/r> --kind <issue|pr|run> --id <num>
   fetch-artifact --repo <o/r> --kind <issue|pr|run> --id <num> --artifact <num> [--entry <path>] [--max-chars <num>]
@@ -271,6 +272,14 @@ function requireKind(flags: ParsedFlags): CloudTargetKind {
   return kind;
 }
 
+function requireAwaitableKind(flags: ParsedFlags): AwaitableTargetKind {
+  const kind = requireKind(flags);
+  if (kind === "issue") {
+    throw new CloudDelegateError("USAGE", "Issues cannot be awaited: use --kind pr or run.");
+  }
+  return kind;
+}
+
 function parseKeyValuePairs(pairs: readonly string[] | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (pairs === undefined) return out;
@@ -396,7 +405,7 @@ async function executeCommand(
       const timeoutRaw = flags.singles.get("timeout");
       const waited = await service.awaitEvent({
         repository: requireString(flags, "repo"),
-        kind: requireKind(flags),
+        kind: requireAwaitableKind(flags),
         id: parseIntFlag(requireString(flags, "id"), "id"),
         events: flags.multis.get("event"),
         timeoutSeconds: timeoutRaw === undefined ? undefined : parseIntFlag(timeoutRaw, "timeout"),

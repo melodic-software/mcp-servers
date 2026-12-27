@@ -4,7 +4,7 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 
 ## Design
 
-- **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, paginated workflow run job/artifact reads, unified Issue/PR/Run artifact discovery, and **event-driven waiting** (terminal pre-check, live console SSE `/api/events` when configured, `gh event listen` CloudEvents for PRs, and `gh run watch` for workflow runs — zero JS polling loops).
+- **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, paginated workflow run job/artifact reads, unified Issue/PR/Run artifact discovery, and waiting without a caller-side loop (see [Waiting](#waiting)).
 - **Thin JSON CLI (`cloud-delegate`):** emits structured JSON to stdout, structured `{ code, error, hint }` diagnostics to stderr, distinct exit codes (`0` OK, `1` runtime/policy error, `2` usage error, `124` `--fail-on-timeout`, `130` aborted via `SIGINT`/`SIGTERM`), and `--version`.
 - **Thin MCP server (`cloud-delegate-mcp`):** wraps the same core with zero duplicated logic, fail-fast startup config validation, request cancellation forwarding, and bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`.
 - **Read-only by default (ADR 0003):**
@@ -15,9 +15,9 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 
 ## Prerequisites
 
-- **Standard `gh` CLI** (authenticated): required for workflow dispatch, issue/PR/run status, `gh run watch`, native Sub-Issues GraphQL mutations, and run cancel/delete.
+- **Standard `gh` CLI** (authenticated): required for workflow dispatch, issue/PR/run status, native Sub-Issues GraphQL mutations, and run cancel/delete.
 - **Optional GitHub CLI preview/extension capabilities** (actionable errors are returned when absent):
-  - `await --kind pr`: requires GitHub CLI `gh event listen` (GitHub event subscriptions preview), or configure loopback `consoleUrl` to subscribe via console SSE `/api/events`.
+  - `await --kind pr`: requires GitHub CLI `gh event listen` (GitHub event subscriptions preview).
   - `artifacts` / `fetch-artifact` with `--kind issue`: requires GitHub CLI with `gh issue artifact` support.
   - `artifacts` / `fetch-artifact` with `--kind pr`: requires the `github/gh-pr-artifact` extension (`gh extension install github/gh-pr-artifact`).
 
@@ -35,13 +35,27 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
   ],
   "consoleUrl": "http://127.0.0.1:43110",
   "ghCommand": "gh",
-  "defaultTimeoutMs": 30000
+  "defaultTimeoutMs": 30000,
+  "runCheckIntervalSeconds": 30
 }
 ```
 
+- `runCheckIntervalSeconds` (5–300, default 30) spaces the status checks described under [Waiting](#waiting).
 - `allowedWorkflows` defaults to `[]` (fail-closed) when omitted or set to `[]`, gating explicit workflow dispatches (`dispatch` and `delegate --workflow`). Note that `delegate --trigger-label` applies repository labels to the created issue and is not gated by `allowedWorkflows`.
-- `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, SSE event waits, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
+- `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
 - When no config file exists at the default path, the server starts cleanly with an empty allowlist (all repo-scoped calls fail closed). If an explicit `CLOUD_DELEGATE_CONFIG` or `--config` path is missing or invalid, startup fails immediately.
+
+## Waiting
+
+`await_cloud_event` and `cloud-delegate await` accept pull requests and workflow runs. Issues are refused, because no source reports their changes.
+
+- **Pull requests:** live events from `gh event listen`. A pull request that is already merged or closed returns at once. GitHub does not replay events, so one sent while the listener is still connecting can be missed until the timeout.
+- **Runs linked to a pull request:** the same live events, plus a re-read every 90 seconds in case one was missed.
+- **Other runs, or when events are unavailable:** a conditional status check every `runCheckIntervalSeconds`. An unchanged response is free, but an active run changes often, so expect most checks to count against the hourly limit.
+
+The result says how the change was seen (`observedBy`) and, if live events failed, why (`fallbackReason`). If the wait finished but the follow-up read failed, `statusError` holds the reason. A wait stops with an error if GitHub's rate limit would outlast it.
+
+Set your harness's tool timeout above the longest wait you use, because some stop a tool call after 60 seconds by default.
 
 ## CLI Examples
 

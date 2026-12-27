@@ -161,7 +161,7 @@ export function formatGhFailure(args: readonly string[], detail: string): CloudD
     return new CloudDelegateError(
       "PRECONDITION_FAILED",
       `gh event listen is unavailable (${detail}).`,
-      "Enable GitHub CLI event subscriptions preview or configure loopback consoleUrl for SSE /api/events.",
+      "Enable the GitHub CLI event subscriptions preview for this account.",
     );
   }
   if (args[0] === "issue" && args[1] === "artifact" && lower.includes("unknown command")) {
