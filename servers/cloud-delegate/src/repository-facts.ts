@@ -42,12 +42,15 @@ function parseRepositoryFacts(raw: string, repository: string): RepositoryFacts 
   if (parsed.data.repository.toLowerCase() !== repository.toLowerCase()) {
     throw new CloudDelegateError(
       "UPSTREAM_FAILED",
-      `Expected facts about ${repository}, but ${FACTS_SOURCE} described ${parsed.data.repository}.`,
+      `Expected facts about ${repository}, but ${FACTS_SOURCE} described another repository.`,
+      undefined,
+      { cause: parsed.data.repository },
     );
   }
   return parsed.data;
 }
 
+/** Error messages reach the caller. Raw command output goes only in the error's `cause`. */
 export async function readRepositoryFacts(options: {
   readonly repository: string;
   readonly command: readonly string[] | undefined;
@@ -68,8 +71,12 @@ export async function readRepositoryFacts(options: {
     );
   }
   if (result.exitCode !== 0) {
-    const detail = result.stderr.trim() || `exit code ${result.exitCode}`;
-    throw new CloudDelegateError("UPSTREAM_FAILED", `Failed to run ${FACTS_SOURCE}: ${detail}`);
+    throw new CloudDelegateError(
+      "UPSTREAM_FAILED",
+      `Failed to run ${FACTS_SOURCE}: exit code ${result.exitCode}.`,
+      undefined,
+      { cause: result.stderr.trim() || undefined },
+    );
   }
   return parseRepositoryFacts(result.stdout, options.repository);
 }

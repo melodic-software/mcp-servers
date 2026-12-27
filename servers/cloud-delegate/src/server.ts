@@ -9,12 +9,10 @@ import { z } from "zod";
 import {
   ALLOW_DELETE_OPTION,
   ALLOW_DISPATCH_OPTION,
-  type ConfigEnvPort,
-  type ConfigFsPort,
   isDeleteEnabledFromEnv,
   isDispatchEnabledFromEnv,
-  loadCloudDelegateConfig,
   type ResolvedCloudDelegateConfig,
+  type WarningPort,
 } from "./config.ts";
 import {
   type CloudDelegateService,
@@ -109,12 +107,10 @@ const START_TOOLS: readonly {
 ]);
 
 export interface CreateCloudDelegateServerOptions {
+  /** Decides both the registered tools and every answer. Load a file with `loadCloudDelegateConfig`. */
+  readonly config: ResolvedCloudDelegateConfig;
   readonly allowDispatch?: boolean | undefined;
   readonly allowDelete?: boolean | undefined;
-  readonly config?: ResolvedCloudDelegateConfig | undefined;
-  readonly configPath?: string | undefined;
-  readonly fs?: ConfigFsPort | undefined;
-  readonly env?: ConfigEnvPort | undefined;
   readonly github?: GitHubPort | undefined;
   readonly console?: ConsolePort | undefined;
   readonly exec?: ExecPort | undefined;
@@ -122,12 +118,10 @@ export interface CreateCloudDelegateServerOptions {
   readonly skillsDir?: string | undefined;
   readonly skillCatalog?: SkillCatalog | undefined;
   readonly enableSkillsExtension?: boolean | undefined;
-  readonly log?: ((line: string) => void) | undefined;
+  readonly log?: WarningPort | undefined;
 }
 
-export function createCloudDelegateServer(
-  options: CreateCloudDelegateServerOptions = {},
-): McpServer {
+export function createCloudDelegateServer(options: CreateCloudDelegateServerOptions): McpServer {
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     { instructions: SERVER_INSTRUCTIONS },
@@ -136,29 +130,20 @@ export function createCloudDelegateServer(
   const allowDispatch = Boolean(options.allowDispatch);
   const allowDelete = Boolean(options.allowDelete);
 
-  const resolveService = async (): Promise<CloudDelegateService> => {
-    const config =
-      options.config ??
-      (await loadCloudDelegateConfig({
-        configPath: options.configPath,
-        fs: options.fs,
-        env: options.env,
-        warn: options.log,
-      }));
-    return createCloudDelegateService({
-      config,
-      allowDispatch,
-      allowDelete,
-      github: options.github,
-      console: options.console,
-      exec: options.exec,
-      fetchImpl: options.fetchImpl,
-    });
-  };
+  const { config, log = writeStderr } = options;
+  const service = createCloudDelegateService({
+    config,
+    allowDispatch,
+    allowDelete,
+    github: options.github,
+    console: options.console,
+    exec: options.exec,
+    fetchImpl: options.fetchImpl,
+    log,
+  });
 
   const runTool = async (fn: (service: CloudDelegateService) => Promise<unknown> | unknown) => {
     try {
-      const service = await resolveService();
       return jsonResponse(await fn(service));
     } catch (error) {
       return errorResponse(formatDiagnosticError(error));
@@ -188,7 +173,7 @@ export function createCloudDelegateServer(
   );
 
   for (const { kind, name, description } of START_TOOLS) {
-    if (options.config?.[kind] === undefined) continue;
+    if (config[kind] === undefined) continue;
     server.registerTool(
       name,
       {
@@ -198,7 +183,9 @@ export function createCloudDelegateServer(
           task: z
             .string()
             .describe(`What the agent must do, in 1 to ${MAX_PROMPT_CHARS} characters.`),
-          contextRepos: ContextReposSchema,
+          contextRepos: ContextReposSchema.describe(
+            "Optional read-only context repositories. Each needs the same owner and must be allowlisted.",
+          ),
         },
         annotations: DISPATCH_ANNOTATIONS,
       },
@@ -445,7 +432,7 @@ export function createCloudDelegateServer(
   const catalog =
     options.skillCatalog ??
     loadSkillCatalog(options.skillsDir ?? DEFAULT_SKILLS_DIR, {
-      log: options.log ?? writeStderr,
+      log,
       logPrefix: SERVER_NAME,
     });
 

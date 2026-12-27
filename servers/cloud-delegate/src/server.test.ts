@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { SKILLS_EXTENSION_ID } from "@melodic-software/mcp-skills";
 import { z } from "zod";
 
-import type { ResolvedCloudDelegateConfig } from "./config.ts";
+import { loadCloudDelegateConfig, type ResolvedCloudDelegateConfig } from "./config.ts";
 import {
   type CreateCloudDelegateServerOptions,
   createCloudDelegateDescriptor,
@@ -13,6 +13,7 @@ import {
 import {
   STARTED_RUN,
   TEST_CONFIG,
+  TEST_CONTEXT_REPOSITORY,
   TEST_REF,
   TEST_REPOSITORY,
   TEST_RUN_ID,
@@ -40,7 +41,7 @@ const FIXED_MODE_CONFIG: ResolvedCloudDelegateConfig = {
 const READONLY_TOOL = "start_readonly_cloud_run";
 const DRAFT_PR_TOOL = "start_draft_pr_cloud_run";
 
-async function connectServer(opts: CreateCloudDelegateServerOptions) {
+async function connectServer(opts: Partial<CreateCloudDelegateServerOptions>) {
   const logs: string[] = [];
   const connection = await connectCloudDelegate({
     config: TEST_CONFIG,
@@ -181,6 +182,37 @@ describe("createCloudDelegateServer", () => {
     }
   });
 
+  it("registers a start tool from a loaded file exactly when describe finds it enabled", async () => {
+    const { workflow } = FIXED_MODE_CONFIG.readonlyRun ?? {};
+    const file = { repositories: [TEST_REPOSITORY], readonlyRun: { workflow }, apiReserve: 0 };
+    const config = await loadCloudDelegateConfig({
+      configPath: TEST_CONFIG.configPath,
+      fs: { readFile: async () => JSON.stringify(file) },
+    });
+    const { client, close } = await connectServer({ config });
+    try {
+      const { tools } = await client.listTools();
+      const described = parseToolJson<Record<string, { readonly reasons?: readonly unknown[] }>>(
+        await client.callTool({
+          name: "describe_cloud_target",
+          arguments: { repository: TEST_REPOSITORY },
+        }),
+      );
+      for (const [name, run] of [
+        [READONLY_TOOL, described.readonlyRun],
+        [DRAFT_PR_TOOL, described.draftPrRun],
+      ] as const) {
+        assert.equal(
+          tools.some((tool) => tool.name === name),
+          !JSON.stringify(run?.reasons).includes("NOT_ENABLED"),
+        );
+      }
+      assert.ok(tools.some((tool) => tool.name === READONLY_TOOL));
+    } finally {
+      await close();
+    }
+  });
+
   it("keeps each start tool in its own mode when a caller sends mode, inputs, workflow, ref or kind", async () => {
     const modes = [
       { name: READONLY_TOOL, mode: "readonly", other: "draft-pr" },
@@ -264,14 +296,14 @@ describe("createCloudDelegateServer", () => {
         arguments: {
           repository: "acme/demo-app",
           workflow: "on-ad-hoc-agent.yml",
-          contextRepos: ["acme/lib-a"],
+          contextRepos: [TEST_CONTEXT_REPOSITORY],
           prefetchUrls: ["https://docs.github.com/en/actions"],
         },
       });
       assert.equal(res.isError, undefined);
       assert.equal(
         calls.at(-1),
-        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}@${TEST_REF}:{"context_repos":"acme/lib-a","context_repo_ids":"1001","prefetch_urls":"https://docs.github.com/en/actions"}`,
+        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}@${TEST_REF}:{"context_repos":"${TEST_CONTEXT_REPOSITORY}","context_repo_ids":"1001","prefetch_urls":"https://docs.github.com/en/actions"}`,
       );
     } finally {
       await close();

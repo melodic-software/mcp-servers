@@ -8,6 +8,7 @@ import type { ResolvedCloudDelegateConfig } from "./config.ts";
 import {
   STARTED_RUN,
   TEST_CONFIG,
+  TEST_CONTEXT_REPOSITORY,
   TEST_REF,
   TEST_REPOSITORY,
   TEST_WORKFLOW,
@@ -22,6 +23,7 @@ const SERVER_PATH = fileURLToPath(new URL("./server.ts", import.meta.url));
 const FIXED_MODE = { workflow: TEST_WORKFLOW, maxActivePerRepository: 1 };
 const CONFIG: ResolvedCloudDelegateConfig = {
   ...TEST_CONFIG,
+  repositories: [TEST_REPOSITORY, TEST_CONTEXT_REPOSITORY],
   apiReserve: 500,
   factsCommand: ["facts"],
   readonlyRun: FIXED_MODE,
@@ -47,7 +49,6 @@ interface Answer {
 
 const START_INPUT = { repository: TEST_REPOSITORY, task: "Look around" };
 const START_ARGV = ["--repo", TEST_REPOSITORY, "--task", "Look around"];
-const CONTEXT_REPO = "acme/lib-a";
 
 const SCENARIOS: readonly Scenario[] = [
   {
@@ -62,8 +63,8 @@ const SCENARIOS: readonly Scenario[] = [
     name: "a read-only start that names a context repository where they are off",
     facts: { crossRepositoryRead: false },
     tool: "start_readonly_cloud_run",
-    input: { ...START_INPUT, contextRepos: [CONTEXT_REPO] },
-    argv: ["start-readonly", ...START_ARGV, "--context-repo", CONTEXT_REPO],
+    input: { ...START_INPUT, contextRepos: [TEST_CONTEXT_REPOSITORY] },
+    argv: ["start-readonly", ...START_ARGV, "--context-repo", TEST_CONTEXT_REPOSITORY],
     expected: ["CONTEXT_REPOSITORIES_OFF"],
   },
   {
@@ -164,6 +165,42 @@ describe("refusals over MCP and the CLI", () => {
     });
   }
 
+  it("keeps the raw cause of a failed read in the server log and out of both answers", async () => {
+    const localDetail = "Command failed: /srv/tools/facts --key local-only";
+    const argv = ["start-draft-pr", ...START_ARGV];
+    const options = {
+      config: CONFIG,
+      github: createFakeGitHub().port,
+      exec: createFactsExec({ exitCode: 3, stderr: localDetail }).exec,
+    };
+    const logs: string[] = [];
+    const { client, close } = await connectCloudDelegate({
+      ...options,
+      log: (line) => logs.push(line),
+    });
+    try {
+      const result = await client.callTool({
+        name: "start_draft_pr_cloud_run",
+        arguments: START_INPUT,
+      });
+      const overMcp = JSON.stringify(parseToolJson(result));
+      let overCli = "";
+      const io = {
+        stdout: () => {},
+        stderr: (text: string) => {
+          overCli += text;
+        },
+      };
+      assert.equal(await runCli(argv, { ...options, io }), 1);
+      assert.equal(overCli.trim(), overMcp);
+      assert.match(overMcp, /exit code 3/);
+      assert.equal(overMcp.includes(localDetail), false);
+      assert.ok(logs.join("").includes(localDetail));
+    } finally {
+      await close();
+    }
+  });
+
   it("describes a target with the same answer", async () => {
     const scenario: Scenario = {
       name: "describe",
@@ -192,8 +229,8 @@ describe("accepted starts over MCP and the CLI", () => {
       const scenario: Scenario = {
         name: command,
         tool,
-        input: { ...START_INPUT, contextRepos: [CONTEXT_REPO] },
-        argv: [command, ...START_ARGV, "--context-repo", CONTEXT_REPO],
+        input: { ...START_INPUT, contextRepos: [TEST_CONTEXT_REPOSITORY] },
+        argv: [command, ...START_ARGV, "--context-repo", TEST_CONTEXT_REPOSITORY],
         expected: [],
       };
       const overMcp = await callOverMcp(scenario);
@@ -203,7 +240,7 @@ describe("accepted starts over MCP and the CLI", () => {
       assert.deepEqual(overCli.answer, STARTED_RUN);
       assert.equal(
         overCli.calls.at(-1),
-        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}@${TEST_REF}:{"task_instructions":"${START_INPUT.task}","context_repos":"${CONTEXT_REPO}","context_repo_ids":"1001","mode":"${mode}"}`,
+        `gh.dispatch:${TEST_REPOSITORY}:${TEST_WORKFLOW}@${TEST_REF}:{"task_instructions":"${START_INPUT.task}","context_repos":"${TEST_CONTEXT_REPOSITORY}","context_repo_ids":"1001","mode":"${mode}"}`,
       );
     });
   }

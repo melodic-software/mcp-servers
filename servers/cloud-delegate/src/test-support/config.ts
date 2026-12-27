@@ -1,6 +1,7 @@
 import type { ResolvedCloudDelegateConfig } from "../config.ts";
 
 export const TEST_REPOSITORY = "acme/demo-app";
+export const TEST_CONTEXT_REPOSITORY = "acme/lib-a";
 export const TEST_WORKFLOW = "on-ad-hoc-agent.yml";
 export const TEST_REF = "main";
 export const TEST_RUN_ID = 4001;

@@ -7,6 +7,7 @@ import type { ConsolePort } from "./port-types.ts";
 import {
   STARTED_RUN,
   TEST_CONFIG,
+  TEST_CONTEXT_REPOSITORY,
   TEST_REF,
   TEST_REPOSITORY,
   TEST_WORKFLOW,
@@ -16,6 +17,7 @@ import { createFakeGitHub } from "./test-support/github-port.ts";
 
 const CONFIG: ResolvedCloudDelegateConfig = {
   ...TEST_CONFIG,
+  repositories: [TEST_REPOSITORY, TEST_CONTEXT_REPOSITORY],
   factsCommand: ["facts"],
   readonlyRun: { workflow: "fixed.yml", capability: "custom", maxActivePerRepository: 1 },
   draftPrRun: { workflow: "fixed.yml", maxActivePerRepository: 1 },
@@ -167,7 +169,7 @@ describe("refused starts and delegations", () => {
       optIns: OPT_INS,
       facts: { crossRepositoryRead: false },
     });
-    const contextRepos = ["acme/lib-a"];
+    const contextRepos = [TEST_CONTEXT_REPOSITORY];
     for (const attempt of [
       () => service.startBoundedRun("readonlyRun", { ...START, contextRepos }),
       () => service.startBoundedRun("draftPrRun", { ...START, contextRepos }),
@@ -228,11 +230,30 @@ describe("starting a run in a fixed mode", () => {
       github: github.port,
       exec: createFactsExec().exec,
     });
-    await service.startBoundedRun("draftPrRun", { ...START, contextRepos: ["acme/lib-a"] });
+    await service.startBoundedRun("draftPrRun", {
+      ...START,
+      contextRepos: [TEST_CONTEXT_REPOSITORY],
+    });
     assert.equal(
       github.calls.at(-1),
-      `gh.dispatch:${TEST_REPOSITORY}:fixed.yml@${TEST_REF}:{"task_instructions":"Look around","context_repos":"acme/lib-a","context_repo_ids":"1001","mode":"draft-pr"}`,
+      `gh.dispatch:${TEST_REPOSITORY}:fixed.yml@${TEST_REF}:{"task_instructions":"Look around","context_repos":"${TEST_CONTEXT_REPOSITORY}","context_repo_ids":"1001","mode":"draft-pr"}`,
     );
+  });
+
+  it("refuses a context repository that the operator did not list, and reads nothing", async () => {
+    const { service, githubCalls, consoleCalls } = openService({ optIns: OPT_INS });
+    const contextRepos = [TEST_CONTEXT_REPOSITORY, "acme/unlisted"];
+    for (const { kind } of modes) {
+      await assert.rejects(
+        () => service.startBoundedRun(kind, { ...START, contextRepos }),
+        rejectsWith("ALLOWLIST_DENIED"),
+      );
+    }
+    assert.deepEqual(githubCalls, []);
+    assert.deepEqual(consoleCalls, []);
+    await service.dispatchWorkflow({ ...DISPATCH, contextRepos });
+    await service.delegateIssue({ ...ISSUE, workflow: TEST_WORKFLOW, contextRepos });
+    assert.deepEqual(consoleCalls, ["dispatch", "dispatch"]);
   });
 
   it("accepts a task of 1 to 4000 characters", async () => {
@@ -272,7 +293,7 @@ describe("raw context inputs", () => {
       "prefetch_urls",
       "PREFETCH-URLS",
     ]) {
-      const inputs = { [key]: "acme/lib-a" };
+      const inputs = { [key]: TEST_CONTEXT_REPOSITORY };
       const withInputs = { ...ISSUE, workflow: TEST_WORKFLOW, inputs };
       const withoutWorkflow = { ...ISSUE, inputs };
       const asIssueKey = { ...ISSUE, workflow: TEST_WORKFLOW, issueNumberInputKey: key };
@@ -289,22 +310,25 @@ describe("raw context inputs", () => {
   });
 });
 
-describe("delegating context without a workflow", () => {
-  it("refuses context repositories and prefetch URLs, even with a trigger label", async () => {
+describe("workflow options without a workflow", () => {
+  it("refuses each one, even with a trigger label", async () => {
     const { service, githubCalls } = openService({ optIns: OPT_INS });
-    for (const context of [
-      { contextRepos: ["acme/lib-a"] },
+    for (const option of [
+      { contextRepos: [TEST_CONTEXT_REPOSITORY] },
       { prefetchUrls: ["https://example.com/"] },
+      { inputs: { hold: "true" } },
+      { ref: TEST_REF },
+      { issueNumberInputKey: "issue" },
     ]) {
       for (const triggerLabels of [[], ["run-agent"]]) {
         await assert.rejects(
-          () => service.delegateIssue({ ...ISSUE, ...context, triggerLabels }),
+          () => service.delegateIssue({ ...ISSUE, ...option, triggerLabels }),
           rejectsWith("USAGE"),
         );
       }
     }
     assert.deepEqual(githubCalls, []);
-    await service.delegateIssue({ ...ISSUE, contextRepos: [], prefetchUrls: [] });
+    await service.delegateIssue({ ...ISSUE, contextRepos: [], prefetchUrls: [], inputs: {} });
     assert.deepEqual(githubCalls, [`gh.createIssue:${TEST_REPOSITORY}:Task`]);
   });
 });

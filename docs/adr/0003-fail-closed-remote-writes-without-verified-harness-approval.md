@@ -8,9 +8,10 @@ Per-call approval covers tools that can change code, issues, pull requests, data
 
 - The server fixes the mode as read-only or as draft pull request, and neither the caller nor the configuration can change it. A draft cannot merge until someone marks it ready.
 - One shared policy can refuse the start for every adapter. A draft pull request run also needs readable repository facts, none of which refuse it.
+- The run can read only context repositories that the operator listed.
 - The operator has configured a remote workflow that itself limits each mode.
 
-The last condition is what truly limits a run. The other two are local guardrails: they prevent mistakes and do not stop a determined caller, who can edit the configuration or call the remote API directly.
+The last condition is what truly limits a run. The others are local guardrails: they prevent mistakes and do not stop a determined caller, who can edit the configuration or call the remote API directly.
 
 Such a tool still reports `readOnlyHint: false`, because it creates a run and uses quota. Tools that dispatch arbitrary workflows, create issues, add labels, cancel or delete keep per-call approval, and `requiresInteractiveApproval` stays tied to them.
 

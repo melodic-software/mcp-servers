@@ -1,4 +1,4 @@
-import type { BoundedRunSettings, ResolvedCloudDelegateConfig } from "./config.ts";
+import type { BoundedRunSettings, ResolvedCloudDelegateConfig, WarningPort } from "./config.ts";
 import type { BoundedRunKind } from "./dispatch-context.ts";
 import { CloudDelegateError, formatDiagnosticError } from "./errors.ts";
 import {
@@ -48,12 +48,12 @@ export interface PlacementGate {
   authorizeDelete(repository: string): void;
 }
 
-async function toReading<T>(read: () => Promise<T>): Promise<Reading<T>> {
-  try {
-    return { known: true, value: await read() };
-  } catch (error) {
-    return { known: false, detail: formatDiagnosticError(error).error };
-  }
+const READ_FAILURE = "The read failed.";
+
+function describeWithCause(error: unknown): string {
+  const { error: message } = formatDiagnosticError(error);
+  const cause = error instanceof Error ? error.cause : undefined;
+  return cause === undefined ? message : `${message} Cause: ${String(cause)}`;
 }
 
 function createDenial(
@@ -86,21 +86,38 @@ export function createPlacementGate(options: {
     "getRepositoryMetadata" | "getApiBudget" | "countActiveRuns" | "countOpenPullRequests"
   >;
   readonly exec: ExecPort;
+  readonly log?: WarningPort | undefined;
 }): PlacementGate {
-  const { config, github, exec, allowDispatch, allowDelete } = options;
+  const { config, github, exec, allowDispatch, allowDelete, log } = options;
+
+  async function toReading<T>(
+    read: () => Promise<T>,
+    describeFailure: (error: unknown) => string = () => READ_FAILURE,
+  ): Promise<Reading<T>> {
+    try {
+      return { known: true, value: await read() };
+    } catch (error) {
+      const detail = describeFailure(error);
+      const rawCause = describeWithCause(error);
+      if (rawCause !== detail) log?.(`A cloud-delegate read failed: ${rawCause}`);
+      return { known: false, detail };
+    }
+  }
 
   async function readApiBudget(): Promise<Reading<ApiBudget> | undefined> {
     return config.apiReserve === 0 ? undefined : toReading(() => github.getApiBudget());
   }
 
   function readFacts(repository: string): Promise<Reading<RepositoryFacts>> {
-    return toReading(() =>
-      readRepositoryFacts({
-        repository,
-        command: config.factsCommand,
-        timeoutMs: config.defaultTimeoutMs,
-        exec,
-      }),
+    return toReading(
+      () =>
+        readRepositoryFacts({
+          repository,
+          command: config.factsCommand,
+          timeoutMs: config.defaultTimeoutMs,
+          exec,
+        }),
+      (error) => (error instanceof CloudDelegateError ? error.message : READ_FAILURE),
     );
   }
 

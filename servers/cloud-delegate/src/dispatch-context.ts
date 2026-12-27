@@ -22,6 +22,9 @@ const WORKFLOW_INPUT = Object.freeze({
 const VALID_INPUT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
 const CONTEXT_REPOS_OPTION = "contextRepos (--context-repo)";
 const PREFETCH_URLS_OPTION = "prefetchUrls (--prefetch-url)";
+const INPUTS_OPTION = "inputs (--input)";
+const REF_OPTION = "ref (--ref)";
+const ISSUE_NUMBER_KEY_OPTION = "issueNumberInputKey (--issue-number-key)";
 const OPTION_BY_MANAGED_INPUT: ReadonlyMap<string, string> = new Map([
   [WORKFLOW_INPUT.contextRepositories, CONTEXT_REPOS_OPTION],
   [WORKFLOW_INPUT.contextRepositoryIds, CONTEXT_REPOS_OPTION],
@@ -168,19 +171,26 @@ export function assertCallerInputKey(key: string): void {
   }
 }
 
-export function assertNoContextWithoutWorkflow(request: {
+export function assertNoWorkflowOptions(request: {
+  readonly ref?: string | undefined;
+  readonly inputs?: Readonly<Record<string, string>> | undefined;
   readonly contextRepos?: readonly string[] | undefined;
   readonly prefetchUrls?: readonly string[] | undefined;
+  readonly issueNumberInputKey?: string | undefined;
 }): void {
-  const unused = [
-    ...(request.contextRepos?.length ? [CONTEXT_REPOS_OPTION] : []),
-    ...(request.prefetchUrls?.length ? [PREFETCH_URLS_OPTION] : []),
-  ];
+  const sizeByOption = {
+    [REF_OPTION]: request.ref?.length,
+    [INPUTS_OPTION]: Object.keys(request.inputs ?? {}).length,
+    [CONTEXT_REPOS_OPTION]: request.contextRepos?.length,
+    [PREFETCH_URLS_OPTION]: request.prefetchUrls?.length,
+    [ISSUE_NUMBER_KEY_OPTION]: request.issueNumberInputKey?.length,
+  };
+  const unused = Object.entries(sizeByOption).flatMap(([option, size]) => (size ? [option] : []));
   if (unused.length > 0) {
     throw new CloudDelegateError(
       "USAGE",
       `Without a workflow, nothing receives ${unused.join(" or ")}.`,
-      "Name a workflow, or put this context in the issue body.",
+      "Name a workflow, or remove them. Context can go in the issue body.",
     );
   }
 }

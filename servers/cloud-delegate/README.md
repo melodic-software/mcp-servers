@@ -63,7 +63,7 @@ Two tools start a cloud agent in one fixed mode. The mode is a constant in the c
 | `start_readonly_cloud_run` | `start-readonly` | `readonly` | `readonlyRun` |
 | `start_draft_pr_cloud_run` | `start-draft-pr` | `draft-pr` | `draftPrRun` |
 
-Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. They return `repository`, `runId` and `url`. If GitHub gives no run ID, they return a `note` instead: the run did start, so do not start it again.
+Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again.
 
 **Your workflow is the real limit.** These tools only pass a mode to the workflow you name. Confirm that it accepts the inputs `task_instructions` and `mode`, and that it limits a `readonly` run to reading and a `draft-pr` run to opening a draft. The checks here prevent mistakes. They do not stop a determined caller, who can edit the config, add an opt-in flag or call `gh` directly.
 
@@ -127,7 +127,9 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 - For a `delegate` that names no workflow and adds no trigger label, only `NOT_ENABLED` and the API reserve apply. Pass a label that starts a workflow with `--trigger-label`, not `--label`, because only trigger labels are checked.
 - Without `factsCommand`, `dispatch` and `delegate` skip the rules that need facts.
 - `cancel` and `delete` check only their opt-in, so you can stop a run when calls are short.
-- The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`, which `delegate` accepts only with `--workflow`.
+- A `STATE_UNKNOWN` message gives only a generic cause. The MCP server writes the raw cause to its own stderr. The CLI does not, because its stderr goes to the caller: run `factsCommand` or `gh` yourself to see it.
+- The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`.
+- `delegate` refuses `--ref`, `--input`, `--context-repo`, `--prefetch-url` and `--issue-number-key` without `--workflow`, because nothing would receive them.
 - The run count covers the newest 30 runs of the workflow, in any mode. Two starts at the same moment can pass the limit together.
 
 ## Waiting

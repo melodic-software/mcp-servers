@@ -24,14 +24,16 @@ function openGate(options: {
   readonly exec?: ExecPort;
 }) {
   const github = options.github ?? createFakeGitHub();
+  const logs: string[] = [];
   const gate = createPlacementGate({
     config: options.config ?? CONFIG,
     allowDispatch: true,
     allowDelete: true,
     github: github.port,
     exec: options.exec ?? createFactsExec().exec,
+    log: (line) => logs.push(line),
   });
-  return { gate, calls: github.calls };
+  return { gate, calls: github.calls, logs };
 }
 
 async function refusalsOf(attempt: Promise<unknown>) {
@@ -65,7 +67,7 @@ describe("reading repository facts", () => {
   });
 
   const failures = [
-    { name: "a non-zero exit", result: { exitCode: 1, stderr: "no access" }, cause: /no access/ },
+    { name: "a non-zero exit", result: { exitCode: 1, stderr: "no access" }, cause: /exit code 1/ },
     { name: "a timeout", result: { exitCode: 1, timedOut: true }, cause: /Timed out/ },
     { name: "output that is not JSON", result: { stdout: "oops" }, cause: /Malformed JSON/ },
     {
@@ -76,7 +78,7 @@ describe("reading repository facts", () => {
     {
       name: "another repository",
       result: { stdout: JSON.stringify({ ...PUBLIC_FACTS, repository: "acme/other" }) },
-      cause: /described acme\/other/,
+      cause: /described another repository/,
     },
     {
       name: "a missing allowance",
@@ -105,11 +107,48 @@ describe("reading repository facts", () => {
   }
 
   it("refuses a draft pull request run without a facts command, but not an other run", async () => {
-    const { gate } = openGate({ config: { ...CONFIG, factsCommand: undefined } });
+    const { gate, logs } = openGate({ config: { ...CONFIG, factsCommand: undefined } });
     const [refusal] = await refusalsOf(gate.authorizeBoundedRun("draftPrRun", TARGET));
     assert.match(refusal?.message ?? "", /No facts command is configured/);
     assert.equal(await gate.authorizeOtherRun(TARGET), undefined);
+    assert.deepEqual(logs, []);
   });
+});
+
+describe("failed reads", () => {
+  const localDetail = "gh api failed: /srv/tools/gh local-only";
+  const reject = () => Promise.reject(new Error(localDetail));
+  const failures = [
+    { name: "the facts command cannot start", exec: { execFile: reject } },
+    {
+      name: "the facts describe another repository",
+      exec: createFactsExec({
+        stdout: JSON.stringify({ ...PUBLIC_FACTS, repository: localDetail }),
+      }).exec,
+    },
+    { name: "the API budget cannot be read", port: { getApiBudget: reject } },
+    { name: "the active runs cannot be counted", port: { countActiveRuns: reject } },
+    { name: "the pull requests cannot be counted", port: { countOpenPullRequests: reject } },
+  ];
+  for (const { name, exec, port } of failures) {
+    it(`logs the raw cause and returns a generic one when ${name}`, async () => {
+      const github = createFakeGitHub();
+      const { gate, logs } = openGate({
+        github: { port: { ...github.port, ...port }, calls: github.calls },
+        exec:
+          exec ??
+          createFactsExec({ stdout: JSON.stringify({ ...PUBLIC_FACTS, changeLimit: 1 }) }).exec,
+      });
+      const refusals = await refusalsOf(gate.authorizeBoundedRun("draftPrRun", TARGET));
+      assert.deepEqual(
+        refusals.map((refusal) => refusal.code),
+        ["STATE_UNKNOWN"],
+      );
+      assert.equal(JSON.stringify(refusals).includes(localDetail), false);
+      assert.equal(logs.length, 1);
+      assert.ok(logs[0]?.includes(localDetail));
+    });
+  }
 });
 
 describe("reading only what a decision needs", () => {

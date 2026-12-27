@@ -2,12 +2,13 @@ import {
   assertRepositoryAllowed,
   assertWorkflowAllowed,
   type ResolvedCloudDelegateConfig,
+  type WarningPort,
 } from "./config.ts";
 import { createHttpConsolePort } from "./console-port.ts";
 import {
   applyBoundedRunMode,
   assertCallerInputKey,
-  assertNoContextWithoutWorkflow,
+  assertNoWorkflowOptions,
   type BoundedRunKind,
   buildTaskInputs,
   planContextDispatch,
@@ -226,6 +227,8 @@ export interface CreateCloudDelegateServiceOptions {
   readonly console?: ConsolePort | undefined;
   readonly exec?: ExecPort | undefined;
   readonly fetchImpl?: FetchPort | undefined;
+  /** Receives the raw cause of a failed read, which the caller never sees. */
+  readonly log?: WarningPort | undefined;
 }
 
 function assertPositiveInt(value: number, label: string): number {
@@ -313,7 +316,7 @@ function validateDelegateInput(
     input.workflow !== undefined && input.workflow.trim() !== ""
       ? assertWorkflowAllowed(config, input.workflow)
       : undefined;
-  if (workflow === undefined) assertNoContextWithoutWorkflow(input);
+  if (workflow === undefined) assertNoWorkflowOptions(input);
   const parentIssueNumber =
     input.parentIssueNumber === undefined
       ? undefined
@@ -324,7 +327,6 @@ function validateDelegateInput(
     labels: sanitizeLabels(input.labels),
     triggerLabels: sanitizeLabels(input.triggerLabels),
     workflow,
-    inputs: sanitizeInputs(input.inputs),
     parentIssueNumber,
   };
 }
@@ -349,7 +351,6 @@ function injectIssueNumberInput(
 function planDelegateDispatch(
   targetRepository: string,
   workflow: string,
-  baseInputs: Readonly<Record<string, string>>,
   input: DelegateCloudIssueInput,
 ) {
   const ref = assertValidRef(input.ref ?? DEFAULT_REF);
@@ -360,7 +361,7 @@ function planDelegateDispatch(
     targetRepository,
     contextRepos: input.contextRepos,
     prefetchUrls: input.prefetchUrls,
-    baseInputs,
+    baseInputs: sanitizeInputs(input.inputs),
   });
   return { workflow, ref, issueKey, context };
 }
@@ -565,6 +566,7 @@ export function createCloudDelegateService(
     allowDelete: options.allowDelete ?? false,
     github,
     exec: options.exec ?? nodeExecPort,
+    log: options.log,
   });
 
   async function dispatchResolvedWorkflow(request: {
@@ -633,6 +635,9 @@ export function createCloudDelegateService(
         contextRepos: input.contextRepos,
         baseInputs: sanitizeInputs(buildTaskInputs(input.task)),
       });
+      for (const contextRepository of context.contextRepositories) {
+        assertRepositoryAllowed(config, contextRepository);
+      }
       const { workflow, capability } = await gate.authorizeBoundedRun(kind, {
         repository,
         usesContextRepositories: context.contextRepositories.length > 0,
@@ -672,7 +677,7 @@ export function createCloudDelegateService(
       const plan =
         validated.workflow === undefined
           ? undefined
-          : planDelegateDispatch(validated.repository, validated.workflow, validated.inputs, input);
+          : planDelegateDispatch(validated.repository, validated.workflow, input);
       if (plan === undefined && validated.triggerLabels.length === 0) {
         await gate.authorizeIssue(validated.repository);
       } else {

@@ -167,7 +167,7 @@ const RawConfigSchema = z.object({
   apiReserve: z.number().int().min(0).default(DEFAULT_API_RESERVE),
 });
 
-type WarningPort = (message: string) => void;
+export type WarningPort = (message: string) => void;
 
 export function describeSchemaIssues(error: z.ZodError): string {
   return error.issues
