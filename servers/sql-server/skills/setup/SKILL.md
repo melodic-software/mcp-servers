@@ -1,4 +1,5 @@
 ---
+name: setup
 description: "Set up, check, register, and manage the sql-server MCP server across Claude Code, Codex, Antigravity, and generic JSON harnesses: Node.js, config, environments, grants, and pending audit records."
 argument-hint: "[check|status|diff|apply|init|register|rollback|…] --config <path> [--harness <id>]"
 user-invocable: true
