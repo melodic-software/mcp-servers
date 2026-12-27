@@ -2,7 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { CloudDelegateError } from "./errors.ts";
 import { formatGhFailure, type GhRunner, parseExternalJson } from "./gh-cli-transport.ts";
-import { type RunStatusReading, readRunStatus } from "./gh-run-status.ts";
+import { isRunCompleted, type RunStatusReading, readRunStatus } from "./gh-run-status.ts";
 import type {
   ClockPort,
   GitHubPort,
@@ -10,9 +10,11 @@ import type {
   RunWaitResult,
   WaitObservation,
 } from "./port-types.ts";
+import { MS_PER_SECOND } from "./time-units.ts";
 
 const EVENT_LISTEN_TIMEOUT_EXIT_CODE = 8;
-const PR_CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1";
+const LISTEN_EXIT_GRACE_SECONDS = 15;
+export const PR_CHECK_SUITE_EVENT = "com.github.pull_request.check_suite.status.changed.v1";
 const MISSED_EVENT_RECHECK_SECONDS = 90;
 const FINAL_READ_GRACE_MS = 5_000;
 const MAX_CONSECUTIVE_FAILURES = 3;
@@ -58,7 +60,10 @@ async function listenOnce(
       `${request.timeoutSeconds}s`,
     ],
     {
-      timeoutMs: Math.max((request.timeoutSeconds + 15) * 1000, runner.timeoutMs),
+      timeoutMs: Math.max(
+        (request.timeoutSeconds + LISTEN_EXIT_GRACE_SECONDS) * MS_PER_SECOND,
+        runner.timeoutMs,
+      ),
       signal: request.signal,
     },
   );
@@ -136,7 +141,10 @@ function createRunChangeWaiter(
       const heard = await listenOnce(runner, {
         resourceUrl: `https://github.com/${run.repository}/pull/${wait.prNumber}`,
         events: [PR_CHECK_SUITE_EVENT],
-        timeoutSeconds: Math.min(MISSED_EVENT_RECHECK_SECONDS, Math.ceil(remainingMs() / 1000)),
+        timeoutSeconds: Math.min(
+          MISSED_EVENT_RECHECK_SECONDS,
+          Math.ceil(remainingMs() / MS_PER_SECOND),
+        ),
         signal: run.signal,
       });
       if (heard.outcome === "timeout") return { observedBy: "status-check", event: null };
@@ -198,15 +206,15 @@ export function createGhChangeWaiter(
     },
 
     async watchRun(request): Promise<RunWaitResult> {
-      const deadlineMs = clock.now() + request.timeoutSeconds * 1000;
-      const paceAfter = createReadingPacer(options.runCheckIntervalSeconds * 1000);
+      const deadlineMs = clock.now() + request.timeoutSeconds * MS_PER_SECOND;
+      const paceAfter = createReadingPacer(options.runCheckIntervalSeconds * MS_PER_SECOND);
       const readRun = createRunReader(runner, clock, request, deadlineMs);
       const waitForChange = createRunChangeWaiter(runner, clock, request);
       let change: ObservedChange = { observedBy: "first-read", event: null };
 
       for (;;) {
         const { reading, run, prNumber } = await readRun();
-        if (run?.status.toLowerCase() === "completed") return { timedOut: false, run, ...change };
+        if (run !== undefined && isRunCompleted(run)) return { timedOut: false, run, ...change };
         const nowMs = clock.now();
         if (nowMs >= deadlineMs) {
           return { timedOut: true, event: null, run, fallbackReason: change.fallbackReason };

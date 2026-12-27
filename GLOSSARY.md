@@ -8,6 +8,10 @@ Repository-level terms for `melodic-software/mcp-servers`, following [glossaries
 
 An explicit, fail-closed list of permitted targets (repositories, workflows, hosts, environments, or databases) configured outside the repository; anything not listed is refused before execution.
 
+### Bounded run
+
+A cloud run whose mode the server fixes, so neither the caller nor the configuration can change it. A **read-only run** reports findings and changes nothing. A **draft pull request run** proposes a change as a draft. The operator's workflow enforces the mode.
+
 ### Descriptor
 
 A declarative specification describing an MCP server's launch command, arguments, environment variables, and safety capabilities (`requiresInteractiveApproval`) for multi-harness registration.

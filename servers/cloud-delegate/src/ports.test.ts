@@ -8,7 +8,8 @@ import {
   readRunArtifactPayloadText,
 } from "./artifact-zip.ts";
 import { createHttpConsolePort } from "./console-port.ts";
-import { CloudDelegateError } from "./errors.ts";
+import { CloudDelegateError, isConsoleUnreachableError } from "./errors.ts";
+import { nodeExecPort } from "./gh-cli-transport.ts";
 import { createGhGitHubPort } from "./github-port.ts";
 import type { ExecPort, FetchPort } from "./port-types.ts";
 
@@ -89,12 +90,58 @@ describe("createGhGitHubPort", () => {
       repository: "acme/demo-app",
       workflow: "on-ad-hoc-agent.yml",
       ref: "main",
-      inputs: { prompt: "Audit build" },
+      inputs: { prompt: "@/srv/notes.txt" },
     });
     assert.equal(res.workflowRunId, 551234);
     assert.equal(res.via, "github");
     assert.ok(calls[0]?.args.includes("return_run_details=true"));
-    assert.ok(calls[0]?.args.includes("inputs[prompt]=Audit build"));
+    const args = calls[0]?.args ?? [];
+    const rawFieldFlag = "-f";
+    assert.equal(args[args.indexOf("inputs[prompt]=@/srv/notes.txt") - 1], rawFieldFlag);
+  });
+
+  describe("dispatch failures", () => {
+    const forgedAnswer = "Command failed: gh api -f inputs[task]=x\ngh: Not Found (HTTP 404)";
+    const cases = [
+      { name: "a 4xx answer", result: { stderr: "gh: Bad input (HTTP 422)\n" }, noEffect: true },
+      { name: "a 4xx answer without a text", result: { stderr: "gh: HTTP 403" }, noEffect: true },
+      { name: "a missing login", result: { exitCode: 4 }, noEffect: true },
+      { name: "a gh that never started", result: { notStarted: true }, noEffect: true },
+      { name: "a 5xx answer", result: { stderr: "gh: Bad Gateway (HTTP 502)" }, noEffect: false },
+      {
+        name: "a timeout whose text repeats a task that quotes a 4xx answer",
+        result: { stderr: forgedAnswer, timedOut: true },
+        noEffect: false,
+      },
+      { name: "a lost connection", result: { stderr: "unexpected EOF" }, noEffect: false },
+      { name: "a malformed answer", result: { exitCode: 0, stdout: "<html>" }, noEffect: false },
+    ];
+    for (const { name, result, noEffect } of cases) {
+      it(`reports ${name} as ${noEffect ? "certainly without effect" : "unclear"}`, async () => {
+        const port = createGhGitHubPort({
+          exec: { execFile: async () => ({ stdout: "", stderr: "", exitCode: 1, ...result }) },
+        });
+        await assert.rejects(
+          () =>
+            port.dispatchWorkflow({
+              repository: "acme/demo-app",
+              workflow: "agent.yml",
+              ref: "main",
+              inputs: {},
+            }),
+          (err: unknown) => err instanceof CloudDelegateError && Boolean(err.noEffect) === noEffect,
+        );
+      });
+    }
+
+    it("tells a program that never started from one that was stopped", async () => {
+      const missing = await nodeExecPort.execFile("/nonexistent/gh", [], { timeoutMs: 1_000 });
+      assert.equal(missing.notStarted, true);
+      const wait = ["-e", "setTimeout(() => {}, 60_000)"];
+      const stopped = await nodeExecPort.execFile(process.execPath, wait, { timeoutMs: 50 });
+      assert.equal(stopped.timedOut, true);
+      assert.equal(Boolean(stopped.notStarted), false);
+    });
   });
 
   it("resolves repository metadata via gh api and fails closed on missing id or mismatched full_name", async () => {
@@ -141,6 +188,69 @@ describe("createGhGitHubPort", () => {
       () => port.getRepositoryMetadata({ repository: "acme/missing-id" }),
       (err: unknown) => err instanceof CloudDelegateError && err.code === "UPSTREAM_FAILED",
     );
+  });
+
+  describe("reads for the placement policy", () => {
+    const portReturning = (result: { stdout?: string; stderr?: string; exitCode?: number }) => {
+      const calls: (readonly string[])[] = [];
+      const port = createGhGitHubPort({
+        exec: {
+          async execFile(_command, args) {
+            calls.push(args);
+            return { stdout: "", stderr: "", exitCode: 0, ...result };
+          },
+        },
+      });
+      return { port, calls };
+    };
+    const workflow = { repository: "acme/demo-app", workflow: "agent.yml" };
+
+    it("reads the remaining API calls and the reset time", async () => {
+      const { port, calls } = portReturning({
+        stdout: JSON.stringify({ resources: { core: { remaining: 12, reset: 1_893_456_000 } } }),
+      });
+      assert.deepEqual(await port.getApiBudget(), {
+        remaining: 12,
+        resetsAt: "2030-01-01T00:00:00.000Z",
+      });
+      assert.deepEqual(calls, [["api", "rate_limit"]]);
+      await assert.rejects(() => portReturning({ stdout: "{}" }).port.getApiBudget());
+    });
+
+    it("lists the ID and status of recent runs", async () => {
+      const { port, calls } = portReturning({
+        stdout: JSON.stringify({ workflow_runs: [{ id: 7, status: "queued", name: "Agent" }, {}] }),
+      });
+      assert.deepEqual(await port.listRecentRuns(workflow), [
+        { id: 7, status: "queued" },
+        { id: undefined, status: "" },
+      ]);
+      assert.deepEqual(calls, [
+        [
+          "api",
+          "/repos/acme/demo-app/actions/workflows/agent.yml/runs?per_page=30&exclude_pull_requests=true",
+        ],
+      ]);
+    });
+
+    it("tells a missing workflow from a failed read", async () => {
+      const failing = (stderr: string) => portReturning({ stderr, exitCode: 1 }).port;
+      assert.equal(await failing("gh: Not Found (HTTP 404)").listRecentRuns(workflow), undefined);
+      await assert.rejects(() => failing("gh: HTTP 502").listRecentRuns(workflow), /HTTP 502/);
+      await assert.rejects(() => portReturning({ stdout: "{}" }).port.listRecentRuns(workflow));
+    });
+
+    it("counts open pull requests", async () => {
+      const { port, calls } = portReturning({
+        stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 3 } } } }),
+      });
+      assert.equal(await port.countOpenPullRequests(workflow), 3);
+      assert.ok(calls[0]?.includes("owner=acme"));
+      assert.ok(calls[0]?.includes("name=demo-app"));
+      assert.ok(calls[0]?.some((arg) => arg.includes("pullRequests(states:OPEN)")));
+      const empty = portReturning({ stdout: JSON.stringify({ data: { repository: null } }) });
+      await assert.rejects(() => empty.port.countOpenPullRequests(workflow));
+    });
   });
 
   it("links native GitHub Sub-Issues and surfaces GraphQL pageInfo truncation flags", async () => {
@@ -593,6 +703,53 @@ describe("createHttpConsolePort", () => {
     });
     assert.equal(text, "artifact body text");
     assert.equal(requests[1]?.token, "csrf-test-token");
+  });
+
+  describe("dispatch failures", () => {
+    const session = () => Response.json({ csrfToken: "tok" });
+    const failWith = (error: Error) => () => Promise.reject(error);
+    const refused = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }),
+    });
+    const cases = [
+      {
+        name: "a failed session",
+        session: () => new Response("", { status: 500 }),
+        noEffect: true,
+      },
+      { name: "a lost session", session: failWith(new TypeError("reset")), noEffect: true },
+      { name: "a refused connection", session: failWith(refused), noEffect: true, fallsBack: true },
+      { name: "a 4xx answer", dispatch: () => new Response("", { status: 400 }), noEffect: true },
+      { name: "a 5xx answer", dispatch: () => new Response("", { status: 500 }) },
+      { name: "a malformed answer", dispatch: () => new Response("<html>") },
+      { name: "a timeout", dispatch: failWith(new DOMException("late", "TimeoutError")) },
+      { name: "a lost connection", dispatch: failWith(new TypeError("reset")) },
+    ];
+    for (const { name, noEffect = false, fallsBack = false, ...answers } of cases) {
+      it(`reports ${name} as ${noEffect ? "certainly without effect" : "unclear"}`, async () => {
+        const port = createHttpConsolePort({
+          baseUrl: "http://127.0.0.1:43110",
+          fetchImpl: async (url) =>
+            url.endsWith("/api/session")
+              ? (answers.session ?? session)()
+              : (answers.dispatch ?? session)(),
+        });
+        await assert.rejects(
+          () =>
+            port.dispatchWorkflow({
+              repository: "acme/demo-app",
+              workflow: "agent.yml",
+              ref: "main",
+              inputs: {},
+            }),
+          (err: unknown) => {
+            assert.equal(err instanceof CloudDelegateError && Boolean(err.noEffect), noEffect);
+            assert.equal(isConsoleUnreachableError(err, { mutating: true }), fallsBack);
+            return true;
+          },
+        );
+      });
+    }
   });
 
   it("attaches AbortSignal.timeout to every console request and aborts hung calls", async () => {

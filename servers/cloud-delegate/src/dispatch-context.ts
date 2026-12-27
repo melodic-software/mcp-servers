@@ -1,13 +1,42 @@
 import { VALID_REPO } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { GitHubPort } from "./port-types.ts";
+import { REPOSITORY_VISIBILITY } from "./repository-facts.ts";
+
+const BOUNDED_RUN_MODE = Object.freeze({
+  readonlyRun: "readonly",
+  draftPrRun: "draft-pr",
+} as const);
+
+export type BoundedRunKind = keyof typeof BOUNDED_RUN_MODE;
+
+const WORKFLOW_INPUT = Object.freeze({
+  task: "task_instructions",
+  mode: "mode",
+  capability: "capability",
+  contextRepositories: "context_repos",
+  contextRepositoryIds: "context_repo_ids",
+  prefetchUrls: "prefetch_urls",
+} as const);
+
+const VALID_INPUT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
+const CONTEXT_REPOS_OPTION = "contextRepos (--context-repo)";
+const PREFETCH_URLS_OPTION = "prefetchUrls (--prefetch-url)";
+const INPUTS_OPTION = "inputs (--input)";
+const REF_OPTION = "ref (--ref)";
+const ISSUE_NUMBER_KEY_OPTION = "issueNumberInputKey (--issue-number-key)";
+const OPTION_BY_MANAGED_INPUT: ReadonlyMap<string, string> = new Map([
+  [WORKFLOW_INPUT.contextRepositories, CONTEXT_REPOS_OPTION],
+  [WORKFLOW_INPUT.contextRepositoryIds, CONTEXT_REPOS_OPTION],
+  [WORKFLOW_INPUT.prefetchUrls, PREFETCH_URLS_OPTION],
+]);
 
 export const MAX_PROMPT_CHARS = 4_000;
 const PROMPT_INPUT_KEYS: readonly string[] = Object.freeze([
   "prompt",
   "task",
   "instructions",
-  "task_instructions",
+  WORKFLOW_INPUT.task,
 ]);
 const MAX_CONTEXT_REPOS = 5;
 const MAX_PREFETCH_URLS = 10;
@@ -128,26 +157,66 @@ function normalizePrefetchUrls(prefetchUrls: readonly string[] | undefined): rea
   return out;
 }
 
-function assertNoConflictingRawInputs(
-  inputs: Readonly<Record<string, string>>,
-  hasContextRepos: boolean,
-  hasPrefetchUrls: boolean,
-): void {
-  if (
-    hasContextRepos &&
-    (inputs.context_repos !== undefined || inputs.context_repo_ids !== undefined)
-  ) {
+export function assertCallerInputKey(key: string): void {
+  if (!VALID_INPUT_KEY.test(key)) {
+    throw new CloudDelegateError("USAGE", `Invalid workflow input key "${key}".`);
+  }
+  const option = OPTION_BY_MANAGED_INPUT.get(key.toLowerCase().replaceAll("-", "_"));
+  if (option !== undefined) {
     throw new CloudDelegateError(
       "USAGE",
-      "Specify contextRepos (--context-repo) OR raw inputs.context_repos/context_repo_ids, not both.",
+      `Workflow input "${key}" cannot be set directly.`,
+      `Use ${option} instead.`,
     );
   }
-  if (hasPrefetchUrls && inputs.prefetch_urls !== undefined) {
+}
+
+export function assertNoWorkflowOptions(request: {
+  readonly ref?: string | undefined;
+  readonly inputs?: Readonly<Record<string, string>> | undefined;
+  readonly contextRepos?: readonly string[] | undefined;
+  readonly prefetchUrls?: readonly string[] | undefined;
+  readonly issueNumberInputKey?: string | undefined;
+}): void {
+  const sizeByOption = {
+    [REF_OPTION]: request.ref?.length,
+    [INPUTS_OPTION]: Object.keys(request.inputs ?? {}).length,
+    [CONTEXT_REPOS_OPTION]: request.contextRepos?.length,
+    [PREFETCH_URLS_OPTION]: request.prefetchUrls?.length,
+    [ISSUE_NUMBER_KEY_OPTION]: request.issueNumberInputKey?.length,
+  };
+  const unused = Object.entries(sizeByOption).flatMap(([option, size]) => (size ? [option] : []));
+  if (unused.length > 0) {
     throw new CloudDelegateError(
       "USAGE",
-      "Specify prefetchUrls (--prefetch-url) OR raw inputs.prefetch_urls, not both.",
+      `Without a workflow, nothing receives ${unused.join(" or ")}.`,
+      "Name a workflow, or remove them. Context can go in the issue body.",
     );
   }
+}
+
+export function buildTaskInputs(task: string): Record<string, string> {
+  if (task.trim() === "" || task.length > MAX_PROMPT_CHARS) {
+    throw new CloudDelegateError(
+      "USAGE",
+      `Invalid task (${task.length} characters): expected 1 to ${MAX_PROMPT_CHARS} characters of text.`,
+    );
+  }
+  return { [WORKFLOW_INPUT.task]: task };
+}
+
+export function applyBoundedRunMode(options: {
+  readonly kind: BoundedRunKind;
+  readonly capability: string | undefined;
+  readonly inputs: Readonly<Record<string, string>>;
+}): Record<string, string> {
+  return {
+    ...options.inputs,
+    ...(options.capability === undefined
+      ? {}
+      : { [WORKFLOW_INPUT.capability]: options.capability }),
+    [WORKFLOW_INPUT.mode]: BOUNDED_RUN_MODE[options.kind],
+  };
 }
 
 function assertSiblingVisibilityCompatible(options: {
@@ -159,36 +228,54 @@ function assertSiblingVisibilityCompatible(options: {
 }): void {
   const caller = options.targetVisibility.trim().toLowerCase();
   const sibling = options.siblingVisibility.trim().toLowerCase();
-  const siblingIsPublic = !options.siblingPrivate && sibling === "public";
+  const siblingIsPublic = !options.siblingPrivate && sibling === REPOSITORY_VISIBILITY.public;
   const allowed =
-    caller === "private" ||
-    (caller === "internal" ? siblingIsPublic || sibling === "internal" : siblingIsPublic);
+    caller === REPOSITORY_VISIBILITY.private ||
+    (caller === REPOSITORY_VISIBILITY.internal
+      ? siblingIsPublic || sibling === REPOSITORY_VISIBILITY.internal
+      : siblingIsPublic);
   if (!allowed) {
     throw new CloudDelegateError(
       "ALLOWLIST_DENIED",
-      `Refusing to attach "${options.siblingRepository}" (visibility "${sibling || "private"}") to "${options.targetRepository}" (visibility "${caller || "unknown"}").`,
+      `Refusing to attach "${options.siblingRepository}" (visibility "${sibling || REPOSITORY_VISIBILITY.private}") to "${options.targetRepository}" (visibility "${caller || "unknown"}").`,
       "Public callers may only reference public sibling repositories; internal callers may only reference public or internal siblings.",
     );
   }
 }
 
-export async function resolveContextDispatchInputs(options: {
+interface ContextDispatchPlan {
+  readonly targetRepository: string;
+  readonly baseInputs: Readonly<Record<string, string>>;
+  readonly contextRepositories: readonly string[];
+  readonly prefetchUrls: readonly string[];
+}
+
+export function planContextDispatch(options: {
   readonly targetRepository: string;
   readonly contextRepos?: readonly string[] | undefined;
   readonly prefetchUrls?: readonly string[] | undefined;
-  readonly baseInputs: Record<string, string>;
-  readonly github: GitHubPort;
-}): Promise<Record<string, string>> {
-  const repos = normalizeContextRepos(options.contextRepos, options.targetRepository);
-  const urls = normalizePrefetchUrls(options.prefetchUrls);
-  assertPromptInputsWithinLimit(options.baseInputs);
-  assertNoConflictingRawInputs(options.baseInputs, repos.length > 0, urls.length > 0);
+  readonly baseInputs: Readonly<Record<string, string>>;
+}): ContextDispatchPlan {
+  const { targetRepository, baseInputs } = options;
+  assertPromptInputsWithinLimit(baseInputs);
+  return {
+    targetRepository,
+    baseInputs,
+    contextRepositories: normalizeContextRepos(options.contextRepos, targetRepository),
+    prefetchUrls: normalizePrefetchUrls(options.prefetchUrls),
+  };
+}
 
-  const merged: Record<string, string> = { ...options.baseInputs };
+export async function resolveContextDispatchInputs(
+  plan: ContextDispatchPlan,
+  github: Pick<GitHubPort, "getRepositoryMetadata">,
+): Promise<Record<string, string>> {
+  const { targetRepository, contextRepositories: repos } = plan;
+  const merged: Record<string, string> = { ...plan.baseInputs };
   if (repos.length > 0) {
     const [targetMeta, siblingMetas] = await Promise.all([
-      options.github.getRepositoryMetadata({ repository: options.targetRepository }),
-      Promise.all(repos.map((repository) => options.github.getRepositoryMetadata({ repository }))),
+      github.getRepositoryMetadata({ repository: targetRepository }),
+      Promise.all(repos.map((repository) => github.getRepositoryMetadata({ repository }))),
     ]);
     const ids: string[] = [];
     for (let i = 0; i < repos.length; i += 1) {
@@ -201,7 +288,7 @@ export async function resolveContextDispatchInputs(options: {
         );
       }
       assertSiblingVisibilityCompatible({
-        targetRepository: options.targetRepository,
+        targetRepository,
         targetVisibility: targetMeta.visibility,
         siblingRepository: repository,
         siblingVisibility: meta.visibility,
@@ -209,14 +296,17 @@ export async function resolveContextDispatchInputs(options: {
       });
       ids.push(String(meta.id));
     }
-    merged.context_repos = repos.join(",");
-    const targetVis = targetMeta.visibility.trim().toLowerCase();
-    if (targetVis === "private" || targetVis === "internal") {
-      merged.context_repo_ids = ids.join(",");
+    merged[WORKFLOW_INPUT.contextRepositories] = repos.join(",");
+    const targetVisibility = targetMeta.visibility.trim().toLowerCase();
+    if (
+      targetVisibility === REPOSITORY_VISIBILITY.private ||
+      targetVisibility === REPOSITORY_VISIBILITY.internal
+    ) {
+      merged[WORKFLOW_INPUT.contextRepositoryIds] = ids.join(",");
     }
   }
-  if (urls.length > 0) {
-    merged.prefetch_urls = urls.join("\n");
+  if (plan.prefetchUrls.length > 0) {
+    merged[WORKFLOW_INPUT.prefetchUrls] = plan.prefetchUrls.join("\n");
   }
   return merged;
 }

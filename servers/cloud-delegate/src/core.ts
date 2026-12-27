@@ -2,17 +2,32 @@ import {
   assertRepositoryAllowed,
   assertWorkflowAllowed,
   type ResolvedCloudDelegateConfig,
+  type WarningPort,
 } from "./config.ts";
 import { createHttpConsolePort } from "./console-port.ts";
-import { resolveContextDispatchInputs } from "./dispatch-context.ts";
+import {
+  applyBoundedRunMode,
+  assertCallerInputKey,
+  assertNoWorkflowOptions,
+  type BoundedRunKind,
+  buildTaskInputs,
+  planContextDispatch,
+  resolveContextDispatchInputs,
+} from "./dispatch-context.ts";
 import {
   CloudDelegateError,
   describeConsoleFallbackReason,
+  formatDiagnosticError,
   isConsoleUnreachableError,
 } from "./errors.ts";
+import { PR_CHECK_SUITE_EVENT } from "./gh-change-waiter.ts";
+import { nodeExecPort } from "./gh-cli-transport.ts";
 import { createGhGitHubPort } from "./github-port.ts";
+import { createKeyedQueue } from "./keyed-queue.ts";
+import { type CloudTargetDescription, createPlacementGate } from "./placement-gate.ts";
 import type {
   ArtifactSummary,
+  ClockPort,
   CloudDelegateTransport,
   ConsolePort,
   CreatedIssue,
@@ -32,17 +47,36 @@ export type CloudTargetKind = "issue" | "pr" | "run";
 export type AwaitableTargetKind = Exclude<CloudTargetKind, "issue">;
 
 const VALID_REF = /^[A-Za-z0-9._/-]{1,256}$/;
-const VALID_INPUT_KEY = /^[A-Za-z0-9_-]{1,64}$/;
 const UNSAFE_CHARS = /[\0\r\n]/;
 
+const DEFAULT_REF = "main";
+const FINISHED_PR_STATES: ReadonlySet<string> = new Set(["MERGED", "CLOSED"]);
+const UNKNOWN_RUN_NOTE = "The run started but its ID is unknown. Do not start it again.";
+
+export const MIN_WAIT_SECONDS = 1;
+export const MAX_WAIT_SECONDS = 3_600;
+export const DEFAULT_WAIT_SECONDS = 300;
 export const DEFAULT_ARTIFACT_MAX_CHARS = 50_000;
 
 export const DEFAULT_PR_EVENTS: readonly string[] = Object.freeze([
   "com.github.pull_request.review.submitted.v1",
   "com.github.pull_request.comment.created.v1",
   "com.github.pull_request.state.changed.v1",
-  "com.github.pull_request.check_suite.status.changed.v1",
+  PR_CHECK_SUITE_EVENT,
 ]);
+
+export interface StartCloudRunInput {
+  readonly repository: string;
+  readonly task: string;
+  readonly contextRepos?: readonly string[] | undefined;
+}
+
+export interface StartCloudRunResult {
+  readonly repository: string;
+  readonly runId?: number | undefined;
+  readonly url?: string | undefined;
+  readonly note?: string | undefined;
+}
 
 export interface DispatchCloudWorkflowInput {
   readonly repository: string;
@@ -162,6 +196,8 @@ export interface CloudTargetsSummary {
 
 export interface CloudDelegateService {
   listTargets(): CloudTargetsSummary;
+  describeTarget(input: { readonly repository: string }): Promise<CloudTargetDescription>;
+  startBoundedRun(kind: BoundedRunKind, input: StartCloudRunInput): Promise<StartCloudRunResult>;
   dispatchWorkflow(input: DispatchCloudWorkflowInput): Promise<DispatchWorkflowResult>;
   delegateIssue(input: DelegateCloudIssueInput): Promise<DelegateCloudIssueResult>;
   getStatus(input: GetCloudStatusInput): Promise<CloudStatusResult>;
@@ -188,10 +224,15 @@ export interface CloudDelegateService {
 
 export interface CreateCloudDelegateServiceOptions {
   readonly config: ResolvedCloudDelegateConfig;
+  readonly allowDispatch?: boolean | undefined;
+  readonly allowDelete?: boolean | undefined;
   readonly github?: GitHubPort | undefined;
   readonly console?: ConsolePort | undefined;
   readonly exec?: ExecPort | undefined;
   readonly fetchImpl?: FetchPort | undefined;
+  /** Receives the raw cause of a failed read, which the caller never sees. */
+  readonly log?: WarningPort | undefined;
+  readonly clock?: Pick<ClockPort, "now"> | undefined;
 }
 
 function assertPositiveInt(value: number, label: string): number {
@@ -215,9 +256,7 @@ function sanitizeInputs(
   const out: Record<string, string> = {};
   if (inputs === undefined) return out;
   for (const [key, value] of Object.entries(inputs)) {
-    if (!VALID_INPUT_KEY.test(key)) {
-      throw new CloudDelegateError("USAGE", `Invalid workflow input key "${key}".`);
-    }
+    assertCallerInputKey(key);
     if (value.includes("\0")) {
       throw new CloudDelegateError("USAGE", `Workflow input "${key}" contains a NUL byte.`);
     }
@@ -254,9 +293,12 @@ function resolvePrEvents(events: readonly string[] | undefined): readonly string
 }
 
 function resolveTimeoutSeconds(timeoutSeconds: number | undefined): number {
-  const resolved = timeoutSeconds ?? 300;
-  if (!Number.isInteger(resolved) || resolved < 1 || resolved > 3600) {
-    throw new CloudDelegateError("USAGE", "timeoutSeconds must be an integer between 1 and 3600.");
+  const resolved = timeoutSeconds ?? DEFAULT_WAIT_SECONDS;
+  if (!Number.isInteger(resolved) || resolved < MIN_WAIT_SECONDS || resolved > MAX_WAIT_SECONDS) {
+    throw new CloudDelegateError(
+      "USAGE",
+      `timeoutSeconds must be an integer between ${MIN_WAIT_SECONDS} and ${MAX_WAIT_SECONDS}.`,
+    );
   }
   return resolved;
 }
@@ -278,6 +320,7 @@ function validateDelegateInput(
     input.workflow !== undefined && input.workflow.trim() !== ""
       ? assertWorkflowAllowed(config, input.workflow)
       : undefined;
+  if (workflow === undefined) assertNoWorkflowOptions(input);
   const parentIssueNumber =
     input.parentIssueNumber === undefined
       ? undefined
@@ -309,32 +352,22 @@ function injectIssueNumberInput(
   return inputs;
 }
 
-async function prepareDelegateDispatch(options: {
-  readonly repository: string;
-  readonly input: DelegateCloudIssueInput;
-  readonly github: GitHubPort;
-}): Promise<{
-  readonly ref: string;
-  readonly inputs: Record<string, string>;
-  readonly issueKey: string | undefined;
-}> {
-  const ref = assertValidRef(options.input.ref ?? "main");
-  const baseInputs = sanitizeInputs(options.input.inputs);
-  const includeIssueNumber = options.input.includeIssueNumberInput ?? true;
-  const issueKey = includeIssueNumber
-    ? (options.input.issueNumberInputKey ?? "issue-number")
-    : undefined;
-  if (issueKey !== undefined && !VALID_INPUT_KEY.test(issueKey)) {
-    throw new CloudDelegateError("USAGE", `Invalid issueNumberInputKey "${issueKey}".`);
-  }
-  const inputs = await resolveContextDispatchInputs({
-    targetRepository: options.repository,
-    contextRepos: options.input.contextRepos,
-    prefetchUrls: options.input.prefetchUrls,
-    baseInputs,
-    github: options.github,
+function planDelegateDispatch(
+  targetRepository: string,
+  workflow: string,
+  input: DelegateCloudIssueInput,
+) {
+  const ref = assertValidRef(input.ref ?? DEFAULT_REF);
+  const includeIssueNumber = input.includeIssueNumberInput ?? true;
+  const issueKey = includeIssueNumber ? (input.issueNumberInputKey ?? "issue-number") : undefined;
+  if (issueKey !== undefined) assertCallerInputKey(issueKey);
+  const context = planContextDispatch({
+    targetRepository,
+    contextRepos: input.contextRepos,
+    prefetchUrls: input.prefetchUrls,
+    baseInputs: sanitizeInputs(input.inputs),
   });
-  return { ref, inputs, issueKey };
+  return { workflow, ref, issueKey, context };
 }
 
 async function withConsoleFallback<T>(options: {
@@ -404,7 +437,7 @@ async function awaitPullRequestChange(
   const { github, repository, id: prNumber, resourceUrl, timeoutSeconds, signal } = request;
   const events = resolvePrEvents(request.events);
   const current = await github.getPrStatus({ repository, prNumber });
-  if (["MERGED", "CLOSED"].includes(current.state.toUpperCase())) {
+  if (FINISHED_PR_STATES.has(current.state.toUpperCase())) {
     return { timedOut: false, event: null, observedBy: "first-read", status: current };
   }
   const waited = await github.awaitEvent({ resourceUrl, events, timeoutSeconds, signal });
@@ -531,6 +564,16 @@ export function createCloudDelegateService(
           fetchImpl: options.fetchImpl,
           defaultTimeoutMs: config.defaultTimeoutMs,
         }));
+  const gate = createPlacementGate({
+    config,
+    allowDispatch: options.allowDispatch ?? false,
+    allowDelete: options.allowDelete ?? false,
+    github,
+    exec: options.exec ?? nodeExecPort,
+    log: options.log,
+    clock: options.clock,
+  });
+  const runInTurn = createKeyedQueue();
 
   async function dispatchResolvedWorkflow(request: {
     readonly repository: string;
@@ -549,6 +592,27 @@ export function createCloudDelegateService(
       transport: resolved.transport,
       ...(resolved.fallbackReason === undefined ? {} : { fallbackReason: resolved.fallbackReason }),
     };
+  }
+
+  async function dispatchBoundedRun(
+    kind: BoundedRunKind,
+    request: Parameters<typeof dispatchResolvedWorkflow>[0],
+  ): Promise<number | undefined> {
+    try {
+      const { workflowRunId } = await dispatchResolvedWorkflow(request);
+      gate.recordBoundedRun(kind, request, workflowRunId);
+      return workflowRunId;
+    } catch (error) {
+      if (error instanceof CloudDelegateError && error.noEffect) throw error;
+      gate.recordBoundedRun(kind, request, undefined);
+      options.log?.(`A cloud-delegate start has no answer: ${formatDiagnosticError(error).error}`);
+      throw new CloudDelegateError(
+        "UPSTREAM_FAILED",
+        `The run on ${request.repository} may have started, but no clear answer came back.`,
+        `Look for it at https://github.com/${request.repository}/actions before you start it again.`,
+        { cause: error },
+      );
+    }
   }
 
   async function applyIssueMetadata(options: {
@@ -587,31 +651,74 @@ export function createCloudDelegateService(
       };
     },
 
+    async describeTarget(input) {
+      return gate.describe(assertRepositoryAllowed(config, input.repository));
+    },
+
+    async startBoundedRun(kind, input) {
+      const repository = assertRepositoryAllowed(config, input.repository);
+      const context = planContextDispatch({
+        targetRepository: repository,
+        contextRepos: input.contextRepos,
+        baseInputs: sanitizeInputs(buildTaskInputs(input.task)),
+      });
+      for (const contextRepository of context.contextRepositories) {
+        assertRepositoryAllowed(config, contextRepository);
+      }
+      const runId = await runInTurn(repository, async () => {
+        const { workflow, capability } = await gate.authorizeBoundedRun(kind, {
+          repository,
+          usesContextRepositories: context.contextRepositories.length > 0,
+        });
+        const inputs = await resolveContextDispatchInputs(context, github);
+        return dispatchBoundedRun(kind, {
+          repository,
+          workflow,
+          ref: DEFAULT_REF,
+          inputs: applyBoundedRunMode({ kind, capability, inputs }),
+        });
+      });
+      return runId === undefined
+        ? { repository, note: UNKNOWN_RUN_NOTE }
+        : { repository, runId, url: buildGitHubResourceUrl(repository, "run", runId) };
+    },
+
     async dispatchWorkflow(input) {
       const repository = assertRepositoryAllowed(config, input.repository);
       const workflow = assertWorkflowAllowed(config, input.workflow);
-      const ref = assertValidRef(input.ref ?? "main");
-      const baseInputs = sanitizeInputs(input.inputs);
-      const inputs = await resolveContextDispatchInputs({
+      const ref = assertValidRef(input.ref ?? DEFAULT_REF);
+      const context = planContextDispatch({
         targetRepository: repository,
         contextRepos: input.contextRepos,
         prefetchUrls: input.prefetchUrls,
-        baseInputs,
-        github,
+        baseInputs: sanitizeInputs(input.inputs),
       });
+      await gate.authorizeOtherRun({
+        repository,
+        usesContextRepositories: context.contextRepositories.length > 0,
+      });
+      const inputs = await resolveContextDispatchInputs(context, github);
       return dispatchResolvedWorkflow({ repository, workflow, ref, inputs });
     },
 
     async delegateIssue(input) {
       const validated = validateDelegateInput(config, input);
-      const preparedDispatch =
+      const plan =
         validated.workflow === undefined
           ? undefined
-          : await prepareDelegateDispatch({
-              repository: validated.repository,
-              input,
-              github,
-            });
+          : planDelegateDispatch(validated.repository, validated.workflow, input);
+      if (plan === undefined && validated.triggerLabels.length === 0) {
+        await gate.authorizeIssue(validated.repository);
+      } else {
+        await gate.authorizeOtherRun({
+          repository: validated.repository,
+          usesContextRepositories: (plan?.context.contextRepositories.length ?? 0) > 0,
+        });
+      }
+      const prepared =
+        plan === undefined
+          ? undefined
+          : { ...plan, inputs: await resolveContextDispatchInputs(plan.context, github) };
 
       const issue = await github.createIssue({
         repository: validated.repository,
@@ -628,18 +735,14 @@ export function createCloudDelegateService(
       });
 
       const dispatch =
-        validated.workflow !== undefined && preparedDispatch !== undefined
-          ? await dispatchResolvedWorkflow({
+        prepared === undefined
+          ? undefined
+          : await dispatchResolvedWorkflow({
               repository: validated.repository,
-              workflow: validated.workflow,
-              ref: preparedDispatch.ref,
-              inputs: injectIssueNumberInput(
-                preparedDispatch.inputs,
-                issue.number,
-                preparedDispatch.issueKey,
-              ),
-            })
-          : undefined;
+              workflow: prepared.workflow,
+              ref: prepared.ref,
+              inputs: injectIssueNumberInput(prepared.inputs, issue.number, prepared.issueKey),
+            });
 
       return {
         repository: validated.repository,
@@ -777,6 +880,7 @@ export function createCloudDelegateService(
     async cancelRun(input) {
       const repository = assertRepositoryAllowed(config, input.repository);
       const runId = assertPositiveInt(input.runId, "runId");
+      gate.authorizeCancel(repository);
       const resolved = await withConsoleFallback({
         consolePort,
         mutating: true,
@@ -798,6 +902,7 @@ export function createCloudDelegateService(
     async deleteRun(input) {
       const repository = assertRepositoryAllowed(config, input.repository);
       const runId = assertPositiveInt(input.runId, "runId");
+      gate.authorizeDelete(repository);
       const resolved = await withConsoleFallback({
         consolePort,
         mutating: true,

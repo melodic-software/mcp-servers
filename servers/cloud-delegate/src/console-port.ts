@@ -1,5 +1,7 @@
+import { constants } from "node:http2";
+
 import { DEFAULT_TIMEOUT_MS } from "./config.ts";
-import { CloudDelegateError } from "./errors.ts";
+import { CloudDelegateError, toUnsentError } from "./errors.ts";
 import type { ConsolePort, FetchPort } from "./port-types.ts";
 
 function asString(value: unknown, fallback = ""): string {
@@ -8,6 +10,13 @@ function asString(value: unknown, fallback = ""): string {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function isClientError(status: number): boolean {
+  return (
+    status >= constants.HTTP_STATUS_BAD_REQUEST &&
+    status < constants.HTTP_STATUS_INTERNAL_SERVER_ERROR
+  );
 }
 
 function isTimeoutOrAbortError(error: unknown): boolean {
@@ -131,7 +140,9 @@ export function createHttpConsolePort(options: {
 
   return {
     async dispatchWorkflow(request) {
-      const token = await fetchCsrfToken();
+      const token = await fetchCsrfToken().catch((error: unknown) => {
+        throw toUnsentError(error);
+      });
       const endpoint = "/api/hil/dispatch";
       const res = await fetchWithTimeout(
         endpoint,
@@ -156,6 +167,8 @@ export function createHttpConsolePort(options: {
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
           `Console dispatch failed with HTTP ${res.status}: ${body}`,
+          undefined,
+          { noEffect: isClientError(res.status) },
         );
       }
       const doc = await parseResponseJson(res, endpoint, requestTimeoutMs, true);

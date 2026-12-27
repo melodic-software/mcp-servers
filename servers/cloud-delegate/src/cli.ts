@@ -1,8 +1,12 @@
 import { readFile } from "node:fs/promises";
 
 import {
+  ALLOW_DELETE_OPTION,
+  ALLOW_DISPATCH_OPTION,
   type ConfigEnvPort,
   type ConfigFsPort,
+  DELETE_ENABLED_ENV_VAR,
+  DISPATCH_ENABLED_ENV_VAR,
   loadCloudDelegateConfig,
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
@@ -12,6 +16,7 @@ import {
   type CloudTargetKind,
   createCloudDelegateService,
 } from "./core.ts";
+import type { BoundedRunKind } from "./dispatch-context.ts";
 import { CloudDelegateError, exitCodeForError, formatDiagnosticError } from "./errors.ts";
 import type { ConsolePort, ExecPort, FetchPort, GitHubPort } from "./port-types.ts";
 
@@ -25,6 +30,8 @@ export interface CliIo {
 }
 
 export interface RunCliOptions {
+  readonly allowDispatch?: boolean | undefined;
+  readonly allowDelete?: boolean | undefined;
   readonly config?: ResolvedCloudDelegateConfig | undefined;
   readonly fs?: ConfigFsPort | undefined;
   readonly env?: ConfigEnvPort | undefined;
@@ -52,8 +59,15 @@ Global options:
   -V, --version            Show version
   -h, --help               Show this help text
 
+Write opt-ins (these commands are refused without theirs):
+  --${ALLOW_DISPATCH_OPTION}         dispatch, delegate, cancel (or ${DISPATCH_ENABLED_ENV_VAR}=true)
+  --${ALLOW_DELETE_OPTION}           delete (or ${DELETE_ENABLED_ENV_VAR}=true)
+
 Commands:
   targets
+  describe       --repo <o/r>
+  start-readonly --repo <o/r> --task <text> [--context-repo <o/r> ...]
+  start-draft-pr --repo <o/r> --task <text> [--context-repo <o/r> ...]
   dispatch       --repo <o/r> --workflow <file.yml> [--ref main] [--input k=v ...]
                  [--context-repo <o/r> ...] [--prefetch-url <https-url> ...]
   delegate       --repo <o/r> --title <text> [--body <text> | --body-file <path|->]
@@ -85,12 +99,25 @@ const BOOLEAN_FLAGS = new Set([
   "no-issue-number-input",
   "fail-on-timeout",
   "confirm",
+  ALLOW_DISPATCH_OPTION,
+  ALLOW_DELETE_OPTION,
+]);
+const START_FLAGS: ReadonlySet<string> = new Set([
+  "config",
+  "help",
+  "repo",
+  "task",
+  "context-repo",
 ]);
 const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
   targets: new Set(["config", "help", "version"]),
+  describe: new Set(["config", "help", "repo"]),
+  "start-readonly": START_FLAGS,
+  "start-draft-pr": START_FLAGS,
   dispatch: new Set([
     "config",
     "help",
+    ALLOW_DISPATCH_OPTION,
     "repo",
     "workflow",
     "ref",
@@ -101,6 +128,7 @@ const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = 
   delegate: new Set([
     "config",
     "help",
+    ALLOW_DISPATCH_OPTION,
     "repo",
     "title",
     "body",
@@ -139,8 +167,8 @@ const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = 
     "entry",
     "max-chars",
   ]),
-  cancel: new Set(["config", "help", "repo", "run"]),
-  delete: new Set(["config", "help", "repo", "run", "confirm"]),
+  cancel: new Set(["config", "help", ALLOW_DISPATCH_OPTION, "repo", "run"]),
+  delete: new Set(["config", "help", ALLOW_DELETE_OPTION, "repo", "run", "confirm"]),
 });
 
 function consumeFlagValue(
@@ -228,6 +256,7 @@ function parseFlags(command: string, args: readonly string[]): ParsedFlags {
     const { key, eqIndex } = resolveFlagKey(token);
     assertFlagAllowed(command, key);
     if (BOOLEAN_FLAGS.has(key)) {
+      if (eqIndex >= 0) throw new CloudDelegateError("USAGE", `Flag --${key} takes no value.`);
       booleans.add(key);
       continue;
     }
@@ -340,6 +369,14 @@ async function resolveDelegateBody(
   return readBodyFileFromPort(bodyFile, io, fs);
 }
 
+function startBoundedRun(service: CloudDelegateService, kind: BoundedRunKind, flags: ParsedFlags) {
+  return service.startBoundedRun(kind, {
+    repository: requireString(flags, "repo"),
+    task: requireString(flags, "task"),
+    contextRepos: flags.multis.get("context-repo"),
+  });
+}
+
 async function executeCommand(
   service: CloudDelegateService,
   command: string,
@@ -353,6 +390,18 @@ async function executeCommand(
   switch (command) {
     case "targets":
       return { data: service.listTargets(), exitCode: 0 };
+
+    case "describe":
+      return {
+        data: await service.describeTarget({ repository: requireString(flags, "repo") }),
+        exitCode: 0,
+      };
+
+    case "start-readonly":
+      return { data: await startBoundedRun(service, "readonlyRun", flags), exitCode: 0 };
+
+    case "start-draft-pr":
+      return { data: await startBoundedRun(service, "draftPrRun", flags), exitCode: 0 };
 
     case "dispatch":
       return {
@@ -524,10 +573,13 @@ export async function runCli(
         configPath: flags.singles.get("config"),
         fs: options.fs,
         env: options.env,
+        warn: (message) => io.stderr(`${message}\n`),
       }));
 
     const service = createCloudDelegateService({
       config,
+      allowDispatch: options.allowDispatch || flags.booleans.has(ALLOW_DISPATCH_OPTION),
+      allowDelete: options.allowDelete || flags.booleans.has(ALLOW_DELETE_OPTION),
       github: options.github,
       console: options.console,
       exec: options.exec,

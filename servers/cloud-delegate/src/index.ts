@@ -2,6 +2,8 @@
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import {
+  ALLOW_DELETE_OPTION,
+  ALLOW_DISPATCH_OPTION,
   isDeleteEnabledFromEnv,
   isDispatchEnabledFromEnv,
   loadCloudDelegateConfig,
@@ -20,9 +22,9 @@ function parseStartupOptions(argv: readonly string[]): {
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
-    if (arg === "--allow-dispatch") {
+    if (arg === `--${ALLOW_DISPATCH_OPTION}`) {
       allowDispatch = true;
-    } else if (arg === "--allow-delete") {
+    } else if (arg === `--${ALLOW_DELETE_OPTION}`) {
       allowDelete = true;
     } else if (arg === "--config") {
       const next = argv[i + 1];

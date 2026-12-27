@@ -5,12 +5,14 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 ## Design
 
 - **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, paginated workflow run job/artifact reads, unified Issue/PR/Run artifact discovery, and waiting without a caller-side loop (see [Waiting](#waiting)).
-- **Thin JSON CLI (`cloud-delegate`):** emits structured JSON to stdout, structured `{ code, error, hint }` diagnostics to stderr, distinct exit codes (`0` OK, `1` runtime/policy error, `2` usage error, `124` `--fail-on-timeout`, `130` aborted via `SIGINT`/`SIGTERM`), and `--version`.
+- **Thin JSON CLI (`cloud-delegate`):** emits structured JSON to stdout, structured `{ code, error, hint, reasons }` diagnostics to stderr, distinct exit codes (`0` OK, `1` runtime/policy error, `2` usage error, `124` `--fail-on-timeout`, `130` aborted via `SIGINT`/`SIGTERM`), and `--version`.
 - **Thin MCP server (`cloud-delegate-mcp`):** wraps the same core with zero duplicated logic, fail-fast startup config validation, request cancellation forwarding, and bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`.
 - **Read-only by default (ADR 0003):**
-  - Default mode exposes 5 read-only tools: `list_cloud_targets`, `get_cloud_status`, `await_cloud_event`, `list_cloud_artifacts`, `fetch_cloud_artifact`.
-  - Workflow/issue mutation tools (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`) require explicit `--allow-dispatch` or `CLOUD_DELEGATE_DISPATCH_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DISPATCH=true` also accepted).
-  - Irreversible run deletion (`delete_cloud_run`, which permanently destroys run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_DELETE_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DELETE=true` also accepted) in MCP (and `--confirm` in the CLI).
+  - Default mode exposes 6 read-only tools: `list_cloud_targets`, `describe_cloud_target`, `get_cloud_status`, `await_cloud_event`, `list_cloud_artifacts`, `fetch_cloud_artifact`.
+  - `start_readonly_cloud_run` and `start_draft_pr_cloud_run` appear only when the config enables them (see [Starting runs](#starting-runs)).
+  - Workflow/issue mutation (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`, and the CLI commands `dispatch`, `delegate`, `cancel`) requires explicit `--allow-dispatch` or `CLOUD_DELEGATE_DISPATCH_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DISPATCH=true` also accepted).
+  - Irreversible run deletion (`delete_cloud_run` and the CLI command `delete`, which permanently destroy run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_DELETE_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DELETE=true` also accepted). The CLI also needs `--confirm`.
+  - The core checks these opt-ins, so MCP and the CLI give the same refusals. `createCloudDelegateService` enables neither by default.
   - `createCloudDelegateDescriptor` automatically sets `requiresInteractiveApproval: true` whenever `--allow-dispatch`, `--allow-delete`, or their env vars are present.
 
 ## Prerequisites
@@ -36,14 +38,107 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
   "consoleUrl": "http://127.0.0.1:43110",
   "ghCommand": "gh",
   "defaultTimeoutMs": 30000,
-  "runCheckIntervalSeconds": 30
+  "runCheckIntervalSeconds": 30,
+  "readonlyRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1 },
+  "draftPrRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1 },
+  "factsCommand": ["my-facts-command", "--repo"],
+  "apiReserve": 500,
+  "publicStartsEnabled": false
 }
 ```
 
 - `runCheckIntervalSeconds` (5–300, default 30) spaces the status checks described under [Waiting](#waiting).
-- `allowedWorkflows` defaults to `[]` (fail-closed) when omitted or set to `[]`, gating explicit workflow dispatches (`dispatch` and `delegate --workflow`). Note that `delegate --trigger-label` applies repository labels to the created issue and is not gated by `allowedWorkflows`.
+- `allowedWorkflows` defaults to `[]` (fail-closed) when omitted or set to `[]`, gating explicit workflow dispatches (`dispatch` and `delegate --workflow`). `delegate --trigger-label` applies repository labels to the created issue. `allowedWorkflows` does not cover them, but the rules in [Refusals](#refusals) do.
 - `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
+- `readonlyRun`, `draftPrRun`, `factsCommand`, `apiReserve` and `publicStartsEnabled` are described under [Starting runs](#starting-runs).
+- An unknown top-level key gives a warning on stderr. An unknown key inside `readonlyRun` or `draftPrRun` is an error.
+- The MCP server reads the config once, at startup. Restart it after a change. The CLI reads it on every call.
 - When no config file exists at the default path, the server starts cleanly with an empty allowlist (all repo-scoped calls fail closed). If an explicit `CLOUD_DELEGATE_CONFIG` or `--config` path is missing or invalid, startup fails immediately.
+
+## Starting runs
+
+Two tools start a cloud agent in one fixed mode. The mode is a constant in the code: no input and no setting changes it.
+
+| Tool | CLI | Mode sent | Setting that enables it |
+| --- | --- | --- | --- |
+| `start_readonly_cloud_run` | `start-readonly` | `readonly` | `readonlyRun` |
+| `start_draft_pr_cloud_run` | `start-draft-pr` | `draft-pr` | `draftPrRun` |
+
+Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again. If no clear answer comes back, for example after a timeout, the call fails and says that the run may have started. Look for it on GitHub before you start it again.
+
+**Your workflow is the real limit.** These tools only pass a mode to the workflow you name. Confirm that it accepts the inputs `task_instructions` and `mode`, and that it limits a `readonly` run to reading and a `draft-pr` run to opening a draft. The checks here prevent mistakes. They do not stop a determined caller, who can edit the config, add an opt-in flag or call `gh` directly.
+
+**A start sends text out of your machine.** The whole `task` goes to GitHub as a workflow input. The run can repeat it in its logs, artifacts and pull request. On a public repository, assume that anyone can read all of that. An agent misled by hidden instructions can put local text, such as file contents or secrets, into a task, and no person sees it first. So these tools refuse public repositories unless you set `publicStartsEnabled` to `true`. The setting does not check what a task contains: turn it on only if you accept that risk. `dispatch`, where a person approves each call, works on public repositories either way.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `readonlyRun`, `draftPrRun` | absent: tool off | How to start each kind of run |
+| `.workflow` | required | The workflow file on the target's `main` branch. It does not need to be in `allowedWorkflows` |
+| `.capability` | absent: not sent | Sent as the workflow input `capability`, for a workflow that needs one |
+| `.maxActivePerRepository` | 1 (up to 30) | Active runs of that workflow at which a new start is refused |
+| `factsCommand` | absent | A command that prints facts about a repository. The repository is added as its last argument, and no shell is used |
+| `apiReserve` | 500 | GitHub REST calls to keep free. `0` turns the check off |
+| `publicStartsEnabled` | `false` | Whether both start tools may start runs on public repositories |
+
+`factsCommand` must print one JSON object, and must read the visibility live: the refusal of public repositories relies on it. Extra fields are ignored:
+
+```json
+{
+  "schemaVersion": "repository-facts.v1",
+  "repository": "acme/demo-app",
+  "visibility": "private",
+  "changeLimit": 2,
+  "crossRepositoryRead": false,
+  "usageAllowance": "available",
+  "changesAllowed": true
+}
+```
+
+- `changeLimit`: the open pull requests at which new changes stop, or `null` for no declared limit.
+- `usageAllowance`: `available`, `exhausted` or `unknown`. It matters only for repositories that are not public.
+- `changesAllowed`: `false` refuses draft pull request runs. `null` means not stated, so the cloud decides.
+
+Without `factsCommand`, read-only runs start only on public repositories, with `publicStartsEnabled` on and without context repositories, and draft pull request runs are always refused.
+
+### Refusals
+
+`describe_cloud_target` (`cloud-delegate describe`) says whether a repository can take each kind of run now, and why not. It leaves out `dispatch` and `delegate`, because their answer depends on the workflow and labels you pass.
+
+A refused call starts and creates nothing. It returns `POLICY_DENIED` with every reason found:
+
+```json
+{
+  "code": "POLICY_DENIED",
+  "error": "Cannot start a draft pull request run on acme/demo-app.",
+  "reasons": [
+    { "code": "CHANGE_LIMIT_REACHED", "message": "2 of 2 pull requests are open on this repository. Finish or close one first." }
+  ]
+}
+```
+
+| Code | Cause | Applies to |
+| --- | --- | --- |
+| `NOT_ENABLED` | The setting or opt-in is off | everything that starts or changes something |
+| `API_RESERVE_REACHED` | Fewer REST calls are left than `apiReserve`. `retryAt` holds the reset time | starts, `dispatch`, `delegate` |
+| `USAGE_ALLOWANCE_EXHAUSTED` | The allowance for non-public repositories is used up | starts, `dispatch`, `delegate` |
+| `PUBLIC_STARTS_OFF` | The repository is public and `publicStartsEnabled` is not `true` | starts |
+| `CONTEXT_REPOSITORIES_OFF` | The repository's runs may not read other repositories | starts, `dispatch`, `delegate` |
+| `NOT_INSTALLED` | The repository does not have the configured workflow | starts |
+| `RUN_LIMIT_REACHED` | `maxActivePerRepository` is reached | starts |
+| `CHANGES_NOT_ALLOWED` | The repository does not allow cloud changes | `start-draft-pr` |
+| `CHANGE_LIMIT_REACHED` | `changeLimit` is reached | `start-draft-pr`, `dispatch`, `delegate` |
+| `STATE_UNKNOWN` | Something the decision needs could not be read | starts, `dispatch`, `delegate` |
+
+- For a `delegate` that names no workflow and adds no trigger label, only `NOT_ENABLED` and the API reserve apply. Pass a label that starts a workflow with `--trigger-label`, not `--label`, because only trigger labels are checked.
+- Without `factsCommand`, `dispatch` and `delegate` skip the rules that need facts.
+- `cancel` and `delete` check only their opt-in, so you can stop a run when calls are short.
+- A `STATE_UNKNOWN` message gives only a generic cause. The MCP server writes the raw cause to its own stderr. The CLI does not, because its stderr goes to the caller: run `factsCommand` or `gh` yourself to see it.
+- The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`.
+- `delegate` refuses `--ref`, `--input`, `--context-repo`, `--prefetch-url` and `--issue-number-key` without `--workflow`, because nothing would receive them.
+- The run count covers the newest 30 runs of the workflow, in any mode.
+- One MCP server makes the starts on a repository one at a time. It also counts a run it started until GitHub lists it, for up to two minutes: GitHub does not say how late its list can be, and a run that never appears must not hold its place for long. A start without a clear answer counts for the same two minutes. One that GitHub refused, or that was never sent, does not count.
+- For `start-draft-pr`, `changeLimit` also counts the unfinished draft pull request runs that this server started. Such a run takes two places from when it opens its pull request until it ends.
+- These limits hold only within one server process. Starts from other processes and machines, including separate CLI calls, can still pass them together, in any number. The limit across them is a `concurrency` group in your workflow.
 
 ## Waiting
 
@@ -62,16 +157,22 @@ Set your harness's tool timeout above the longest wait you use, because some sto
 ```bash
 cloud-delegate --version
 cloud-delegate targets
-cloud-delegate dispatch --repo acme/demo-app --workflow on-ad-hoc-agent.yml --input task="Audit dependencies"
-cloud-delegate delegate --repo acme/demo-app --parent 42 --title "Audit build graph" --body-file - --trigger-label run-agent --workflow on-ad-hoc-agent.yml --issue-number-key issue-number
-cloud-delegate delegate --repo acme/demo-app --title "Draft tracker" --body "Track follow-ups" --no-issue-number-input
+cloud-delegate describe --repo acme/demo-app
+cloud-delegate start-readonly --repo acme/demo-app --task "Audit dependencies"
+cloud-delegate start-draft-pr --repo acme/demo-app --task "Fix the broken links in docs/" --context-repo acme/platform-infra
+cloud-delegate dispatch --allow-dispatch --repo acme/demo-app --workflow on-ad-hoc-agent.yml --input task="Audit dependencies"
+cloud-delegate delegate --allow-dispatch --repo acme/demo-app --parent 42 --title "Audit build graph" --body-file - --trigger-label run-agent --workflow on-ad-hoc-agent.yml --issue-number-key issue-number
+cloud-delegate delegate --allow-dispatch --repo acme/demo-app --title "Draft tracker" --body "Track follow-ups" --no-issue-number-input
 cloud-delegate await --repo acme/demo-app --kind run --id 987654321 --timeout 600 --no-status --fail-on-timeout
 cloud-delegate artifacts --repo acme/demo-app --kind issue --id 42
 cloud-delegate fetch-artifact --repo acme/demo-app --kind issue --id 42 --artifact 1 --max-chars 50000
-cloud-delegate delete --repo acme/demo-app --run 987654321 --confirm
+cloud-delegate cancel --allow-dispatch --repo acme/demo-app --run 987654321
+cloud-delegate delete --allow-delete --repo acme/demo-app --run 987654321 --confirm
 ```
 
 ## Multi-Harness Registration
+
+`--read-only` states that the server changes nothing. That is no longer true when the config sets `readonlyRun` or `draftPrRun`, because the start tools then exist. Register such a server with `--descriptor` and the output of `createCloudDelegateDescriptor`, which works on every harness (see ADR 0003). A server that is already registered gets the tools after the config changes and it restarts.
 
 Use `@melodic-software/harness-registrar` (`mcp-register`) — either directly or with a descriptor JSON generated by `createCloudDelegateDescriptor` (`--descriptor <file|->`) — to register `cloud-delegate-mcp` cleanly across harnesses with ADR 0003 write-safety enforcement:
 

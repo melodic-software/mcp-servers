@@ -1,8 +1,11 @@
+import type { Refusal } from "./placement-policy.ts";
+
 export type CloudDelegateErrorCode =
   | "USAGE"
   | "CONFIG_INVALID"
   | "CONFIG_NOT_FOUND"
   | "ALLOWLIST_DENIED"
+  | "POLICY_DENIED"
   | "PRECONDITION_FAILED"
   | "CONFIRMATION_REQUIRED"
   | "UPSTREAM_FAILED"
@@ -12,24 +15,35 @@ export interface DiagnosticPayload {
   readonly code: CloudDelegateErrorCode;
   readonly error: string;
   readonly hint?: string | undefined;
+  readonly reasons?: readonly Refusal[] | undefined;
 }
 
 export class CloudDelegateError extends Error {
   readonly code: CloudDelegateErrorCode;
   readonly hint?: string | undefined;
   readonly unreachable?: boolean | undefined;
+  readonly reasons?: readonly Refusal[] | undefined;
+  /** True only if the failed request certainly changed nothing: it was refused or never sent. */
+  readonly noEffect?: boolean | undefined;
 
   constructor(
     code: CloudDelegateErrorCode,
     message: string,
     hint?: string,
-    options?: { readonly unreachable?: boolean | undefined; readonly cause?: unknown },
+    options?: {
+      readonly unreachable?: boolean | undefined;
+      readonly reasons?: readonly Refusal[] | undefined;
+      readonly cause?: unknown;
+      readonly noEffect?: boolean | undefined;
+    },
   ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "CloudDelegateError";
     this.code = code;
     this.hint = hint;
     this.unreachable = options?.unreachable;
+    this.reasons = options?.reasons;
+    this.noEffect = options?.noEffect;
   }
 
   toDiagnostic(): DiagnosticPayload {
@@ -37,6 +51,7 @@ export class CloudDelegateError extends Error {
       code: this.code,
       error: this.message,
       ...(this.hint === undefined ? {} : { hint: this.hint }),
+      ...(this.reasons === undefined ? {} : { reasons: this.reasons }),
     };
   }
 }
@@ -47,6 +62,11 @@ export function formatDiagnosticError(error: unknown): DiagnosticPayload {
   }
   const message = error instanceof Error ? error.message : String(error);
   return { code: "UPSTREAM_FAILED", error: message };
+}
+
+export function toUnsentError(cause: unknown): CloudDelegateError {
+  const { code, error, hint } = formatDiagnosticError(cause);
+  return new CloudDelegateError(code, error, hint, { cause, noEffect: true });
 }
 
 const PRE_CONNECT_UNREACHABLE_CODES = new Set([
@@ -63,7 +83,8 @@ const READ_ONLY_AMBIGUOUS_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "U
 function extractNetworkErrorCode(error: unknown): string {
   if (typeof error !== "object" || error === null) return "";
   const rec = error as { readonly code?: unknown; readonly cause?: unknown };
-  if (typeof rec.code === "string" && rec.code !== "") return rec.code;
+  const isNetworkError = !(error instanceof CloudDelegateError);
+  if (isNetworkError && typeof rec.code === "string" && rec.code !== "") return rec.code;
   if (rec.cause !== undefined && rec.cause !== error) {
     return extractNetworkErrorCode(rec.cause);
   }
