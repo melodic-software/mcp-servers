@@ -311,6 +311,20 @@ function formatTargetsOutput(config: ResolvedHostInspectConfig): string {
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
+function filterWorkspaceResultsByRepoSlug(
+  results: readonly GitWorkspacesResult[],
+  repoSlugFilter: string | undefined,
+): readonly GitWorkspacesResult[] {
+  if (repoSlugFilter === undefined || repoSlugFilter.trim() === "") return results;
+  return results.map((result) => {
+    if (!result.online) return result;
+    const workspaces = result.workspaces.filter((ws) =>
+      matchesRepoSlug(ws.path, deriveRepoSlugFromPath(ws.path), repoSlugFilter),
+    );
+    return { ...result, workspaces };
+  });
+}
+
 async function runWorkspacesCommand(
   config: ResolvedHostInspectConfig,
   flags: ParsedFlags,
@@ -327,9 +341,10 @@ async function runWorkspacesCommand(
   const includeClean = flags.booleans.has("include-clean");
 
   const targets = selectTargets(config, targetName, timeoutMs);
-  const results = await Promise.all(
+  const rawResults = await Promise.all(
     targets.map((target) => probeGitWorkspaces(target, { exec, includeClean, maxRepos })),
   );
+  const results = filterWorkspaceResultsByRepoSlug(rawResults, repoSlug);
 
   if (format === "json") {
     return `${JSON.stringify({ probedAt: new Date().toISOString(), results }, null, 2)}\n`;

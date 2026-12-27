@@ -242,6 +242,40 @@ describe("host-inspect-cli", () => {
     }
   });
 
+  it("applies --repo-slug filter to --format json output", async () => {
+    const exec: ExecPort = {
+      async execFile() {
+        return {
+          stdout: [
+            "===REPO===\t/srv/repos/github.com/acme/widget\t0\tok\tfeat/cli\torigin/feat/cli\t1\t0\t2\t0",
+            "===REPO===\t/srv/repos/github.com/acme/other\t0\tok\tfeat/other\torigin/feat/other\t0\t0\t1\t0",
+            "",
+          ].join("\n"),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+
+    const cap = captureIo();
+    const code = await runCli(
+      ["workspaces", "--format", "json", "--target", "dev-wsl", "--repo-slug", "acme/widget"],
+      { config: sampleConfig(), exec, io: cap.io },
+    );
+
+    assert.equal(code, 0);
+    assert.equal(cap.getStderr(), "");
+    const decoded = JSON.parse(cap.getStdout()) as {
+      results: { target: string; workspaces: { path: string; branch: string }[] }[];
+    };
+    assert.equal(decoded.results.length, 1);
+    assert.deepEqual(
+      decoded.results[0]?.workspaces.map((ws) => ws.path),
+      ["/srv/repos/github.com/acme/widget"],
+    );
+  });
+
   it("returns exit 1 when an unknown --target is requested", async () => {
     const cap = captureIo();
     const code = await runCli(["workspaces", "--target", "does-not-exist"], {
