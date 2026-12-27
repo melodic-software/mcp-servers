@@ -524,8 +524,11 @@ async function inspectLocalCrossUserGoneRepo(
     acc.skippedCount += 1;
     return;
   }
-  const gone = await withPrivateCrossUserGitDir(safety, ({ env, safeDir }) =>
-    probeLocalGoneBranches(repoPath, ctx.exec, ctx.timeoutMs, { safeDir, env }),
+  const gone = await withPrivateCrossUserGitDir(
+    safety,
+    ({ env, safeDir }) =>
+      probeLocalGoneBranches(repoPath, ctx.exec, ctx.timeoutMs, { safeDir, env }),
+    { exec: ctx.exec },
   );
   if (gone === undefined) {
     acc.skippedCount += 1;

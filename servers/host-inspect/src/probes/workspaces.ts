@@ -1,12 +1,16 @@
 import type { TargetConfig } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runSshProbe } from "../exec.ts";
 import {
-  buildPosixCrossUserGuardSnippet,
-  buildWindowsCrossUserGuardSnippet,
   checkLocalCrossUserRepoSafety,
+  readTrustedGitLineEndingDefaults,
+  type TrustedGitLineEndingDefaults,
   UNSAFE_CROSS_USER_CONFIG_REASON,
   withPrivateCrossUserGitDir,
 } from "./git-safety.ts";
+import {
+  buildPosixCrossUserGuardSnippet,
+  buildWindowsCrossUserGuardSnippet,
+} from "./git-safety-scripts.ts";
 import {
   checkLocalRepoConfig,
   type DiscoveryState,
@@ -278,7 +282,20 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
     .map((name) => `*/${name}`)
     .join("|");
 
+  const trustedDefaultsSetup = allowCrossUser
+    ? [
+        'xu_aclf="$(git config --global --includes --get core.autocrlf 2>/dev/null || git config --system --includes --get core.autocrlf 2>/dev/null || true)"',
+        'xu_eol="$(git config --global --includes --get core.eol 2>/dev/null || git config --system --includes --get core.eol 2>/dev/null || true)"',
+        'xu_aclf="$(printf "%s" "$xu_aclf" | tr \'[:upper:]\' \'[:lower:]\')"',
+        'xu_eol="$(printf "%s" "$xu_eol" | tr \'[:upper:]\' \'[:lower:]\')"',
+        'case "$xu_aclf" in true|false|input) ;; *) xu_aclf="" ;; esac',
+        'case "$xu_eol" in lf|crlf|native) ;; *) xu_eol="" ;; esac',
+        'export XU_AUTOCRLF="$xu_aclf" XU_EOL="$xu_eol"',
+      ]
+    : [];
+
   return [
+    ...trustedDefaultsSetup,
     'tmp="$(mktemp)"',
     "trap 'rm -f \"$tmp\"' EXIT",
     "count=0",
@@ -441,7 +458,23 @@ function buildWindowsWorkspaceScript(
 ): string {
   const literalList = roots.map(quotePowerShellLiteral).join(", ");
   const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
-  const crossUserHelper = allowCrossUser ? `${buildWindowsCrossUserGuardSnippet()}\n` : "";
+  const crossUserHelper = allowCrossUser
+    ? [
+        buildWindowsCrossUserGuardSnippet(),
+        "$script:xuCfgPrefix = ''",
+        "if ($hasGit) {",
+        "  $ac = ((& git config --global --includes --get core.autocrlf 2>$null) | Select-Object -Last 1)",
+        "  if ([string]::IsNullOrWhiteSpace($ac)) { $ac = ((& git config --system --includes --get core.autocrlf 2>$null) | Select-Object -Last 1) }",
+        "  $eo = ((& git config --global --includes --get core.eol 2>$null) | Select-Object -Last 1)",
+        "  if ([string]::IsNullOrWhiteSpace($eo)) { $eo = ((& git config --system --includes --get core.eol 2>$null) | Select-Object -Last 1) }",
+        "  $pl = [Collections.Generic.List[string]]::new()",
+        `  if ($null -ne $ac -and ([string]$ac).Trim() -match '(?i)^(true|false|input)$') { $pl.Add("\`tautocrlf = " + ([string]$ac).Trim().ToLowerInvariant()) }`,
+        `  if ($null -ne $eo -and ([string]$eo).Trim() -match '(?i)^(lf|crlf|native)$') { $pl.Add("\`teol = " + ([string]$eo).Trim().ToLowerInvariant()) }`,
+        `  if ($pl.Count -gt 0) { $script:xuCfgPrefix = "[core]\`n" + ($pl -join "\`n") + "\`n" }`,
+        "}",
+        "",
+      ].join("\n")
+    : "";
   const inspectFn = buildWindowsWorkspaceInspectFn(allowCrossUser);
   return `
 $ProgressPreference = 'SilentlyContinue'
@@ -502,43 +535,48 @@ async function inspectLocalCrossUserRepo(
   item: RepoLocation,
   exec: ExecPort,
   timeoutMs: number,
+  trustedDefaults?: TrustedGitLineEndingDefaults,
 ): Promise<GitWorkspaceSummary> {
   const safety = await checkLocalCrossUserRepoSafety(item.path);
   if (!safety.safe) {
     return makeSkippedSummary(item, UNSAFE_CROSS_USER_CONFIG_REASON);
   }
-  const summary = await withPrivateCrossUserGitDir(safety, async ({ env, safeDir }) => {
-    const res = await exec.execFile(
-      "git",
-      [
-        "-c",
-        `safe.directory=${safeDir}`,
-        "--no-optional-locks",
-        "-c",
-        "core.fsmonitor=false",
-        `--work-tree=${safeDir}`,
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "--ignore-submodules=all",
-      ],
-      { timeoutMs, env },
-    );
-    if (execFailed(res)) {
-      return makeErrorSummary(item, formatExecError(res));
-    }
-    let goneBranchCount: number | undefined;
-    if (!item.isWorktree) {
-      const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs, { safeDir, env });
-      goneBranchCount = gone.ok ? gone.count : undefined;
-    }
-    return parsePorcelainBlock(
-      item.path,
-      item.isWorktree,
-      res.stdout.split(/\r?\n/),
-      goneBranchCount,
-    );
-  });
+  const summary = await withPrivateCrossUserGitDir(
+    safety,
+    async ({ env, safeDir }) => {
+      const res = await exec.execFile(
+        "git",
+        [
+          "-c",
+          `safe.directory=${safeDir}`,
+          "--no-optional-locks",
+          "-c",
+          "core.fsmonitor=false",
+          `--work-tree=${safeDir}`,
+          "status",
+          "--porcelain=v2",
+          "--branch",
+          "--ignore-submodules=all",
+        ],
+        { timeoutMs, env },
+      );
+      if (execFailed(res)) {
+        return makeErrorSummary(item, formatExecError(res));
+      }
+      let goneBranchCount: number | undefined;
+      if (!item.isWorktree) {
+        const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs, { safeDir, env });
+        goneBranchCount = gone.ok ? gone.count : undefined;
+      }
+      return parsePorcelainBlock(
+        item.path,
+        item.isWorktree,
+        res.stdout.split(/\r?\n/),
+        goneBranchCount,
+      );
+    },
+    { exec, trustedDefaults },
+  );
   return summary ?? makeSkippedSummary(item, UNSAFE_CROSS_USER_CONFIG_REASON);
 }
 
@@ -547,9 +585,10 @@ async function inspectLocalRepo(
   exec: ExecPort,
   timeoutMs: number,
   allowCrossUser: boolean,
+  trustedDefaults?: TrustedGitLineEndingDefaults,
 ): Promise<GitWorkspaceSummary> {
   if (allowCrossUser) {
-    return await inspectLocalCrossUserRepo(item, exec, timeoutMs);
+    return await inspectLocalCrossUserRepo(item, exec, timeoutMs, trustedDefaults);
   }
 
   const cfgCheck = await checkLocalRepoConfig(item.path, exec, timeoutMs);
@@ -632,6 +671,11 @@ async function probeLocalWorkspaces(
 
   const all: GitWorkspaceSummary[] = [];
   const perRepoTimeout = Math.min(4000, target.timeoutMs);
+  const allowCrossUser = Boolean(target.allowCrossUserGitRepos);
+  const trustedDefaults =
+    allowCrossUser && state.out.length > 0
+      ? await readTrustedGitLineEndingDefaults(options.exec, perRepoTimeout)
+      : undefined;
   let cursor = 0;
   const workerCount = Math.min(LOCAL_GIT_CONCURRENCY, state.out.length);
   const workers = Array.from({ length: workerCount }, async () => {
@@ -645,7 +689,8 @@ async function probeLocalWorkspaces(
             item,
             options.exec,
             perRepoTimeout,
-            Boolean(target.allowCrossUserGitRepos),
+            allowCrossUser,
+            trustedDefaults,
           ),
         );
       }

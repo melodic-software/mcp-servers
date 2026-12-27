@@ -23,6 +23,10 @@ import {
   UNSAFE_CROSS_USER_CONFIG_REASON,
   withPrivateCrossUserGitDir,
 } from "./probes/git-safety.ts";
+import {
+  buildPosixCrossUserGuardSnippet,
+  buildWindowsCrossUserGuardSnippet,
+} from "./probes/git-safety-scripts.ts";
 import { probeHostHygiene } from "./probes/hygiene.ts";
 import { probeGitWorkspaces } from "./probes/workspaces.ts";
 
@@ -372,7 +376,7 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         );
       }
       const safeReal = realpathSync(safeRepo).replaceAll("\\", "/");
-      const safeGitCalls = optInCalls.filter((c) => c[0] === "git");
+      const safeGitCalls = optInCalls.filter((c) => c[0] === "git" && c[1] === "-c");
       assert.ok(safeGitCalls.length >= 2);
       for (const call of safeGitCalls) {
         assert.ok(call.includes(`safe.directory=${safeReal}`));
@@ -600,6 +604,275 @@ describe("allowCrossUserGitRepos end-to-end enforcement", () => {
         assert.deepEqual(sshWs.workspaces, localWs.workspaces);
       } finally {
         chmodSync(headFile, 0o644);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("applies Windows private ACL via ExecPort using absolute System32 paths and fails closed on untrusted SystemRoot", async (t) => {
+    const tmp = mkdtempSync(join(os.tmpdir(), "host-inspect-winacl-"));
+    const fakeCfg = join(tmp, "empty.gitconfig");
+    writeFileSync(fakeCfg, "", "utf8");
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: fakeCfg,
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+
+    try {
+      const repo = join(tmp, "repo");
+      git(env, "init", "-q", "-b", "main", repo);
+      const validated = await checkLocalCrossUserRepoSafety(repo);
+      assert.equal(validated.safe, true);
+      if (!validated.safe) return;
+
+      t.mock.property(process, "platform", "win32");
+
+      const calls: Array<{ file: string; args: readonly string[] }> = [];
+      const mockExec: ExecPort = {
+        async execFile(file, args) {
+          calls.push({ file, args });
+          if (file.endsWith("\\System32\\whoami.exe")) {
+            return {
+              stdout: "host\\user S-1-5-21-1000-2000-3000-1001\r\n",
+              stderr: "",
+              exitCode: 0,
+              timedOut: false,
+            };
+          }
+          return { stdout: "", stderr: "", exitCode: 0, timedOut: false };
+        },
+      };
+
+      const okRes = await withPrivateCrossUserGitDir(validated, async () => "ran", {
+        exec: mockExec,
+        env: { SystemRoot: "X:\\Windows" },
+      });
+      assert.equal(okRes, "ran");
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0]?.file, "X:\\Windows\\System32\\whoami.exe");
+      assert.deepEqual(calls[0]?.args, ["/user"]);
+      assert.equal(calls[1]?.file, "X:\\Windows\\System32\\icacls.exe");
+      assert.equal(calls[1]?.args[1], "/inheritance:r");
+      assert.equal(calls[1]?.args[2], "/grant:r");
+      assert.equal(calls[1]?.args[3], "*S-1-5-21-1000-2000-3000-1001:(OI)(CI)F");
+      assert.equal(calls[1]?.args[4], "*S-1-5-18:(OI)(CI)F");
+
+      const badEnvs: readonly NodeJS.ProcessEnv[] = [
+        {},
+        { SystemRoot: "Windows" },
+        { SystemRoot: "\\\\server\\Windows" },
+      ];
+      for (const badEnv of badEnvs) {
+        const badCalls: string[] = [];
+        const badExec: ExecPort = {
+          async execFile(file) {
+            badCalls.push(file);
+            return { stdout: "", stderr: "", exitCode: 0, timedOut: false };
+          },
+        };
+        const badRes: string | undefined = await withPrivateCrossUserGitDir(
+          validated,
+          async () => "should-not-run",
+          {
+            exec: badExec,
+            env: badEnv,
+          },
+        );
+        assert.equal(badRes, undefined);
+        assert.equal(badCalls.length, 0);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("prepends trusted global core.autocrlf before repo config while letting repo config override", async () => {
+    const tmp = mkdtempSync(join(os.tmpdir(), "host-inspect-xuser-crlf-"));
+    const globalCfg = join(tmp, "global.gitconfig");
+    writeFileSync(globalCfg, "[core]\n\tautocrlf = true\n", "utf8");
+    const gitEnv = { GIT_CONFIG_GLOBAL: globalCfg, GIT_CONFIG_NOSYSTEM: "1" };
+    const env = {
+      ...process.env,
+      ...gitEnv,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+
+    try {
+      const reposDir = join(tmp, "repos");
+      mkdirSync(reposDir, { recursive: true });
+
+      const inheritsRepo = join(reposDir, "inherits-global");
+      git(env, "init", "-q", "-b", "main", inheritsRepo);
+      const inheritFile = join(inheritsRepo, "line.txt");
+      writeFileSync(inheritFile, "hello\r\n");
+      git(env, "-C", inheritsRepo, "add", "line.txt");
+      git(env, "-C", inheritsRepo, "commit", "-q", "-m", "init");
+      const fut = new Date(Date.now() + 2000);
+      utimesSync(inheritFile, fut, fut);
+
+      const overridesRepo = join(reposDir, "overrides-global");
+      git(env, "init", "-q", "-b", "main", overridesRepo);
+      const overrideFile = join(overridesRepo, "line.txt");
+      writeFileSync(overrideFile, "hello\r\n");
+      git(env, "-C", overridesRepo, "add", "line.txt");
+      git(env, "-C", overridesRepo, "commit", "-q", "-m", "init");
+      git(env, "-C", overridesRepo, "config", "core.autocrlf", "false");
+      utimesSync(overrideFile, fut, fut);
+
+      const localExec: ExecPort = {
+        execFile: (file, args, options) =>
+          nodeExecPort.execFile(file, args, {
+            ...options,
+            env: { ...gitEnv, ...(options.env ?? {}) },
+          }),
+      };
+      const sshExec: ExecPort = {
+        execFile: (_file, args, options) =>
+          nodeExecPort.execFile("sh", ["-c", args.at(-1) ?? ""], {
+            ...options,
+            env: { ...gitEnv, ...(options.env ?? {}) },
+          }),
+      };
+
+      const target: TargetConfig = {
+        name: "crlf-local",
+        transport: "local",
+        sshCommand: "ssh",
+        os: "linux",
+        reposRoot: reposDir,
+        worktreeRoots: [],
+        allowCrossUserGitRepos: true,
+        timeoutMs: 5000,
+      };
+      const localWs = await probeGitWorkspaces(target, { exec: localExec, includeClean: true });
+      const sshWs = await probeGitWorkspaces(
+        { ...target, name: "crlf-ssh", transport: "ssh", sshHost: "loopback" },
+        { exec: sshExec, includeClean: true },
+      );
+
+      assert.equal(localWs.workspaces.find((w) => w.path === inheritsRepo)?.dirtyCount, 0);
+      assert.equal(localWs.workspaces.find((w) => w.path === overridesRepo)?.dirtyCount, 1);
+      assert.deepEqual(sshWs.workspaces, localWs.workspaces);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces identical accept/reject config sanitizer parity across TypeScript, POSIX awk, and PowerShell", async () => {
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly raw: string;
+      readonly dangerous: boolean;
+    }> = [
+      {
+        name: "standard-clean",
+        raw: '[core]\n\trepositoryformatversion = 1\n\tbare = false\n[extensions]\n\tobjectformat = sha256\n\trefstorage = "reftable"\n\tworktreeConfig = true\n[remote "origin"]\n\turl = https://example.com/a/b.git\n',
+        dangerous: false,
+      },
+      {
+        name: "lfs-url-clean",
+        raw: '[lfs "https://example.com/org/vscode-extension.git/info/lfs"]\n\tlocksverify = true\n',
+        dangerous: false,
+      },
+      { name: "filter-section", raw: '[filter "evil"]\n\tclean = pwn\n', dangerous: true },
+      { name: "include-section", raw: "[include]\n\tpath = /srv/evil\n", dangerous: true },
+      { name: "lfs-extension", raw: '[lfs.extension "evil"]\n\turl = x\n', dangerous: true },
+      { name: "fsmonitor-key", raw: "[core]\n\tfsmonitor = evil\n", dangerous: true },
+      { name: "worktree-redirect", raw: "[core]\n\tworktree = /srv/other\n", dangerous: true },
+      { name: "inline-directive", raw: "[core] sshCommand = evil\n", dangerous: true },
+      { name: "continuation-line", raw: "[core]\n\tbare = \\\nfalse\n", dangerous: true },
+      {
+        name: "hash-comment-backslash",
+        raw: "# note\\\n[include]\n\tpath = /srv/x\n",
+        dangerous: true,
+      },
+      {
+        name: "semi-comment-backslash",
+        raw: "; note\\\n[core]\n\tpager = evil\n",
+        dangerous: true,
+      },
+      {
+        name: "refstorage-uri",
+        raw: "[extensions]\n\trefstorage = reftable://host/share\n",
+        dangerous: true,
+      },
+      { name: "objectformat-bad", raw: "[extensions]\n\tobjectformat = sha512\n", dangerous: true },
+      {
+        name: "worktreeconfig-bad",
+        raw: "[extensions]\n\tworktreeConfig = maybe\n",
+        dangerous: true,
+      },
+      { name: "nul-byte", raw: "[core]\n\tbare = false\0\n", dangerous: true },
+      { name: "bom-include", raw: "\uFEFF[INCLUDE]\n\tpath = /srv/bom\n", dangerous: true },
+    ];
+
+    const tmp = mkdtempSync(join(os.tmpdir(), "host-inspect-parity-"));
+    try {
+      const files = cases.map((c, idx) => {
+        const filePath = join(tmp, `case-${idx}.cfg`);
+        writeFileSync(filePath, c.raw, "utf8");
+        return { ...c, filePath };
+      });
+
+      for (const c of files) {
+        assert.equal(hasDangerousGitConfigContent(c.raw), c.dangerous, `TS mismatch: ${c.name}`);
+      }
+
+      const posixScript = [
+        buildPosixCrossUserGuardSnippet(),
+        'for f in "$@"; do',
+        '  if check_cfg_file "$f" 1 ""; then printf "0\\n"; else printf "1\\n"; fi',
+        "done",
+      ].join("\n");
+      const posixRes = await nodeExecPort.execFile(
+        "sh",
+        ["-c", posixScript, "_", ...files.map((f) => f.filePath)],
+        { timeoutMs: 10_000 },
+      );
+      assert.equal(posixRes.exitCode, 0);
+      const posixDecisions = posixRes.stdout.trim().split(/\r?\n/);
+      assert.equal(posixDecisions.length, files.length);
+      for (let i = 0; i < files.length; i += 1) {
+        assert.equal(
+          posixDecisions[i] === "1",
+          files[i]?.dangerous,
+          `POSIX mismatch: ${files[i]?.name}`,
+        );
+      }
+
+      const pwshCheck = await nodeExecPort.execFile("pwsh", ["-NoProfile", "-Command", "1"], {
+        timeoutMs: 5000,
+      });
+      if (pwshCheck.exitCode === 0) {
+        const psScript = [
+          buildWindowsCrossUserGuardSnippet(),
+          "$paths = @(",
+          ...files.map(
+            (f, i) => `  '${f.filePath.replaceAll("'", "''")}'${i < files.length - 1 ? "," : ""}`,
+          ),
+          ")",
+          "foreach ($p in $paths) { if ($null -eq (Read-SafePlainCfg $p $true)) { '1' } else { '0' } }",
+        ].join("\n");
+        const psRes = await nodeExecPort.execFile(
+          "pwsh",
+          ["-NoProfile", "-NonInteractive", "-Command", psScript],
+          { timeoutMs: 15_000 },
+        );
+        assert.equal(psRes.exitCode, 0);
+        const psDecisions = psRes.stdout.trim().split(/\r?\n/);
+        assert.equal(psDecisions.length, files.length);
+        for (let i = 0; i < files.length; i += 1) {
+          assert.equal(
+            psDecisions[i] === "1",
+            files[i]?.dangerous,
+            `PowerShell mismatch: ${files[i]?.name}`,
+          );
+        }
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });

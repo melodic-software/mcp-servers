@@ -2,7 +2,7 @@ import type { TargetConfig } from "../config.ts";
 import {
   buildPosixCrossUserGuardSnippet,
   buildWindowsCrossUserGuardSnippet,
-} from "./git-safety.ts";
+} from "./git-safety-scripts.ts";
 import { MAX_SCAN_DEPTH, SKIP_DIRS } from "./git-support.ts";
 import { quotePowerShellLiteral, shellSingleQuote } from "./support.ts";
 
@@ -346,11 +346,12 @@ function Add-Vhdx([string]$fullPath, [string]$label) {
     })
   } catch {}
 }
-function Scan-VhdxDir([string]$dir, [int]$depth, [string]$labelPrefix) {
+function Scan-VhdxDir([string]$dir, [int]$depth, [string]$labelPrefix, [bool]$allowRootReparse = $false) {
   if ([string]::IsNullOrWhiteSpace($dir) -or $depth -gt 3) { return }
   try {
     $di = Get-Item -LiteralPath $dir -Force -ErrorAction Stop
-    if (-not $di.PSIsContainer -or ($di.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    if (-not $di.PSIsContainer) { return }
+    if (($di.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not ($allowRootReparse -and $depth -eq 0)) { return }
     foreach ($f in @(Get-ChildItem -LiteralPath $di.FullName -Filter '*.vhdx' -File -ErrorAction SilentlyContinue)) {
       if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
       Add-Vhdx $f.FullName $labelPrefix
@@ -359,7 +360,7 @@ function Scan-VhdxDir([string]$dir, [int]$depth, [string]$labelPrefix) {
       foreach ($sub in @(Get-ChildItem -LiteralPath $di.FullName -Directory -ErrorAction SilentlyContinue)) {
         if ($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
         $nextLabel = if ($labelPrefix -ne '') { $labelPrefix + '/' + $sub.Name } else { $sub.Name }
-        Scan-VhdxDir $sub.FullName ($depth + 1) $nextLabel
+        Scan-VhdxDir $sub.FullName ($depth + 1) $nextLabel $false
       }
     }
   } catch {}
@@ -378,7 +379,7 @@ try {
 if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
   foreach ($rel in @('wsl', 'Docker\\wsl')) {
     $base = Join-Path -Path $env:LOCALAPPDATA -ChildPath $rel
-    Scan-VhdxDir $base 0 ($rel -replace '\\\\', '/')
+    Scan-VhdxDir $base 0 ($rel -replace '\\\\', '/') $true
   }
 }
 if ('${extraRootsB64}' -ne 'W10=') {
@@ -387,7 +388,7 @@ if ('${extraRootsB64}' -ne 'W10=') {
     $xrStr = [string]$xr
     if (-not [string]::IsNullOrWhiteSpace($xrStr)) {
       $leaf = Split-Path -Path $xrStr.TrimEnd('\\', '/') -Leaf
-      Scan-VhdxDir $xrStr 0 $leaf
+      Scan-VhdxDir $xrStr 0 $leaf $false
     }
   }
 }

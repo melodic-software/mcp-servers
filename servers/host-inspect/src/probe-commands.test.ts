@@ -120,7 +120,8 @@ describe("probe commands", () => {
     );
     assert.ok(hygieneHostScript.includes("$parsedVhdxRoots ="));
     assert.ok(hygieneHostScript.includes("foreach ($xr in @($parsedVhdxRoots))"));
-    assert.ok(hygieneHostScript.includes("Scan-VhdxDir"));
+    assert.ok(hygieneHostScript.includes("Scan-VhdxDir $base 0 ($rel -replace '\\\\', '/') $true"));
+    assert.ok(hygieneHostScript.includes("Scan-VhdxDir $xrStr 0 $leaf $false"));
     assert.ok(hygieneHostScript.includes("ReparsePoint"));
 
     const hygieneGoneScript = decodePowerShell(calls[4]?.at(-1) ?? "");
