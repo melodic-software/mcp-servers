@@ -9,7 +9,9 @@ import {
 } from "./git-support.ts";
 import {
   buildPosixHygieneCommand,
-  buildWindowsHygieneScript,
+  buildWindowsGoneBranchesScript,
+  buildWindowsHostHygieneScript,
+  JOURNAL_ERR_CAP,
   MAX_HYGIENE_REPOS,
 } from "./hygiene-scripts.ts";
 import { execFailed, runPowerShellProbe } from "./support.ts";
@@ -35,6 +37,7 @@ interface SystemdUserHygiene {
   readonly failedUnitCount: number;
   readonly failedUnits: readonly string[];
   readonly recentFailureCount?: number | undefined;
+  readonly recentFailureCapped?: boolean | undefined;
   readonly note?: string | undefined;
 }
 
@@ -268,11 +271,16 @@ function parseWindowsGone(
 
 function parseWindowsHygiene(
   target: TargetConfig,
-  stdout: string,
+  hostStdout: string,
+  goneStdout: string | undefined,
   durationMs: number,
 ): HostHygieneResult {
-  const parsed = JSON.parse(stdout.trim()) as RawWindowsHygiene;
-  const goneBranches = parseWindowsGone(parsed.goneBranches);
+  const parsed = JSON.parse(hostStdout.trim()) as RawWindowsHygiene;
+  const rawGone =
+    goneStdout === undefined
+      ? parsed.goneBranches
+      : (JSON.parse(goneStdout.trim()) as RawWindowsGoneBranches);
+  const goneBranches = parseWindowsGone(rawGone);
   return {
     ...hygieneIdentity(target),
     online: true,
@@ -371,6 +379,8 @@ function finalizeSystemdUser(
   systemd: SystemdAccumulator,
 ): SystemdUserHygiene | undefined {
   if (os !== "linux" || !systemd.seen) return undefined;
+  const capped =
+    systemd.recentFailureCount !== undefined && systemd.recentFailureCount >= JOURNAL_ERR_CAP;
   return {
     available: systemd.available,
     totalTimers: systemd.totalTimers,
@@ -379,6 +389,7 @@ function finalizeSystemdUser(
     ...(systemd.recentFailureCount === undefined
       ? {}
       : { recentFailureCount: systemd.recentFailureCount }),
+    ...(capped ? { recentFailureCapped: true } : {}),
     ...(systemd.note === undefined ? {} : { note: systemd.note }),
   };
 }
@@ -457,7 +468,20 @@ async function probeLocalSystemd(exec: ExecPort, timeoutMs: number): Promise<Sys
     }),
     exec.execFile(
       "journalctl",
-      ["--user", "--since", "24 hours ago", "-p", "err", "--no-pager", "-q", "-n", "1000"],
+      [
+        "--user",
+        "--since",
+        "24 hours ago",
+        "-p",
+        "err",
+        "--no-pager",
+        "-q",
+        "-n",
+        String(JOURNAL_ERR_CAP),
+        "-o",
+        "json",
+        "--output-fields=PRIORITY",
+      ],
       { timeoutMs },
     ),
   ]);
@@ -470,6 +494,8 @@ async function probeLocalSystemd(exec: ExecPort, timeoutMs: number): Promise<Sys
   const recentFailureCount = execFailed(journalRes)
     ? undefined
     : nonEmptyLines(journalRes.stdout).length;
+  const recentFailureCapped =
+    recentFailureCount !== undefined && recentFailureCount >= JOURNAL_ERR_CAP;
 
   return {
     available: true,
@@ -477,6 +503,7 @@ async function probeLocalSystemd(exec: ExecPort, timeoutMs: number): Promise<Sys
     failedUnitCount: failedUnits.length,
     failedUnits,
     ...(recentFailureCount === undefined ? {} : { recentFailureCount }),
+    ...(recentFailureCapped ? { recentFailureCapped: true } : {}),
   };
 }
 
@@ -571,17 +598,25 @@ async function probeWindowsHygiene(
   options: { readonly taskAuthor?: string | undefined; readonly includeHealthyTasks: boolean },
   startedAt: number,
 ): Promise<HostHygieneResult> {
-  const script = buildWindowsHygieneScript({
-    reposRoot: target.reposRoot,
+  const hostScript = buildWindowsHostHygieneScript({
     taskAuthor: options.taskAuthor,
     includeHealthyTasks: options.includeHealthyTasks,
   });
-  const res = await runPowerShellProbe(exec, target, script);
+  const [hostRes, goneRes] = await Promise.all([
+    runPowerShellProbe(exec, target, hostScript),
+    target.reposRoot === undefined
+      ? undefined
+      : runPowerShellProbe(exec, target, buildWindowsGoneBranchesScript(target.reposRoot)),
+  ]);
   const durationMs = Date.now() - startedAt;
-  if (execFailed(res)) {
-    return offlineHygiene(target, durationMs, formatExecError(res));
+  if (execFailed(hostRes)) {
+    return offlineHygiene(target, durationMs, formatExecError(hostRes));
   }
-  return parseWindowsHygiene(target, res.stdout, durationMs);
+  if (goneRes !== undefined && execFailed(goneRes)) {
+    const partial = parseWindowsHygiene(target, hostRes.stdout, undefined, durationMs);
+    return { ...partial, error: `Gone-branch scan failed: ${formatExecError(goneRes)}` };
+  }
+  return parseWindowsHygiene(target, hostRes.stdout, goneRes?.stdout, durationMs);
 }
 
 async function probeLocalPosixHygiene(

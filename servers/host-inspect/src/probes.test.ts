@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { inflateRawSync } from "node:zlib";
 
 import type { TargetConfig } from "./config.ts";
 import { type ExecPort, type ExecResult, nodeExecPort } from "./exec.ts";
@@ -45,7 +46,13 @@ function decodePowerShell(calls: readonly RecordedCall[]): string {
   const remoteCmd = calls[0]?.args.at(-1) ?? "";
   const match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
   assert.ok(match?.[1] !== undefined);
-  return Buffer.from(match[1], "base64").toString("utf16le");
+  const raw = Buffer.from(match[1], "base64").toString("utf16le");
+  const compressed =
+    /FromBase64String\('([A-Za-z0-9+/=]+)'\)\);\$d=\[IO\.Compression\.DeflateStream\]/.exec(raw);
+  if (compressed?.[1] !== undefined) {
+    return inflateRawSync(Buffer.from(compressed[1], "base64")).toString("utf8");
+  }
+  return raw;
 }
 
 const isolatedGitEnv = (globalConfigPath: string) => ({
@@ -265,7 +272,7 @@ describe("probeGitWorkspaces", () => {
           "===UNAVAILABLE===\t/srv/missing-root",
           "===REPO===\t/srv/workspace/acme/clean-repo\t0\tok\tmain\torigin/main\t0\t0\t0\t0",
           "===REPO===\t/srv/workspace/acme/stale-clean\t0\tok\tmain\torigin/main\t0\t0\t0\t3",
-          "===REPO===\t/srv/workspace/acme/dirty-repo\t0\tok\tfeat/new-ui\torigin/feat/new-ui\t2\t1\t2\t1",
+          "===REPO===\t/srv/workspace/acme/dirty-repo\t0\tok\tfeat/new-ui\torigin/feat/new-ui\t2\t1\t2\t",
           "===REPO===\t/srv/worktrees/acme/wt-fix\t1\tok\tfix/hotfix\t\t0\t0\t0\t",
           "===REPO===\t/srv/workspace/acme/broken\t0\texit-128\t\t\t0\t0\t0\t",
         ].join("\n"),
@@ -285,6 +292,8 @@ describe("probeGitWorkspaces", () => {
       (w) => w.path === "/srv/workspace/acme/stale-clean",
     );
     assert.equal(staleClean?.goneBranchCount, 3);
+    const dirtyRepo = filtered.workspaces.find((w) => w.path === "/srv/workspace/acme/dirty-repo");
+    assert.equal(dirtyRepo?.goneBranchCount, undefined);
     const wtFix = filtered.workspaces.find((w) => w.path === "/srv/worktrees/acme/wt-fix");
     assert.equal(wtFix?.goneBranchCount, undefined);
 
@@ -347,7 +356,7 @@ describe("probeGitWorkspaces", () => {
     assert.ok(ps.includes("config --show-scope --list --includes"));
     assert.ok(ps.includes("(filter\\.|lfs\\.extension\\.)"));
     assert.ok(ps.includes("-c core.fsmonitor=false"));
-    assert.ok(ps.includes("for-each-ref --format=%(worktreepath)%09%(upstream:track)"));
+    assert.ok(ps.includes("for-each-ref '--format=%(worktreepath)%09%(upstream:track)'"));
     assert.ok(ps.includes("if ($script:count -ge 25)"));
   });
 

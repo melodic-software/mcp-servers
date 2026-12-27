@@ -141,7 +141,10 @@ function parseOkSummary(
   const ahead = Number(parts[6]) || 0;
   const behind = Number(parts[7]) || 0;
   const dirtyCount = Number(parts[8]) || 0;
-  const goneBranchCount = isWorktree ? undefined : Number(parts[9]) || 0;
+  const goneRaw = (parts[9] ?? "").trim();
+  const parsedGone = goneRaw === "" ? undefined : Number(goneRaw);
+  const goneBranchCount =
+    !isWorktree && parsedGone !== undefined && Number.isFinite(parsedGone) ? parsedGone : undefined;
   return {
     path: repoPath,
     branch,
@@ -219,7 +222,10 @@ function buildPosixWorkspaceScript(maxRepos: number): string {
     "fi",
     'gone=""',
     'if [ "$wt" = "0" ]; then',
-    '  gone="$(GIT_NO_LAZY_FETCH=1 LC_ALL=C git --no-optional-locks -c core.fsmonitor=false -C "$d" for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
+    '  refs="$(GIT_NO_LAZY_FETCH=1 LC_ALL=C git --no-optional-locks -c core.fsmonitor=false -C "$d" for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null)"',
+    "  if [ $? -eq 0 ]; then",
+    '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
+    "  fi",
     "fi",
     'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\n", p, w, b, u, a, bh, dc, g}\'',
   ].join("\n");
@@ -299,6 +305,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tgit-not-found\`t\`t\`t0\`t0\`t0\`t")
     return
   }
+  $global:LASTEXITCODE = 1
   $cfgRes = Split-GitOutput @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>&1)
   if ($LASTEXITCODE -ne 0) {
     $kind = if ($cfgRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'config-exit-' + $LASTEXITCODE }
@@ -310,6 +317,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tfilter\`t\`t\`t0\`t0\`t0\`t")
     return
   }
+  $global:LASTEXITCODE = 1
   $stRes = Split-GitOutput @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
   if ($LASTEXITCODE -ne 0) {
     $kind = if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'exit-' + $LASTEXITCODE }
@@ -325,14 +333,15 @@ function Inspect-Repo([string]$d, [string]$wt) {
   }
   $gone = ''
   if ($wt -eq '0') {
-    $refLines = @(& git --no-optional-locks -c core.fsmonitor=false -C $d for-each-ref --format=%(worktreepath)%09%(upstream:track) refs/heads 2>$null)
-    $gc = 0
+    $global:LASTEXITCODE = 1
+    $refLines = @(& git --no-optional-locks -c core.fsmonitor=false -C $d for-each-ref '--format=%(worktreepath)%09%(upstream:track)' refs/heads 2>$null)
     if ($LASTEXITCODE -eq 0) {
+      $gc = 0
       foreach ($rl in $refLines) {
         if ([string]$rl -eq "\`t[gone]") { $gc++ }
       }
+      $gone = [string]$gc
     }
-    $gone = [string]$gc
   }
   Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone)
 }
@@ -408,7 +417,7 @@ async function inspectLocalRepo(
   let goneBranchCount: number | undefined;
   if (!item.isWorktree) {
     const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs);
-    goneBranchCount = gone.ok ? gone.count : 0;
+    goneBranchCount = gone.ok ? gone.count : undefined;
   }
   return parsePorcelainBlock(
     item.path,

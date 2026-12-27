@@ -244,7 +244,7 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
           .boolean()
           .optional()
           .describe(
-            "When false (default), lists only Windows Scheduled Tasks with non-zero/non-running LastTaskResult; when true, includes healthy matching tasks.",
+            "When false (default), lists only Windows Scheduled Tasks whose LastTaskResult indicates failure (excluding 0 and informational SCHED_S_* codes: running, ready, disabled, never-run); when true, includes healthy matching tasks.",
           ),
       },
       annotations: READ_ONLY_ANNOTATIONS,

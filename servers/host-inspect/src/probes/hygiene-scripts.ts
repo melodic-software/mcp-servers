@@ -3,6 +3,7 @@ import { MAX_SCAN_DEPTH, SKIP_DIRS } from "./git-support.ts";
 import { quotePowerShellLiteral, shellSingleQuote } from "./support.ts";
 
 export const MAX_HYGIENE_REPOS = 500;
+export const JOURNAL_ERR_CAP = 1000;
 const MAX_RETURNED_TASKS = 100;
 
 function buildPosixSystemdSnippet(): string {
@@ -20,7 +21,7 @@ function buildPosixSystemdSnippet(): string {
     '    printf "===SYSTEMD_TIMERS===\\t%s\\n" "$tcount"',
     "    systemctl --user --failed --no-legend --no-pager --plain 2>/dev/null | awk 'NF>0{printf \"===SYSTEMD_FAILED===\\t%s\\n\", $1}'",
     "    if command -v journalctl >/dev/null 2>&1; then",
-    "      jout=\"$(journalctl --user --since '24 hours ago' -p err --no-pager -q -n 1000 2>/dev/null)\"",
+    `      jout="$(journalctl --user --since '24 hours ago' -p err --no-pager -q -n ${JOURNAL_ERR_CAP} -o json --output-fields=PRIORITY 2>/dev/null)"`,
     "      if [ $? -eq 0 ]; then",
     '        jcount="$(printf "%s\\n" "$jout" | awk \'NF>0{c++} END{print c+0}\')"',
     '        printf "===SYSTEMD_RECENT_ERR===\\t%s\\n" "$jcount"',
@@ -135,19 +136,17 @@ export function buildPosixHygieneCommand(target: TargetConfig): string {
   return `printf %s ${b64} | base64 ${decodeFlag} | sh -s --${rootArg}`;
 }
 
-export interface WindowsHygieneScriptOptions {
-  readonly reposRoot?: string | undefined;
+export interface WindowsHostHygieneScriptOptions {
   readonly taskAuthor?: string | undefined;
   readonly includeHealthyTasks: boolean;
 }
 
-function buildWindowsGoneSection(reposRoot: string | undefined): string {
-  if (reposRoot === undefined) {
-    return "$goneObj = $null";
-  }
+export function buildWindowsGoneBranchesScript(reposRoot: string): string {
   const rootLiteral = quotePowerShellLiteral(reposRoot);
   const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
   return `
+$ProgressPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Continue'
 $env:GIT_NO_LAZY_FETCH = '1'
 $env:LC_ALL = 'C'
 $reposRoot = ${rootLiteral}
@@ -172,6 +171,7 @@ function Check-GoneRepo([string]$d) {
     $script:failed++
     return
   }
+  $global:LASTEXITCODE = 1
   $cfgRes = Split-GitOut @(& git --no-optional-locks -C $d config --show-scope --list --includes 2>&1)
   if ($LASTEXITCODE -ne 0) {
     if ($cfgRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $script:accessDenied++ } else { $script:failed++ }
@@ -182,7 +182,8 @@ function Check-GoneRepo([string]$d) {
     $script:skipped++
     return
   }
-  $refRes = Split-GitOut @(& git --no-optional-locks -c core.fsmonitor=false -C $d for-each-ref --format=%(worktreepath)%09%(upstream:track) refs/heads 2>&1)
+  $global:LASTEXITCODE = 1
+  $refRes = Split-GitOut @(& git --no-optional-locks -c core.fsmonitor=false -C $d for-each-ref '--format=%(worktreepath)%09%(upstream:track)' refs/heads 2>&1)
   if ($LASTEXITCODE -ne 0) {
     if ($refRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $script:accessDenied++ } else { $script:failed++ }
     return
@@ -220,7 +221,7 @@ if (-not (Test-Path -LiteralPath $reposRoot -PathType Container)) {
 } else {
   Walk-HygieneDir $reposRoot 0
 }
-$goneObj = [pscustomobject]@{
+[pscustomobject]@{
   scannedCount = $script:scanned
   totalGoneBranches = $script:totalGone
   skippedCount = $script:skipped
@@ -228,14 +229,13 @@ $goneObj = [pscustomobject]@{
   failedCount = $script:failed
   unavailableRoot = $unavailableRoot
   repos = @($goneRepos.ToArray())
-}
+} | ConvertTo-Json -Depth 4 -Compress
 `.trim();
 }
 
-export function buildWindowsHygieneScript(options: WindowsHygieneScriptOptions): string {
-  const authorLiteral = quotePowerShellLiteral(options.taskAuthor ?? "");
+export function buildWindowsHostHygieneScript(options: WindowsHostHygieneScriptOptions): string {
+  const authorB64 = Buffer.from(options.taskAuthor ?? "", "utf8").toString("base64");
   const includeHealthy = options.includeHealthyTasks ? "$true" : "$false";
-  const goneSection = buildWindowsGoneSection(options.reposRoot);
 
   return `
 $ProgressPreference = 'SilentlyContinue'
@@ -280,8 +280,9 @@ if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
     }
   }
 }
-$authorFilter = ${authorLiteral}
+$authorFilter = if ('${authorB64}' -ne '') { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${authorB64}')) } else { '' }
 $includeHealthy = ${includeHealthy}
+$healthyCodes = @(0, 267008, 267009, 267010, 267011)
 $tasksAvailable = $true
 $tasksNote = $null
 $taskTotal = 0
@@ -306,7 +307,7 @@ try {
     } catch {}
     $isRunning = ($state -eq 'Running') -or ($lastResult -eq 267009)
     if ($isRunning) { $taskRunning++ }
-    $isUnhealthy = ($lastResult -ne 0) -and (-not $isRunning)
+    $isUnhealthy = (-not $isRunning) -and ($healthyCodes -notcontains $lastResult)
     if ($isUnhealthy) { $taskUnhealthy++ }
     if (($includeHealthy -or $isUnhealthy) -and $taskList.Count -lt ${MAX_RETURNED_TASKS}) {
       $taskList.Add([pscustomobject]@{
@@ -323,7 +324,6 @@ try {
   $tasksAvailable = $false
   $tasksNote = $_.Exception.Message
 }
-${goneSection}
 [pscustomobject]@{
   vhdx = @($vhdxFiles.ToArray())
   scheduledTasks = [pscustomobject]@{
@@ -334,7 +334,6 @@ ${goneSection}
     tasks = @($taskList.ToArray())
     note = $tasksNote
   }
-  goneBranches = $goneObj
 } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
 }

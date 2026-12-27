@@ -3,6 +3,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 import { describe, it } from "node:test";
+import { inflateRawSync } from "node:zlib";
 
 import type { TargetConfig } from "./config.ts";
 import type { ExecPort, ExecResult } from "./exec.ts";
@@ -41,7 +42,13 @@ function recordingExec(overrides: Partial<ExecResult> = {}) {
 
 function decodePowerShell(command: string): string {
   assert.ok(command.startsWith(POWERSHELL_PREFIX));
-  return Buffer.from(command.slice(POWERSHELL_PREFIX.length), "base64").toString("utf16le");
+  const raw = Buffer.from(command.slice(POWERSHELL_PREFIX.length), "base64").toString("utf16le");
+  const compressed =
+    /FromBase64String\('([A-Za-z0-9+/=]+)'\)\);\$d=\[IO\.Compression\.DeflateStream\]/.exec(raw);
+  if (compressed?.[1] !== undefined) {
+    return inflateRawSync(Buffer.from(compressed[1], "base64")).toString("utf8");
+  }
+  return raw;
 }
 
 describe("probe commands", () => {
@@ -62,8 +69,48 @@ describe("probe commands", () => {
         "$skip = @('node_modules','.git','dist','bin','obj','target','.work','.venv','__pycache__')\n",
       ),
     );
-    assert.ok(script.includes("for-each-ref --format=%(worktreepath)%09%(upstream:track)"));
+    assert.ok(script.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
+    assert.ok(script.includes("$global:LASTEXITCODE = 1"));
     assert.ok(script.includes("access-denied"));
+  });
+
+  it("keeps every Windows SSH command below Windows cmd.exe 8191-char limit and escapes Unicode quotes", async () => {
+    const unicodeQuotes = ["'", "\u2018", "\u2019", "\u201A", "\u201B"];
+    const payload = `${unicodeQuotes.join("")}; Start-Process calc; $x=`;
+    const target: TargetConfig = {
+      ...sshTarget("windows"),
+      reposRoot: `X:\\ws\\${unicodeQuotes.join("")}dir`,
+      worktreeRoots: ["X:\\wt\\one", "X:\\wt\\two"],
+    };
+    const { exec, calls } = recordingExec();
+
+    await probeHostHealth(target, { exec });
+    await probeActiveProcesses(target, { exec });
+    await probeGitWorkspaces(target, { exec });
+    await probeHostHygiene(target, { exec, taskAuthor: payload });
+
+    assert.equal(calls.length, 5);
+    for (const call of calls) {
+      const remoteCmd = call.at(-1) ?? "";
+      assert.ok(
+        remoteCmd.length < 8191,
+        `SSH Windows command exceeded 8191 chars (${remoteCmd.length})`,
+      );
+    }
+
+    const wsScript = decodePowerShell(calls[2]?.at(-1) ?? "");
+    const expectedEscaped = unicodeQuotes.map((q) => `${q}${q}`).join("");
+    assert.ok(wsScript.includes(`$roots = @('X:\\ws\\${expectedEscaped}dir'`));
+    assert.ok(wsScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
+
+    const hygieneHostScript = decodePowerShell(calls[3]?.at(-1) ?? "");
+    assert.ok(!hygieneHostScript.includes("Start-Process calc"));
+    assert.ok(hygieneHostScript.includes(Buffer.from(payload, "utf8").toString("base64")));
+
+    const hygieneGoneScript = decodePowerShell(calls[4]?.at(-1) ?? "");
+    assert.ok(hygieneGoneScript.includes(`$reposRoot = 'X:\\ws\\${expectedEscaped}dir'`));
+    assert.ok(hygieneGoneScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
+    assert.ok(hygieneGoneScript.includes("$global:LASTEXITCODE = 1"));
   });
 
   it("invokes pwsh.exe directly for wsl-interop and falls back to powershell.exe on ENOENT", async () => {
@@ -84,24 +131,33 @@ describe("probe commands", () => {
         if (file === "pwsh.exe") {
           return { stdout: "", stderr: "spawn pwsh.exe ENOENT", exitCode: null, timedOut: false };
         }
+        const encoded = args[args.indexOf("-EncodedCommand") + 1] ?? "";
+        const script = Buffer.from(encoded, "base64").toString("utf16le");
+        if (script.includes("Get-ScheduledTask")) {
+          return {
+            stdout: JSON.stringify({
+              vhdx: [],
+              scheduledTasks: {
+                available: true,
+                totalCount: 0,
+                runningCount: 0,
+                unhealthyCount: 0,
+                tasks: [],
+              },
+            }),
+            stderr: "",
+            exitCode: 0,
+            timedOut: false,
+          };
+        }
         return {
           stdout: JSON.stringify({
-            vhdx: [],
-            scheduledTasks: {
-              available: true,
-              totalCount: 0,
-              runningCount: 0,
-              unhealthyCount: 0,
-              tasks: [],
-            },
-            goneBranches: {
-              scannedCount: 0,
-              totalGoneBranches: 0,
-              skippedCount: 0,
-              accessDeniedCount: 0,
-              failedCount: 0,
-              repos: [],
-            },
+            scannedCount: 0,
+            totalGoneBranches: 0,
+            skippedCount: 0,
+            accessDeniedCount: 0,
+            failedCount: 0,
+            repos: [],
           }),
           stderr: "",
           exitCode: 0,
@@ -112,9 +168,9 @@ describe("probe commands", () => {
 
     const res = await probeHostHygiene(target, { exec: fallbackExec });
     assert.equal(res.online, true);
-    assert.equal(calls.length, 2);
-    assert.equal(calls[0]?.[0], "pwsh.exe");
-    assert.equal(calls[1]?.[0], "powershell.exe");
+    assert.equal(calls.length, 4);
+    assert.equal(calls.filter((c) => c[0] === "pwsh.exe").length, 2);
+    assert.equal(calls.filter((c) => c[0] === "powershell.exe").length, 2);
 
     const pinnedCalls: string[][] = [];
     const pinnedExec: ExecPort = {

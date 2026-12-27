@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { inflateRawSync } from "node:zlib";
 
 import type { TargetConfig } from "./config.ts";
 import { type ExecPort, type ExecResult, nodeExecPort } from "./exec.ts";
@@ -42,13 +43,21 @@ const okResult = (stdout: string): ExecResult => ({
 function decodeEncodedPowerShell(call: RecordedCall | undefined): string {
   const args = call?.args ?? [];
   const encodedIdx = args.indexOf("-EncodedCommand");
+  let raw: string;
   if (encodedIdx >= 0 && args[encodedIdx + 1] !== undefined) {
-    return Buffer.from(args[encodedIdx + 1] ?? "", "base64").toString("utf16le");
+    raw = Buffer.from(args[encodedIdx + 1] ?? "", "base64").toString("utf16le");
+  } else {
+    const remoteCmd = args.at(-1) ?? "";
+    const match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
+    assert.ok(match?.[1] !== undefined);
+    raw = Buffer.from(match[1], "base64").toString("utf16le");
   }
-  const remoteCmd = args.at(-1) ?? "";
-  const match = /-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(remoteCmd);
-  assert.ok(match?.[1] !== undefined);
-  return Buffer.from(match[1], "base64").toString("utf16le");
+  const compressed =
+    /FromBase64String\('([A-Za-z0-9+/=]+)'\)\);\$d=\[IO\.Compression\.DeflateStream\]/.exec(raw);
+  if (compressed?.[1] !== undefined) {
+    return inflateRawSync(Buffer.from(compressed[1], "base64")).toString("utf8");
+  }
+  return raw;
 }
 
 function git(env: NodeJS.ProcessEnv, ...args: string[]): void {
@@ -136,10 +145,26 @@ describe("probeHostHygiene", () => {
     const decoded = Buffer.from(match[1], "base64").toString("utf8");
     assert.ok(decoded.includes("systemctl --user list-timers"));
     assert.ok(decoded.includes("systemctl --user --failed --no-legend --no-pager --plain"));
+    assert.ok(decoded.includes("-o json --output-fields=PRIORITY"));
     assert.ok(decoded.includes("GIT_NO_LAZY_FETCH=1"));
     assert.ok(decoded.includes("config --show-scope --list --includes"));
     assert.ok(decoded.includes("for-each-ref --format="));
     assert.ok(decoded.includes("%(worktreepath)%09%(upstream:track)"));
+  });
+
+  it("flags recentFailureCapped when journal errors hit the 1000-entry cap", async () => {
+    const { port } = mockExec(() =>
+      okResult(
+        [
+          "===SYSTEMD_AVAIL===\t1",
+          "===SYSTEMD_TIMERS===\t2",
+          "===SYSTEMD_RECENT_ERR===\t1000",
+        ].join("\n"),
+      ),
+    );
+    const res = await probeHostHygiene({ ...LINUX_SSH, reposRoot: undefined }, { exec: port });
+    assert.equal(res.systemdUser?.recentFailureCount, 1000);
+    assert.equal(res.systemdUser?.recentFailureCapped, true);
   });
 
   it("fails soft when systemd user bus is unavailable on Linux and omits systemd on darwin", async () => {
@@ -166,47 +191,55 @@ describe("probeHostHygiene", () => {
   });
 
   it("parses Windows VHDX, Scheduled Tasks, and safe.directory fail-soft over wsl-interop", async () => {
-    const { port, calls } = mockExec(() =>
-      okResult(
-        JSON.stringify({
-          vhdx: { label: "Ubuntu", fileName: "ext4.vhdx", sizeGb: 42.5, sparse: true },
-          scheduledTasks: {
-            available: true,
-            totalCount: 4,
-            runningCount: 1,
-            unhealthyCount: 1,
-            tasks: {
-              name: "RepoSync",
-              path: "\\Ops\\",
-              state: "Ready",
-              lastTaskResult: 1,
-              lastRunTime: "2026-04-01T12:00:00.0000000Z",
-              author: "OpsBot",
+    const { port, calls } = mockExec((call) => {
+      const script = decodeEncodedPowerShell(call);
+      if (script.includes("Get-ScheduledTask")) {
+        return okResult(
+          JSON.stringify({
+            vhdx: { label: "Ubuntu", fileName: "ext4.vhdx", sizeGb: 42.5, sparse: true },
+            scheduledTasks: {
+              available: true,
+              totalCount: 4,
+              runningCount: 1,
+              unhealthyCount: 1,
+              tasks: {
+                name: "RepoSync",
+                path: "\\Ops\\",
+                state: "Ready",
+                lastTaskResult: 1,
+                lastRunTime: "2026-04-01T12:00:00.0000000Z",
+                author: "OpsBot",
+              },
+              note: null,
             },
-            note: null,
-          },
-          goneBranches: {
-            scannedCount: 2,
-            totalGoneBranches: 3,
-            skippedCount: 1,
-            accessDeniedCount: 2,
-            failedCount: 0,
-            unavailableRoot: null,
-            repos: { path: "X:\\workspace\\service-a", goneCount: 3 },
-          },
+          }),
+        );
+      }
+      return okResult(
+        JSON.stringify({
+          scannedCount: 2,
+          totalGoneBranches: 3,
+          skippedCount: 1,
+          accessDeniedCount: 2,
+          failedCount: 0,
+          unavailableRoot: null,
+          repos: { path: "X:\\workspace\\service-a", goneCount: 3 },
         }),
-      ),
-    );
+      );
+    });
 
+    const unicodeBreakout = "Ops'\u2018\u2019\u201A\u201B; Start-Process calc; $x=";
     const res = await probeHostHygiene(WINDOWS_WSL_INTEROP, {
       exec: port,
-      taskAuthor: "Ops'Bot",
+      taskAuthor: unicodeBreakout,
       includeHealthyTasks: false,
     });
 
     assert.equal(res.online, true);
     assert.equal(res.transport, "wsl-interop");
+    assert.equal(calls.length, 2);
     assert.equal(calls[0]?.file, "pwsh.exe");
+    assert.equal(calls[1]?.file, "pwsh.exe");
     assert.deepEqual(res.vhdx, {
       totalCount: 1,
       totalSizeGb: 42.5,
@@ -237,14 +270,20 @@ describe("probeHostHygiene", () => {
       repos: [{ path: "X:\\workspace\\service-a", goneCount: 3 }],
     });
 
-    const ps = decodeEncodedPowerShell(calls[0]);
-    assert.ok(ps.includes("$env:LOCALAPPDATA"));
-    assert.ok(ps.includes("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"));
-    assert.ok(ps.includes("$authorFilter = 'Ops''Bot'"));
-    assert.ok(ps.includes("$includeHealthy = $false"));
-    assert.ok(ps.includes("dubious ownership|safe\\.directory"));
-    assert.ok(ps.includes("(filter\\.|lfs\\.extension\\.)"));
-    assert.ok(!ps.includes(".Actions"));
+    const hostPs = decodeEncodedPowerShell(calls[0]);
+    assert.ok(hostPs.includes("$env:LOCALAPPDATA"));
+    assert.ok(hostPs.includes("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss"));
+    assert.ok(!hostPs.includes("Start-Process calc"));
+    assert.ok(hostPs.includes(Buffer.from(unicodeBreakout, "utf8").toString("base64")));
+    assert.ok(hostPs.includes("$includeHealthy = $false"));
+    assert.ok(hostPs.includes("$healthyCodes = @(0, 267008, 267009, 267010, 267011)"));
+    assert.ok(!hostPs.includes(".Actions"));
+
+    const gonePs = decodeEncodedPowerShell(calls[1]);
+    assert.ok(gonePs.includes("dubious ownership|safe\\.directory"));
+    assert.ok(gonePs.includes("(filter\\.|lfs\\.extension\\.)"));
+    assert.ok(gonePs.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
+    assert.ok(gonePs.includes("$global:LASTEXITCODE = 1"));
   });
 
   it("omits goneBranches on Windows when reposRoot is unset and rejects control chars in taskAuthor", async () => {
@@ -260,7 +299,6 @@ describe("probeHostHygiene", () => {
             tasks: [],
             note: "Access is denied.",
           },
-          goneBranches: null,
         }),
       ),
     );
@@ -270,12 +308,12 @@ describe("probeHostHygiene", () => {
       includeHealthyTasks: true,
     });
     assert.equal(res.online, true);
+    assert.equal(calls.length, 1);
     assert.equal(res.goneBranches, undefined);
     assert.equal(res.scheduledTasks?.available, false);
     assert.equal(res.scheduledTasks?.note, "Access is denied.");
     const ps = decodeEncodedPowerShell(calls[0]);
     assert.ok(ps.includes("$includeHealthy = $true"));
-    assert.ok(ps.includes("$goneObj = $null"));
 
     const badAuthor = await probeHostHygiene(noReposTarget, {
       exec: port,

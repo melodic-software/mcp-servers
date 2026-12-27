@@ -97,15 +97,19 @@ function handleFakePwshExec(args: readonly string[]): ExecResult {
           tasks: [],
           note: null,
         },
-        goneBranches: {
-          scannedCount: 1,
-          totalGoneBranches: 2,
-          skippedCount: 0,
-          accessDeniedCount: 0,
-          failedCount: 0,
-          unavailableRoot: null,
-          repos: [{ path: "X:\\workspace\\demo", goneCount: 2 }],
-        },
+      }),
+    );
+  }
+  if (script.includes("Walk-HygieneDir")) {
+    return okExec(
+      JSON.stringify({
+        scannedCount: 1,
+        totalGoneBranches: 2,
+        skippedCount: 0,
+        accessDeniedCount: 0,
+        failedCount: 0,
+        unavailableRoot: null,
+        repos: [{ path: "X:\\workspace\\demo", goneCount: 2 }],
       }),
     );
   }
