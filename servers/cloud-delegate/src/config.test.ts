@@ -219,6 +219,7 @@ describe("settings for starting runs", () => {
 });
 
 describe("loadCloudDelegateConfig and allowlists", () => {
+  // The file system is injected, so these tests never read a real user config.
   it("honors XDG_CONFIG_HOME before ~/.config", async () => {
     let seenPath = "";
     const config = await loadCloudDelegateConfig({
