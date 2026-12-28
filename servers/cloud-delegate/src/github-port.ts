@@ -154,33 +154,6 @@ export function createGhGitHubPort(options: {
       }
     },
 
-    async countOpenPullRequests(request) {
-      const { owner, name } = splitRepo(request.repository);
-      const query =
-        "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN){totalCount}}}";
-      const out = await runner.runGh([
-        "api",
-        "graphql",
-        "-f",
-        `query=${query}`,
-        "-f",
-        `owner=${owner}`,
-        "-f",
-        `name=${name}`,
-      ]);
-      const data = parseJsonObject(out, "open pull requests").data as
-        | { readonly repository?: { readonly pullRequests?: { readonly totalCount?: unknown } } }
-        | undefined;
-      const count = asNumber(data?.repository?.pullRequests?.totalCount);
-      if (count === undefined) {
-        throw new CloudDelegateError(
-          "UPSTREAM_FAILED",
-          `Could not count the open pull requests of ${request.repository}.`,
-        );
-      }
-      return count;
-    },
-
     async dispatchWorkflow(request) {
       const args: string[] = [
         "api",

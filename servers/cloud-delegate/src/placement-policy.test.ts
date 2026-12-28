@@ -29,7 +29,6 @@ const READONLY = {
   maxActiveRuns: 1,
   publicStartsEnabled: true,
 };
-const DRAFT_PR = { ...READONLY, openChanges: known(0), startedDrafts: 0 };
 const OTHER = {
   usesContextRepositories: false,
   apiReserve: 500,
@@ -48,7 +47,7 @@ function codes(refusals: readonly Refusal[]): string[] {
 const readonlyCodes = (change: Partial<ReadonlyRequest>) =>
   codes(findReadonlyRunRefusals({ ...READONLY, ...change }));
 const draftPrCodes = (change: Partial<DraftPrRequest>) =>
-  codes(findDraftPrRunRefusals({ ...DRAFT_PR, ...change }));
+  codes(findDraftPrRunRefusals({ ...READONLY, ...change }));
 const otherCodes = (change: Partial<OtherRequest>) =>
   codes(findOtherRunRefusals({ ...OTHER, ...change }));
 
@@ -117,9 +116,7 @@ describe("rules shared by every kind of run", () => {
           usageAllowance: "exhausted",
           crossRepositoryRead: false,
           changesAllowed: false,
-          changeLimit: 1,
         }),
-        openChanges: known(1),
         activeRuns: known(1),
       }),
       [
@@ -127,7 +124,6 @@ describe("rules shared by every kind of run", () => {
         "USAGE_ALLOWANCE_EXHAUSTED",
         "CONTEXT_REPOSITORIES_OFF",
         "CHANGES_NOT_ALLOWED",
-        "CHANGE_LIMIT_REACHED",
         "RUN_LIMIT_REACHED",
       ],
     );
@@ -139,7 +135,7 @@ describe("rules for runs with a fixed mode", () => {
 
   it("refuses starts on a public repository when they are off, and names the approved tool", () => {
     for (const find of [findReadonlyRunRefusals, findDraftPrRunRefusals]) {
-      const [refusal, ...others] = find({ ...DRAFT_PR, ...off });
+      const [refusal, ...others] = find({ ...READONLY, ...off });
       assert.equal(refusal?.code, "PUBLIC_STARTS_OFF");
       assert.match(refusal?.message ?? "", /dispatch_cloud_workflow .* still works/);
       assert.deepEqual(others, []);
@@ -184,18 +180,6 @@ describe("rules for runs with a fixed mode", () => {
 });
 
 describe("rules for changes", () => {
-  it("limits open pull requests only for draft pull request runs", () => {
-    const facts = known({ ...PUBLIC_FACTS, changeLimit: 2 });
-    assert.deepEqual(draftPrCodes({ facts, openChanges: known(1) }), []);
-    assert.deepEqual(draftPrCodes({ facts, openChanges: known(2) }), ["CHANGE_LIMIT_REACHED"]);
-    assert.deepEqual(draftPrCodes({ facts, openChanges: known(3) }), ["CHANGE_LIMIT_REACHED"]);
-    assert.deepEqual(draftPrCodes({ facts, openChanges: UNKNOWN }), ["STATE_UNKNOWN"]);
-    assert.deepEqual(draftPrCodes({ openChanges: known(99) }), []);
-    const full = known({ ...PUBLIC_FACTS, changeLimit: 0 });
-    assert.deepEqual(readonlyCodes({ facts: full }), []);
-    assert.deepEqual(otherCodes({ facts: full }), []);
-  });
-
   it("refuses only draft pull request runs where changes are not allowed, and lets the cloud decide when that is not stated", () => {
     const changes = (changesAllowed: boolean | null) => ({
       facts: known({ ...PUBLIC_FACTS, changesAllowed }),

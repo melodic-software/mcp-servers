@@ -6,7 +6,6 @@ export const PUBLIC_FACTS: RepositoryFacts = {
   schemaVersion: "repository-facts.v1",
   repository: TEST_REPOSITORY,
   visibility: "public",
-  changeLimit: null,
   crossRepositoryRead: true,
   usageAllowance: "available",
   changesAllowed: true,

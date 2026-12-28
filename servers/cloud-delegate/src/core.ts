@@ -29,7 +29,6 @@ import {
 } from "./core-validation.ts";
 import {
   applyBoundedRunMode,
-  type BoundedRunKind,
   buildTaskInputs,
   planContextDispatch,
   resolveContextDispatchInputs,
@@ -286,16 +285,15 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
   }
 
   async function dispatchBoundedRun(
-    kind: BoundedRunKind,
     request: Parameters<typeof dispatchResolvedWorkflow>[0],
   ): Promise<number | undefined> {
     try {
       const { workflowRunId } = await dispatchResolvedWorkflow(request);
-      gate.recordBoundedRun(kind, request, workflowRunId);
+      gate.recordBoundedRun(request, workflowRunId);
       return workflowRunId;
     } catch (error) {
       if (error instanceof CloudDelegateError && error.noEffect) throw error;
-      gate.recordBoundedRun(kind, request, undefined);
+      gate.recordBoundedRun(request, undefined);
       options.log?.(`A cloud-delegate start has no answer: ${formatDiagnosticError(error).error}`);
       throw new CloudDelegateError(
         "UPSTREAM_FAILED",
@@ -362,7 +360,7 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
           usesContextRepositories: context.contextRepositories.length > 0,
         });
         const inputs = await resolveContextDispatchInputs(context, github);
-        return dispatchBoundedRun(kind, {
+        return dispatchBoundedRun({
           repository,
           workflow,
           ref: DEFAULT_REF,

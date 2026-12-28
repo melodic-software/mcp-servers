@@ -1,4 +1,3 @@
-import type { BoundedRunKind } from "./dispatch-context.ts";
 import { isRunCompleted } from "./gh-run-status.ts";
 import type { ClockPort, ListedRun } from "./port-types.ts";
 import { MS_PER_SECOND } from "./time-units.ts";
@@ -11,7 +10,6 @@ export interface RunLocation {
 }
 
 interface StartedRun {
-  readonly kind: BoundedRunKind;
   readonly runId: number | undefined;
   readonly startedAtMs: number;
 }
@@ -22,13 +20,13 @@ export function createStartedRuns(clock: Pick<ClockPort, "now">) {
   const toKey = ({ repository, workflow }: RunLocation) => `${repository}/${workflow}`;
 
   return {
-    record(location: RunLocation, run: Omit<StartedRun, "startedAtMs">): void {
+    record(location: RunLocation, runId: number | undefined): void {
       const key = toKey(location);
       const earlier = unfinishedByLocation.get(key) ?? [];
-      unfinishedByLocation.set(key, [...earlier, { ...run, startedAtMs: clock.now() }]);
+      unfinishedByLocation.set(key, [...earlier, { runId, startedAtMs: clock.now() }]);
     },
 
-    countUnfinished(location: RunLocation, listed: readonly ListedRun[]) {
+    countUnlisted(location: RunLocation, listed: readonly ListedRun[]): number {
       const key = toKey(location);
       const findListed = ({ runId }: StartedRun) =>
         runId === undefined ? undefined : listed.find((run) => run.id === runId);
@@ -39,10 +37,7 @@ export function createStartedRuns(clock: Pick<ClockPort, "now">) {
           : !isRunCompleted(run);
       });
       unfinishedByLocation.set(key, unfinished);
-      return {
-        unlisted: unfinished.filter((started) => findListed(started) === undefined).length,
-        drafts: unfinished.filter(({ kind }) => kind === "draftPrRun").length,
-      };
+      return unfinished.filter((started) => findListed(started) === undefined).length;
     },
   };
 }

@@ -18,7 +18,6 @@ type Dispatch = GitHubPort["dispatchWorkflow"];
 
 function openService(options: {
   readonly maxActive: number;
-  readonly changeLimit?: number;
   readonly dispatch?: Dispatch;
   readonly log?: (line: string) => void;
 }) {
@@ -35,7 +34,6 @@ function openService(options: {
     github.dispatched += 1;
     return { workflowRunId: TEST_RUN_ID + github.dispatched - 1, via: "github" };
   };
-  const facts = { ...PUBLIC_FACTS, changeLimit: options.changeLimit ?? null };
   const service = createCloudDelegator({
     config,
     github: {
@@ -46,7 +44,7 @@ function openService(options: {
     exec: {
       execFile: (file, args, execOptions) =>
         createFactsExec({
-          stdout: JSON.stringify({ ...facts, repository: args.at(-1) }),
+          stdout: JSON.stringify({ ...PUBLIC_FACTS, repository: args.at(-1) }),
         }).exec.execFile(file, args, execOptions),
     },
     clock: { now: () => github.nowMs },
@@ -194,30 +192,4 @@ describe("a dispatch without a clear answer", () => {
       assert.match(await start(), /may have started/);
     });
   }
-
-  it("takes a place under the pull request limit for a draft start", async () => {
-    const { start } = openService({
-      maxActive: 9,
-      changeLimit: 1,
-      dispatch: () => Promise.reject(new Error("lost")),
-    });
-    assert.match(await start("draftPrRun"), /may have started/);
-    assert.equal(await start("draftPrRun"), "CHANGE_LIMIT_REACHED");
-  });
-});
-
-describe("draft pull request runs under the pull request limit", () => {
-  it("counts each unfinished draft start, but no read-only start", async () => {
-    const { start, github } = openService({ maxActive: 9, changeLimit: 1 });
-    assert.equal(await start("readonlyRun"), STARTED);
-    assert.equal(await start("draftPrRun"), STARTED);
-    assert.equal(await start("draftPrRun"), "CHANGE_LIMIT_REACHED");
-
-    const draftRunId = TEST_RUN_ID + 1;
-    github.nowMs = TWO_MINUTES_MS;
-    github.runs = [{ id: draftRunId, status: "in_progress" }];
-    assert.equal(await start("draftPrRun"), "CHANGE_LIMIT_REACHED");
-    github.runs = [{ id: draftRunId, status: "completed" }];
-    assert.equal(await start("draftPrRun"), STARTED);
-  });
 });

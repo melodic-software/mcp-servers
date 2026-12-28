@@ -23,7 +23,6 @@ const RepositoryFactsSchema = z.object({
   schemaVersion: z.literal("repository-facts.v1"),
   repository: z.string(),
   visibility: z.enum(REPOSITORY_VISIBILITY),
-  changeLimit: z.number().int().nonnegative().nullable(),
   crossRepositoryRead: z.boolean(),
   usageAllowance: z.enum(USAGE_ALLOWANCE),
   changesAllowed: z.boolean().nullable(),
