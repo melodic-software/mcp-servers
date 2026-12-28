@@ -160,7 +160,61 @@ export interface ApiBudget {
   readonly resetsAt: string;
 }
 
-export interface GitHubPort {
+export interface IssueRef {
+  readonly repository: string;
+  readonly number: number;
+}
+
+export interface LinkedIssue extends IssueRef {
+  readonly state: "OPEN" | "CLOSED";
+}
+
+export interface CampaignParent extends LinkedIssue {
+  readonly title: string;
+  readonly url: string;
+}
+
+/** The unreadable counts cover what the source reports but does not show. */
+export interface CampaignIssue extends CampaignParent {
+  readonly labels: readonly string[];
+  readonly blockedBy: readonly LinkedIssue[];
+  readonly unreadableBlockerCount: number;
+  readonly blocking: readonly LinkedIssue[];
+  readonly openPullRequestUrls: readonly string[];
+  readonly unreadablePullRequestCount: number;
+  /** Linked branches in the issue's own repository. */
+  readonly branches: readonly string[];
+}
+
+export interface CampaignSnapshot {
+  readonly parent: CampaignParent;
+  readonly subIssues: readonly CampaignIssue[];
+  readonly unreadableSubIssueCount: number;
+}
+
+export interface ActiveRun {
+  readonly id: number;
+  readonly title: string;
+  readonly url: string;
+  readonly status: string;
+  readonly workflow: string;
+}
+
+export interface ActiveRunsRequest {
+  readonly repository: string;
+  readonly issues: readonly Pick<CampaignIssue, "number" | "title" | "branches">[];
+}
+
+/** Reads only. */
+export interface CampaignPort {
+  readCampaign(parent: IssueRef): Promise<CampaignSnapshot>;
+  findActiveRuns(request: ActiveRunsRequest): Promise<{
+    readonly byIssue: ReadonlyMap<number, readonly ActiveRun[]>;
+    readonly unattributed: readonly ActiveRun[];
+  }>;
+}
+
+export interface GitHubPort extends CampaignPort {
   getRepositoryMetadata(request: { readonly repository: string }): Promise<RepositoryMetadata>;
   getApiBudget(): Promise<ApiBudget>;
   /** Resolves to undefined when the repository has no such workflow. */

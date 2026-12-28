@@ -14,7 +14,7 @@ function parseText<T>(result: Awaited<ReturnType<Client["callTool"]>>): T {
 }
 
 describe("cloud-delegate-mcp stdio entrypoint", () => {
-  it("starts cleanly in read-only mode (6 tools) and enables all 10 tools with opt-in flags", async () => {
+  it("starts cleanly in read-only mode (7 tools) and enables all 11 tools with opt-in flags", async () => {
     const roTransport = new StdioClientTransport({
       command: process.execPath,
       args: [ENTRYPOINT],
@@ -26,7 +26,7 @@ describe("cloud-delegate-mcp stdio entrypoint", () => {
     const roClient = new Client({ name: "cloud-delegate-startup-test", version: "0.0.0" });
     await roClient.connect(roTransport);
     try {
-      assert.equal((await roClient.listTools()).tools.length, 6);
+      assert.equal((await roClient.listTools()).tools.length, 7);
       const targets = parseText<{ source: string; allowDispatch: boolean; allowDelete: boolean }>(
         await roClient.callTool({ name: "list_cloud_targets", arguments: {} }),
       );
@@ -48,7 +48,7 @@ describe("cloud-delegate-mcp stdio entrypoint", () => {
     const rwClient = new Client({ name: "cloud-delegate-rw-startup-test", version: "0.0.0" });
     await rwClient.connect(rwTransport);
     try {
-      assert.equal((await rwClient.listTools()).tools.length, 10);
+      assert.equal((await rwClient.listTools()).tools.length, 11);
     } finally {
       await rwClient.close();
     }

@@ -12,6 +12,10 @@ An explicit, fail-closed list of permitted targets (repositories, workflows, hos
 
 A cloud run whose mode the server fixes, so neither the caller nor the configuration can change it. A **read-only run** reports findings and changes nothing. A **draft pull request run** proposes a change as a draft. The operator's workflow enforces the mode.
 
+### Campaign
+
+A parent issue and its direct sub-issues, whose blocked-by edges say what can start next.
+
 ### Descriptor
 
 A specification of how a harness connects to an MCP server, whether it requires per-call approval (`requiresInteractiveApproval`), and whether its protected tools emit the metadata that requests it (`emitsUserInteractionMeta`).

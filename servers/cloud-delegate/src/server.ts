@@ -227,6 +227,21 @@ export function createCloudDelegateServer(options: CreateCloudDelegateServerOpti
       );
 
       server.registerTool(
+        "get_campaign_status",
+        {
+          description:
+            "Sorts the sub-issues of a parent issue into readyToStart, blocked, inFlight and done, across repositories, with the reason for each. Call it before you start work on a sub-issue. Changes and starts nothing. Check unattributedRuns first: those runs may already work on a ready issue.",
+          inputSchema: {
+            repository: RepositorySchema,
+            issueNumber: z.number().int().positive().describe("Parent issue number."),
+          },
+          annotations: READ_ONLY_ANNOTATIONS,
+        },
+        ({ repository, issueNumber }) =>
+          runTool((service) => service.getCampaignStatus({ repository, issueNumber })),
+      );
+
+      server.registerTool(
         "await_cloud_event",
         {
           description:
@@ -510,6 +525,7 @@ export function createCloudDelegateDescriptor(
   });
 }
 
+export type { CampaignStatus } from "./campaign-status.ts";
 export {
   ALLOW_DELETE_ENV_VAR,
   ALLOW_DISPATCH_ENV_VAR,
@@ -544,6 +560,7 @@ export {
   type DispatchCloudWorkflowInput,
   type FetchCloudArtifactInput,
   type FetchCloudArtifactResult,
+  type GetCampaignStatusInput,
   type GetCloudStatusInput,
   type ListCloudArtifactsInput,
   type StartCloudRunInput,

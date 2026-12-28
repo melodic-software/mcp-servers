@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 
+import { formatCampaignStatus } from "./campaign-status-text.ts";
 import {
   ALLOW_DELETE_OPTION,
   ALLOW_DISPATCH_OPTION,
@@ -76,6 +77,7 @@ Commands:
                  [--context-repo <o/r> ...] [--prefetch-url <https-url> ...]
                  [--no-issue-number-input] [--issue-number-key <key>]
   status         --repo <o/r> --kind <issue|pr|run> --id <num>
+  campaign-status --repo <o/r> --issue <num> [--json]   (prints text without --json)
   await          --repo <o/r> --kind <pr|run> --id <num>
                  [--event <name> ...] [--timeout <sec>] [--no-status] [--fail-on-timeout]
   artifacts      --repo <o/r> --kind <issue|pr|run> --id <num>
@@ -99,6 +101,7 @@ const BOOLEAN_FLAGS = new Set([
   "no-issue-number-input",
   "fail-on-timeout",
   "confirm",
+  "json",
   ALLOW_DISPATCH_OPTION,
   ALLOW_DELETE_OPTION,
 ]);
@@ -145,6 +148,7 @@ const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = 
     "issue-number-key",
   ]),
   status: new Set(["config", "help", "repo", "kind", "id"]),
+  "campaign-status": new Set(["config", "help", "repo", "issue", "json"]),
   await: new Set([
     "config",
     "help",
@@ -386,7 +390,11 @@ async function executeCommand(
     readonly fs?: ConfigFsPort | undefined;
     readonly signal?: AbortSignal | undefined;
   },
-): Promise<{ readonly data: unknown; readonly exitCode: number }> {
+): Promise<{
+  readonly data: unknown;
+  readonly exitCode: number;
+  readonly text?: string | undefined;
+}> {
   switch (command) {
     case "targets":
       return { data: service.listTargets(), exitCode: 0 };
@@ -449,6 +457,15 @@ async function executeCommand(
         }),
         exitCode: 0,
       };
+
+    case "campaign-status": {
+      const status = await service.getCampaignStatus({
+        repository: requireString(flags, "repo"),
+        issueNumber: parseIntFlag(requireString(flags, "issue"), "issue"),
+      });
+      const text = flags.booleans.has("json") ? undefined : formatCampaignStatus(status);
+      return { data: status, exitCode: 0, text };
+    }
 
     case "await": {
       const timeoutRaw = flags.singles.get("timeout");
@@ -586,12 +603,12 @@ export async function runCli(
       fetchImpl: options.fetchImpl,
     });
 
-    const { data, exitCode } = await executeCommand(service, command, flags, {
+    const { data, exitCode, text } = await executeCommand(service, command, flags, {
       io,
       fs: options.fs,
       signal: options.signal,
     });
-    io.stdout(`${JSON.stringify(data, null, 2)}\n`);
+    io.stdout(text ?? `${JSON.stringify(data, null, 2)}\n`);
     return exitCode;
   } catch (error) {
     io.stderr(`${JSON.stringify(formatDiagnosticError(error))}\n`);

@@ -1,4 +1,10 @@
-import { assertRepositoryAllowed, assertWorkflowAllowed } from "./config.ts";
+import { type CampaignPolicy, readCampaignStatus } from "./campaign-status.ts";
+import {
+  assertRepositoryAllowed,
+  assertWorkflowAllowed,
+  isRepositoryAllowed,
+  type ResolvedCloudDelegateConfig,
+} from "./config.ts";
 import { createHttpConsolePort } from "./console-port.ts";
 import {
   type CloudDelegator,
@@ -62,6 +68,7 @@ export {
   type DispatchCloudWorkflowInput,
   type FetchCloudArtifactInput,
   type FetchCloudArtifactResult,
+  type GetCampaignStatusInput,
   type GetCloudStatusInput,
   type ListCloudArtifactsInput,
   MAX_WAIT_SECONDS,
@@ -73,6 +80,17 @@ export { buildGitHubResourceUrl } from "./core-validation.ts";
 
 const FINISHED_PR_STATES: ReadonlySet<string> = new Set(["MERGED", "CLOSED"]);
 const UNKNOWN_RUN_NOTE = "The run started but its ID is unknown. Do not start it again.";
+
+function toCampaignPolicy(config: ResolvedCloudDelegateConfig): CampaignPolicy {
+  const startWorkflows = [config.readonlyRun, config.draftPrRun].flatMap((run) =>
+    run === undefined ? [] : [run.workflow],
+  );
+  return {
+    exclusionLabels: config.campaignExclusionLabels,
+    cloudWorkflows: [...config.allowedWorkflows, ...startWorkflows],
+    isRepositoryAllowed: (repository) => isRepositoryAllowed(config, repository),
+  };
+}
 
 async function withConsoleFallback<T>(options: {
   readonly consolePort: ConsolePort | undefined;
@@ -451,6 +469,12 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
             status: await github.getRunStatus({ repository, runId: id }),
           };
       }
+    },
+
+    async getCampaignStatus(input) {
+      const repository = assertRepositoryAllowed(config, input.repository);
+      const number = assertPositiveInt(input.issueNumber, "issue number");
+      return readCampaignStatus(github, { repository, number }, toCampaignPolicy(config));
     },
 
     async awaitEvent(input) {
