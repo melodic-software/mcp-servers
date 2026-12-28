@@ -12,8 +12,10 @@ daemons on remote hosts.
 
 1. Call `host_inspect_list_targets` first. Confirm the intended host, transport
    and operating system. Request a live reachability check only when needed.
-   If a remote host is missing, check the allowlist in `HOST_INSPECT_CONFIG`
-   before proceeding. Never substitute the local host for a missing target.
+   If a remote host is missing, check the allowlist file named by
+   `HOST_INSPECT_CONFIG`. If the variable is unset, check
+   `~/.config/host-inspect/targets.json`. If both are absent, the server lists
+   only the local host. Never substitute it for a missing target.
 2. Use `host_inspect_get_health` for a snapshot. Omit the target for a fleet
    check. Report offline or sleeping hosts separately and continue with reachable ones.
 3. Follow up only where needed.
