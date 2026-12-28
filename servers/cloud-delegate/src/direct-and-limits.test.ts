@@ -361,6 +361,38 @@ describe("Problem 5: wait refusal wording, activeRunIds, per-mode counting, and 
     assert.equal(desc.readonlyRun.reasons[0]?.code, "RUN_LIMIT_REACHED");
     assert.equal(/work locally/i.test(desc.readonlyRun.reasons[0]?.message ?? ""), false);
     assert.deepEqual(desc.readonlyRun.reasons[0]?.activeRunIds, [401, 402]);
+    assert.deepEqual(desc.readonlyRun.reasons[0]?.activeRuns, [
+      { repository: TEST_REPOSITORY, runId: 401 },
+      { repository: OTHER_REPOSITORY, runId: 402 },
+    ]);
+
+    const saturatedRuns: readonly ListedRun[] = Array.from({ length: 30 }, (_, index) => ({
+      id: 500 + index,
+      status: "in_progress",
+      title: "Run [mode=readonly]",
+    }));
+    const truncatedGate = createPlacementGate({
+      config: {
+        ...config,
+        maxActiveTotal: 40,
+        readonlyRun: { workflow: TEST_WORKFLOW, maxActivePerRepository: 30 },
+        draftPrRun: { workflow: TEST_WORKFLOW, maxActivePerRepository: 30 },
+      },
+      allowDispatch: true,
+      allowDelete: true,
+      github: {
+        ...createFakeGitHub().port,
+        listRecentRuns: async ({ repository }) =>
+          repository === TEST_REPOSITORY ? saturatedRuns : [],
+      },
+      exec: createFactsExec().exec,
+    });
+    const truncatedDesc = await truncatedGate.describe(TEST_REPOSITORY);
+    assert.equal(truncatedDesc.draftPrRun.allowed, false);
+    assert.deepEqual(
+      truncatedDesc.draftPrRun.reasons.map((reason) => reason.code),
+      ["STATE_UNKNOWN", "STATE_UNKNOWN"],
+    );
 
     const [draftRefusal] = findDraftPrRunRefusals({
       usesContextRepositories: false,
@@ -371,6 +403,10 @@ describe("Problem 5: wait refusal wording, activeRunIds, per-mode counting, and 
       maxActiveRuns: 3,
       orgActiveRuns: { known: true, value: 2 },
       orgActiveRunIds: [401, 402],
+      orgActiveRunRefs: [
+        { repository: TEST_REPOSITORY, runId: 401 },
+        { repository: OTHER_REPOSITORY, runId: 402 },
+      ],
       maxActiveTotal: 2,
       publicStartsEnabled: true,
       openChanges: { known: true, value: 0 },
@@ -378,6 +414,10 @@ describe("Problem 5: wait refusal wording, activeRunIds, per-mode counting, and 
     });
     assert.equal(draftRefusal?.code, "RUN_LIMIT_REACHED");
     assert.deepEqual(draftRefusal?.activeRunIds, [401, 402]);
+    assert.deepEqual(draftRefusal?.activeRuns, [
+      { repository: TEST_REPOSITORY, runId: 401 },
+      { repository: OTHER_REPOSITORY, runId: 402 },
+    ]);
   });
 });
 

@@ -22,11 +22,17 @@ const REFUSAL_CODE = Object.freeze({
 
 type RefusalCode = (typeof REFUSAL_CODE)[keyof typeof REFUSAL_CODE];
 
+export interface ActiveRunRef {
+  readonly repository: string;
+  readonly runId: number;
+}
+
 export interface Refusal {
   readonly code: RefusalCode;
   readonly message: string;
   readonly retryAt?: string | undefined;
   readonly activeRunIds?: readonly number[] | undefined;
+  readonly activeRuns?: readonly ActiveRunRef[] | undefined;
 }
 
 export type Reading<T> =
@@ -47,6 +53,7 @@ interface BoundedRunRequest extends RunRequest {
   readonly activeRunIds?: readonly number[] | undefined;
   readonly maxActiveRuns: number;
   readonly orgActiveRuns?: Reading<number> | undefined;
+  readonly orgActiveRunRefs?: readonly ActiveRunRef[] | undefined;
   readonly orgActiveRunIds?: readonly number[] | undefined;
   readonly maxActiveTotal?: number | undefined;
   readonly publicStartsEnabled: boolean;
@@ -188,6 +195,12 @@ function findActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
   ];
 }
 
+function toNonEmptyRunRefs(
+  refs: readonly ActiveRunRef[] | undefined,
+): readonly ActiveRunRef[] | undefined {
+  return refs !== undefined && refs.length > 0 ? refs : undefined;
+}
+
 function findOrgActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
   const { maxActiveTotal, orgActiveRuns } = request;
   if (maxActiveTotal === undefined || orgActiveRuns === undefined) return [];
@@ -196,11 +209,13 @@ function findOrgActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[
   }
   if (orgActiveRuns.value < maxActiveTotal) return [];
   const activeRunIds = toNonEmptyRunIds(request.orgActiveRunIds);
+  const activeRuns = toNonEmptyRunRefs(request.orgActiveRunRefs);
   return [
     {
       code: REFUSAL_CODE.runLimitReached,
       message: `${orgActiveRuns.value} of ${maxActiveTotal} runs are active across allowlisted repositories. Wait for an active run to finish before starting another.`,
       ...(activeRunIds === undefined ? {} : { activeRunIds }),
+      ...(activeRuns === undefined ? {} : { activeRuns }),
     },
   ];
 }

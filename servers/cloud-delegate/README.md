@@ -131,7 +131,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 | `PUBLIC_STARTS_OFF` | The repository is public and `publicStartsEnabled` is not `true` | starts |
 | `CONTEXT_REPOSITORIES_OFF` | The repository's runs may not read other repositories | starts, `dispatch`, `delegate` |
 | `NOT_INSTALLED` | The repository does not have the configured workflow | starts |
-| `RUN_LIMIT_REACHED` | `maxActivePerRepository` or `maxActiveTotal` is reached (`activeRunIds` lists active runs to await) | starts |
+| `RUN_LIMIT_REACHED` | `maxActivePerRepository` or `maxActiveTotal` is reached (`activeRunIds` and org-wide `activeRuns` list active runs to await) | starts |
 | `CHANGES_NOT_ALLOWED` | The repository does not allow cloud changes | `start-draft-pr` |
 | `CHANGE_LIMIT_REACHED` | `changeLimit` is reached | `start-draft-pr` |
 | `STATE_UNKNOWN` | Something the decision needs could not be read | starts, `dispatch`, `delegate` |

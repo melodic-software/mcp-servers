@@ -1,13 +1,15 @@
-import type {
-  BoundedRunSettings,
-  ReadonlyRunSettings,
-  ResolvedCloudDelegateConfig,
-  WarningPort,
+import {
+  type BoundedRunSettings,
+  MAX_COUNTED_RUNS,
+  type ReadonlyRunSettings,
+  type ResolvedCloudDelegateConfig,
+  type WarningPort,
 } from "./config.ts";
 import { type BoundedRunKind, matchesBoundedRunMode } from "./dispatch-context.ts";
 import { CloudDelegateError, formatDiagnosticError } from "./errors.ts";
 import { isRunCompleted } from "./gh-run-status.ts";
 import {
+  type ActiveRunRef,
   findDraftPrRunRefusals,
   findOtherRunRefusals,
   findReadonlyRunRefusals,
@@ -46,7 +48,7 @@ export interface CloudTargetDescription extends Readonly<Record<BoundedRunKind, 
   readonly contextRepositoriesAllowed: boolean | null;
 }
 
-export type AuthorizedBoundedRunSettings = BoundedRunSettings & {
+type AuthorizedBoundedRunSettings = BoundedRunSettings & {
   readonly verifyMode?: string | undefined;
 };
 
@@ -110,9 +112,34 @@ function dedupeRunIds(ids: readonly number[]): readonly number[] {
   return [...new Set(ids)];
 }
 
+function dedupeRunRefs(refs: readonly ActiveRunRef[]): readonly ActiveRunRef[] {
+  const seen = new Set<string>();
+  const out: ActiveRunRef[] = [];
+  for (const ref of refs) {
+    const key = `${ref.repository.toLowerCase()}#${ref.runId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(ref);
+  }
+  return out;
+}
+
 interface OrgActiveStatus {
   readonly orgActiveRuns: Reading<number>;
   readonly orgActiveRunIds: readonly number[];
+  readonly orgActiveRunRefs: readonly ActiveRunRef[];
+}
+
+function collectLocationActiveRefs(
+  repository: string,
+  activeListed: readonly ListedRun[],
+  unlistedIds: readonly number[],
+): readonly ActiveRunRef[] {
+  const listedRefs = activeListed.flatMap((run) =>
+    run.id === undefined ? [] : [{ repository, runId: run.id }],
+  );
+  const unlistedRefs = unlistedIds.map((runId) => ({ repository, runId }));
+  return [...listedRefs, ...unlistedRefs];
 }
 
 function summarizeOrgActiveRuns(
@@ -121,25 +148,37 @@ function summarizeOrgActiveRuns(
     readonly reading: Reading<readonly ListedRun[] | undefined>;
   }[],
   startedRuns: ReturnType<typeof createStartedRuns>,
+  maxActiveTotal: number,
 ): OrgActiveStatus {
   let total = 0;
-  const ids: number[] = [];
+  let truncated = false;
+  const refs: ActiveRunRef[] = [];
   for (const { location, reading } of results) {
     if (!reading.known) {
-      return { orgActiveRuns: reading, orgActiveRunIds: [] };
+      return { orgActiveRuns: reading, orgActiveRunIds: [], orgActiveRunRefs: [] };
     }
     if (reading.value === undefined) continue;
     const activeListed = reading.value.filter((run) => !isRunCompleted(run));
+    if (activeListed.length >= MAX_COUNTED_RUNS) truncated = true;
     const started = startedRuns.countUnfinished(location, reading.value);
     total += activeListed.length + started.unlisted;
-    for (const run of activeListed) {
-      if (run.id !== undefined) ids.push(run.id);
-    }
-    ids.push(...started.unlistedIds);
+    refs.push(...collectLocationActiveRefs(location.repository, activeListed, started.unlistedIds));
   }
+  if (truncated && total < maxActiveTotal) {
+    return {
+      orgActiveRuns: {
+        known: false,
+        detail: `A repository returned ${MAX_COUNTED_RUNS} active runs, so the total active run count may be incomplete.`,
+      },
+      orgActiveRunIds: [],
+      orgActiveRunRefs: [],
+    };
+  }
+  const orgActiveRunRefs = dedupeRunRefs(refs);
   return {
     orgActiveRuns: { known: true, value: total },
-    orgActiveRunIds: dedupeRunIds(ids),
+    orgActiveRunIds: dedupeRunIds(orgActiveRunRefs.map((ref) => ref.runId)),
+    orgActiveRunRefs,
   };
 }
 
@@ -237,7 +276,7 @@ export function createPlacementGate(options: {
             reading: await recentRunsFor(location.repository, location.workflow),
           })),
         );
-        return summarizeOrgActiveRuns(results, startedRuns);
+        return summarizeOrgActiveRuns(results, startedRuns, config.maxActiveTotal ?? 0);
       })();
       return orgActivePromise;
     }
@@ -260,7 +299,7 @@ export function createPlacementGate(options: {
     kind: BoundedRunKind,
     location: RunLocation,
     recentRuns: Reading<readonly ListedRun[] | undefined>,
-    verifyMode?: string | undefined,
+    settings: BoundedRunSettings | ReadonlyRunSettings,
   ): {
     readonly activeRuns: Reading<number | undefined>;
     readonly activeRunIds: readonly number[];
@@ -271,17 +310,29 @@ export function createPlacementGate(options: {
     if (listed === undefined) {
       return { activeRuns: { known: true, value: undefined }, activeRunIds: [], startedDrafts: 0 };
     }
+    const verifyMode = "verifyMode" in settings ? settings.verifyMode : undefined;
     const started = startedRuns.countUnfinished(location, listed);
-    const activeListed = listed.filter(
-      (run) =>
-        !isRunCompleted(run) && matchesBoundedRunMode({ kind, title: run.title, verifyMode }),
+    const allActiveListed = listed.filter((run) => !isRunCompleted(run));
+    const activeListed = allActiveListed.filter((run) =>
+      matchesBoundedRunMode({ kind, title: run.title, verifyMode }),
     );
+    const count = activeListed.length + started.unlistedForKind[kind];
+    if (allActiveListed.length >= MAX_COUNTED_RUNS && count < settings.maxActivePerRepository) {
+      return {
+        activeRuns: {
+          known: false,
+          detail: `The newest ${MAX_COUNTED_RUNS} runs are all active, so active runs for this mode may be incomplete.`,
+        },
+        activeRunIds: [],
+        startedDrafts: started.drafts,
+      };
+    }
     const activeRunIds = dedupeRunIds([
       ...activeListed.flatMap((run) => (run.id === undefined ? [] : [run.id])),
       ...started.unlistedIdsForKind[kind],
     ]);
     return {
-      activeRuns: { known: true, value: activeListed.length + started.unlistedForKind[kind] },
+      activeRuns: { known: true, value: count },
       activeRunIds,
       startedDrafts: started.drafts,
     };
@@ -301,12 +352,11 @@ export function createPlacementGate(options: {
       readings.recentRuns(workflow),
       readings.orgActive(),
     ]);
-    const verifyMode = "verifyMode" in settings ? settings.verifyMode : undefined;
     const { activeRuns, activeRunIds, startedDrafts } = countRuns(
       kind,
       { repository, workflow },
       recentRuns,
-      verifyMode,
+      settings,
     );
     const request = {
       usesContextRepositories,
@@ -321,6 +371,7 @@ export function createPlacementGate(options: {
         : {
             orgActiveRuns: orgStatus.orgActiveRuns,
             orgActiveRunIds: orgStatus.orgActiveRunIds,
+            orgActiveRunRefs: orgStatus.orgActiveRunRefs,
             maxActiveTotal: config.maxActiveTotal,
           }),
       publicStartsEnabled: config.publicStartsEnabled,

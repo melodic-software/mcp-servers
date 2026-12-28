@@ -12,7 +12,7 @@ export type BoundedRunKind = keyof typeof BOUNDED_RUN_MODE;
 
 const RUN_MODE_TAG = /\[mode=([A-Za-z0-9._-]+)\]/i;
 
-export function parseRunModeTag(title: string | undefined): string | undefined {
+function parseRunModeTag(title: string | undefined): string | undefined {
   if (title === undefined || title === "") return undefined;
   const match = RUN_MODE_TAG.exec(title);
   return match?.[1]?.toLowerCase();
