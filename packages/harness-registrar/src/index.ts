@@ -25,8 +25,12 @@ export {
   type ServerDescriptor,
   type ServerTransport,
   type StdioTransport,
+  UNVERIFIED_WRITE_HARNESS,
+  UNVERIFIED_WRITE_SERVER,
+  USER_INTERACTION_META_KEY,
   validateDescriptor,
   validateServerName,
+  type WriteSafetyErrorCode,
 } from "./descriptor.ts";
 export {
   type CreateNodePortsOptions,
@@ -77,6 +81,7 @@ export {
 export {
   assertInteractiveApprovalSafety,
   evaluateInteractiveApprovalSafety,
+  isVerifiedHarness,
   type SafetyEvaluation,
 } from "./safety.ts";
 export { composeWrapper } from "./wrapper.ts";

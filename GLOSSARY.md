@@ -14,7 +14,7 @@ A cloud run whose mode the server fixes, so neither the caller nor the configura
 
 ### Descriptor
 
-A declarative specification describing an MCP server's launch command, arguments, environment variables, and safety capabilities (`requiresInteractiveApproval`) for multi-harness registration.
+A specification of how a harness connects to an MCP server, whether it requires per-call approval (`requiresInteractiveApproval`), and whether its protected tools emit the metadata that requests it (`emitsUserInteractionMeta`).
 
 ### Harness
 

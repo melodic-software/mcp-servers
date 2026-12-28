@@ -57,7 +57,11 @@ Multi-harness MCP server registrar library and `mcp-register` CLI with injectabl
   - `--mode plugin` (default): Generates a toggleable local plugin folder (`plugin.json` + `mcp_config.json`) so users can toggle servers on/off with zero idle prompt bloat.
   - `--mode global`: Atomically merges into `~/.gemini/config/mcp_config.json` with an explicit warning about eager system-prompt tool injection.
 - **`json`**: Emits standard `mcpServers` JSON to stdout.
-- **Cross-harness write safety**: Refuses registering servers declaring `requiresInteractiveApproval: true` onto harnesses other than `claude-code` unless `--unsafe-allow-unverified-write` is explicitly supplied.
+- **[Cross-harness write safety](docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md)** applies when `requiresInteractiveApproval` is true or undeclared.
+  - The harness must enforce per-call approval. Only `claude-code` is verified. Other built-in harnesses return `UNVERIFIED_WRITE_HARNESS`.
+  - The server must declare `emitsUserInteractionMeta: true` or registration fails with `UNVERIFIED_WRITE_SERVER`. Use `--emits-user-interaction-meta` only after verifying that every protected tool emits the metadata.
+  - With `--descriptor`, adding `--env`, `--header`, or a non-empty `--wrapper` resets inherited read-only and metadata claims. Stricter declarations still apply. If a secret launcher such as `--wrapper "op run --"` keeps a server read-only, confirm it with `--read-only`. For `--env` or `--header` overrides, regenerate the read-only descriptor with the updated transport instead.
+  - Use `--unsafe-allow-unverified-write` only to accept the risk of bypassing these checks.
 
 ## Transport & Packaging Doctrine
 
@@ -83,6 +87,7 @@ node packages/harness-registrar/dist/bin.js register \
   --scope user \
   --name miro \
   --requires-interactive-approval \
+  --emits-user-interaction-meta \
   --wrapper "<secret-launcher> --env MIRO_API_TOKEN=<secret-ref> --" \
   --dry-run \
   -- npx -y @melodic-software/miro-mcp
@@ -121,7 +126,7 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
 
 - [ADR 0001: Keep servers independent of any AI coding tool, and isolate registration in adapters](docs/adr/0001-vendor-agnostic-mcp-workspace-and-harness-seams.md)
 - [ADR 0002: Enforce SQL Server read-only access through database login grants](docs/adr/0002-sql-server-read-tier-and-cross-harness-write-safety.md)
-- [ADR 0003: Fail closed when registering remote writes on harnesses without verified approval](docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md)
+- [ADR 0003: Require server metadata and verified harness approval for remote writes](docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md)
 
 ## License
 

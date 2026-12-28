@@ -1,6 +1,10 @@
 import { fileURLToPath } from "node:url";
 
-import { createStdioDescriptor, type ServerDescriptor } from "@melodic-software/harness-registrar";
+import {
+  createStdioDescriptor,
+  type ServerDescriptor,
+  USER_INTERACTION_META_KEY,
+} from "@melodic-software/harness-registrar";
 import type { SkillCatalog } from "@melodic-software/mcp-skills";
 import {
   createMcpServerWithSkills,
@@ -75,7 +79,7 @@ const DELETE_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
-export const REQUIRES_USER_INTERACTION_KEY = "anthropic/requiresUserInteraction";
+export const REQUIRES_USER_INTERACTION_KEY = USER_INTERACTION_META_KEY;
 
 const REQUIRES_USER_INTERACTION_META = Object.freeze({
   [REQUIRES_USER_INTERACTION_KEY]: true,
@@ -470,11 +474,14 @@ export interface CreateCloudDelegateDescriptorOptions {
   readonly env?: Readonly<Record<string, string>> | undefined;
   readonly allowDispatch?: boolean | undefined;
   readonly allowDelete?: boolean | undefined;
+  readonly emitsUserInteractionMeta?: boolean;
 }
 
 export function createCloudDelegateDescriptor(
   options: CreateCloudDelegateDescriptorOptions = {},
 ): ServerDescriptor {
+  const isDefaultLaunch = options.command === undefined && options.args === undefined;
+  const { emitsUserInteractionMeta = isDefaultLaunch ? true : undefined } = options;
   const envAllowsDispatch = isDispatchEnabledFromEnv(options.env);
   const envAllowsDelete = isDeleteEnabledFromEnv(options.env);
   const argsAllowDispatch = options.args?.includes(`--${ALLOW_DISPATCH_OPTION}`) ?? false;
@@ -497,6 +504,7 @@ export function createCloudDelegateDescriptor(
       : "Cloud delegation MCP server for inspection, waiting, and artifacts, plus any fixed-mode start tools its config enables.",
     capabilities: {
       requiresInteractiveApproval: hasMutations,
+      ...(emitsUserInteractionMeta === undefined ? {} : { emitsUserInteractionMeta }),
       eagerContextWarning: true,
     },
   });

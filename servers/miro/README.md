@@ -9,6 +9,7 @@ sticky notes, frames, connectors, and tags, with bundled SEP-2640 skills
 - Node.js `>=24.0.0`
 - A Miro REST API token from
   <https://miro.com/app/settings/user-profile/apps>
+- For registration, the `mcp-register` CLI from `@melodic-software/harness-registrar` on your `PATH`
 
 ## Authentication
 
@@ -27,11 +28,12 @@ command with any secret-injecting CLI using `mcp-register --wrapper <cmd...>`.
 The wrapper is prepended as an argv list with no shell interpolation:
 
 ```bash
-npx mcp-register register \
+mcp-register register \
   --harness claude-code \
   --scope user \
   --name miro \
   --requires-interactive-approval \
+  --emits-user-interaction-meta \
   --wrapper "<secret-wrapper> --env MIRO_API_TOKEN=<secret-ref> --" \
   -- npx -y @melodic-software/miro-mcp
 ```
@@ -45,21 +47,26 @@ Use `@melodic-software/harness-registrar` (`mcp-register`) to register
 `miro-mcp` across MCP harnesses. Add `--dry-run` to preview the exact command
 or file output before applying.
 
-Because `miro-mcp` exposes remote mutating and destructive tools, it requires
-per-call interactive approval under ADR 0003. Registration succeeds directly on
-Claude Code and fails closed on `codex`, `antigravity`, and `json` unless
-`--unsafe-allow-unverified-write` is explicitly passed.
+Miro writes and deletions require per-call approval under
+[ADR 0003](../../docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md).
+Claude Code enforces approval. The default `createMiroDescriptor()` launch
+declares `emitsUserInteractionMeta: true`. For a custom `url`, `command`, or
+`args`, set that option or pass `--emits-user-interaction-meta` only after
+verifying that every protected tool emits the metadata. Registration on
+`codex`, `antigravity`, and `json` fails closed unless you explicitly pass
+`--unsafe-allow-unverified-write`.
 
 ### Claude Code
 
 Delegates to native `claude mcp add`:
 
 ```bash
-npx mcp-register register \
+mcp-register register \
   --harness claude-code \
   --scope user \
   --name miro \
   --requires-interactive-approval \
+  --emits-user-interaction-meta \
   --env MIRO_API_TOKEN=your-token \
   -- npx -y @melodic-software/miro-mcp
 ```
@@ -70,7 +77,7 @@ Delegates to native `codex mcp add` (requires explicit ADR 0003 opt-in because
 Codex is not verified to enforce per-call interactive write approval):
 
 ```bash
-npx mcp-register register \
+mcp-register register \
   --harness codex \
   --name miro \
   --requires-interactive-approval \
@@ -86,7 +93,7 @@ Defaults to `--mode plugin`, generating a toggleable local plugin folder
 explicit ADR 0003 opt-in):
 
 ```bash
-npx mcp-register register \
+mcp-register register \
   --harness antigravity \
   --mode plugin \
   --name miro \
@@ -105,7 +112,7 @@ Emits standard `mcpServers` JSON to stdout for any MCP-compatible client
 (requires explicit ADR 0003 opt-in):
 
 ```bash
-npx mcp-register register \
+mcp-register register \
   --harness json \
   --name miro \
   --requires-interactive-approval \

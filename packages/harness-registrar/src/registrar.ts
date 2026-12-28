@@ -16,7 +16,11 @@ import type {
   RegistrationPlan,
   RemoveOptions,
 } from "./ports.ts";
-import { assertInteractiveApprovalSafety, evaluateInteractiveApprovalSafety } from "./safety.ts";
+import {
+  assertInteractiveApprovalSafety,
+  evaluateInteractiveApprovalSafety,
+  isVerifiedHarness,
+} from "./safety.ts";
 
 export interface CreateRegistrarOptions {
   readonly ports?: Partial<AdapterPorts>;
@@ -68,9 +72,7 @@ export function createRegistrar(options: CreateRegistrarOptions = {}): Registrar
 
   const adapters = new Map<HarnessId, HarnessAdapter>();
   const getVerifiedHarnesses = (): readonly HarnessId[] =>
-    [...adapters.values()]
-      .filter((adapter) => adapter.supportsInteractiveApproval)
-      .map((adapter) => adapter.id);
+    [...adapters.values()].filter(isVerifiedHarness).map((adapter) => adapter.id);
 
   if (!options.replaceBuiltinAdapters) {
     adapters.set("claude-code", createClaudeCodeAdapter(resolved.exec, resolved.fs, resolved.env));
@@ -107,12 +109,10 @@ export function createRegistrar(options: CreateRegistrarOptions = {}): Registrar
         planOptions,
         getVerifiedHarnesses(),
       );
-      const blockedReason = plan.blockedReason ?? safety.blockedReason;
-      const warnings = mergeUniqueWarnings(plan.warnings, safety.warnings);
       return {
         ...plan,
-        warnings,
-        ...(blockedReason === undefined ? {} : { blockedReason }),
+        ...safety,
+        warnings: mergeUniqueWarnings(plan.warnings, safety.warnings),
       };
     },
     async apply(harness, descriptor, applyOptions) {

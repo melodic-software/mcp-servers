@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { createRegistrar, USER_INTERACTION_META_KEY } from "@melodic-software/harness-registrar";
 import { SKILLS_EXTENSION_ID } from "@melodic-software/mcp-skills";
 import { z } from "zod";
 
@@ -338,6 +339,70 @@ describe("createCloudDelegateServer", () => {
 });
 
 describe("createCloudDelegateDescriptor", () => {
+  const registrar = createRegistrar({
+    exec: { exec: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+  });
+
+  it("registers the default launch on Claude Code independently of enabled mutations", async () => {
+    assert.equal(REQUIRES_USER_INTERACTION_KEY, USER_INTERACTION_META_KEY);
+    for (const options of [{}, { allowDispatch: true }, { allowDelete: true }]) {
+      const descriptor = createCloudDelegateDescriptor(options);
+      assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, true);
+      assert.equal((await registrar.apply("claude-code", descriptor)).applied, true);
+    }
+  });
+
+  for (const [key, launch] of [
+    ["command", { command: "custom-cmd" }],
+    ["args", { args: ["--allow-dispatch"] }],
+  ] as const) {
+    const options = { allowDispatch: true, ...launch };
+
+    it(`preserves an explicit false metadata claim for custom ${key}`, () => {
+      const descriptor = createCloudDelegateDescriptor({
+        ...options,
+        emitsUserInteractionMeta: false,
+      });
+      assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, false);
+    });
+
+    it(`requires attestation or an unsafe override on Claude Code for custom ${key}`, async () => {
+      const descriptor = createCloudDelegateDescriptor(options);
+      await assert.rejects(registrar.apply("claude-code", descriptor), {
+        code: "UNVERIFIED_WRITE_SERVER",
+      });
+      assert.ok(descriptor.capabilities);
+      assert.equal(Object.hasOwn(descriptor.capabilities, "emitsUserInteractionMeta"), false);
+
+      const attested = createCloudDelegateDescriptor({
+        ...options,
+        emitsUserInteractionMeta: true,
+      });
+      assert.equal(attested.capabilities?.emitsUserInteractionMeta, true);
+      assert.equal((await registrar.apply("claude-code", attested)).applied, true);
+
+      const overridden = await registrar.apply("claude-code", descriptor, {
+        unsafeAllowUnverifiedWrite: true,
+      });
+      assert.equal(overridden.applied, true);
+      assert.match(
+        overridden.plan.warnings.join("\n"),
+        /Unsafe override.*emitsUserInteractionMeta/,
+      );
+    });
+  }
+
+  it("honors an explicit false metadata claim even for the default launch", async () => {
+    const descriptor = createCloudDelegateDescriptor({
+      allowDispatch: true,
+      emitsUserInteractionMeta: false,
+    });
+    assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, false);
+    await assert.rejects(registrar.apply("claude-code", descriptor), {
+      code: "UNVERIFIED_WRITE_SERVER",
+    });
+  });
+
   it("enforces requiresInteractiveApproval for allowDispatch, allowDelete, env, and custom args", () => {
     assert.equal(createCloudDelegateDescriptor().capabilities?.requiresInteractiveApproval, false);
     assert.equal(

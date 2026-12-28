@@ -30,6 +30,7 @@ import type {
   RemoveOptions,
   StoredRegistrationEntry,
 } from "../ports.ts";
+import { assertInteractiveApprovalSafety, evaluateInteractiveApprovalSafety } from "../safety.ts";
 import { composeWrapper } from "../wrapper.ts";
 
 const VALID_SCOPES: readonly RegistrationScope[] = ["user", "project", "local"];
@@ -582,17 +583,20 @@ export function createClaudeCodeAdapter(
     async plan(descriptor, options = {}): Promise<RegistrationPlan> {
       validateDescriptor(descriptor);
       const args = buildAddArgs(descriptor, options);
+      const safety = evaluateInteractiveApprovalSafety(descriptor, adapter, options);
       const action: PlannedCommand = { kind: "command", command: "claude", args };
       return {
         harness: "claude-code",
         serverName: descriptor.name,
         actions: [action],
-        warnings: [],
+        ...safety,
         notes: [],
       };
     },
 
     async apply(descriptor, options = {}): Promise<ApplyResult> {
+      validateDescriptor(descriptor);
+      assertInteractiveApprovalSafety(descriptor, adapter, options);
       const plan = await adapter.plan(descriptor, options);
       if (options.dryRun) {
         return { plan, applied: false };

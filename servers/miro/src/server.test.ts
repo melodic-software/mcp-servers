@@ -7,6 +7,7 @@ import {
   type ExecPort,
   type FsPort,
   RegistrarError,
+  USER_INTERACTION_META_KEY,
 } from "@melodic-software/harness-registrar";
 import { SKILLS_EXTENSION_ID } from "@melodic-software/mcp-skills";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -16,7 +17,6 @@ import { z } from "zod";
 import { MISSING_TOKEN_MESSAGE } from "./miro-client.ts";
 import { createMiroDescriptor, createMiroServer } from "./server.ts";
 import { soleElement } from "./test-support/assertions.ts";
-import { REQUIRES_USER_INTERACTION_KEY } from "./tools/approval.ts";
 
 const FrontmatterSchema = z
   .object({
@@ -169,14 +169,14 @@ describe("createMiroServer", () => {
 
       for (const tool of mutating) {
         assert.strictEqual(
-          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          tool._meta?.[USER_INTERACTION_META_KEY],
           true,
           `${tool.name} must require interactive user approval`,
         );
       }
       for (const tool of readOnly) {
         assert.equal(
-          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          tool._meta?.[USER_INTERACTION_META_KEY],
           undefined,
           `${tool.name} is read-only and must not require user interaction`,
         );
@@ -188,6 +188,12 @@ describe("createMiroServer", () => {
 });
 
 describe("createMiroDescriptor", () => {
+  const exec: ExecPort = {
+    async exec() {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+  };
+
   it("builds a default stdio descriptor using harness-registrar with ADR 0003 approval", () => {
     const descriptor = createMiroDescriptor();
     assert.equal(descriptor.name, "miro");
@@ -196,14 +202,18 @@ describe("createMiroDescriptor", () => {
     assert.deepEqual(descriptor.transport.args, ["-y", "@melodic-software/miro-mcp"]);
     assert.equal(descriptor.capabilities?.eagerContextWarning, true);
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
+    assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, true);
   });
 
-  it("describes HTTP and stdio transports with the same metadata and ADR 0003 capabilities", () => {
+  it("requires approval without attesting to custom HTTP or stdio servers", () => {
     const shared = {
       name: "miro",
       description:
         "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-      capabilities: { requiresInteractiveApproval: true, eagerContextWarning: true },
+      capabilities: {
+        requiresInteractiveApproval: true,
+        eagerContextWarning: true,
+      },
     };
     assert.deepEqual(createMiroDescriptor({ url: "https://mcp.example.com/mcp" }), {
       ...shared,
@@ -212,6 +222,48 @@ describe("createMiroDescriptor", () => {
     assert.deepEqual(createMiroDescriptor({ command: "node", args: [] }), {
       ...shared,
       transport: { kind: "stdio", command: "node", args: [] },
+    });
+  });
+
+  for (const [key, options] of [
+    ["url", { url: "https://example.com/mcp" }],
+    ["command", { command: "custom-cmd" }],
+    ["args", { args: ["custom-arg"] }],
+  ] as const) {
+    it(`preserves an explicit false metadata claim for custom ${key}`, () => {
+      const descriptor = createMiroDescriptor({ ...options, emitsUserInteractionMeta: false });
+      assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, false);
+    });
+
+    it(`requires attestation or an unsafe override on Claude Code for custom ${key}`, async () => {
+      const registrar = createRegistrar({ exec });
+      const descriptor = createMiroDescriptor(options);
+      await assert.rejects(registrar.apply("claude-code", descriptor), {
+        code: "UNVERIFIED_WRITE_SERVER",
+      });
+      assert.ok(descriptor.capabilities);
+      assert.equal(Object.hasOwn(descriptor.capabilities, "emitsUserInteractionMeta"), false);
+
+      const attested = createMiroDescriptor({ ...options, emitsUserInteractionMeta: true });
+      assert.equal(attested.capabilities?.emitsUserInteractionMeta, true);
+      assert.equal((await registrar.apply("claude-code", attested)).applied, true);
+
+      const overridden = await registrar.apply("claude-code", descriptor, {
+        unsafeAllowUnverifiedWrite: true,
+      });
+      assert.equal(overridden.applied, true);
+      assert.match(
+        overridden.plan.warnings.join("\n"),
+        /Unsafe override.*emitsUserInteractionMeta/,
+      );
+    });
+  }
+
+  it("honors an explicit false metadata claim even for the default launch", async () => {
+    const descriptor = createMiroDescriptor({ emitsUserInteractionMeta: false });
+    assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, false);
+    await assert.rejects(createRegistrar({ exec }).apply("claude-code", descriptor), {
+      code: "UNVERIFIED_WRITE_SERVER",
     });
   });
 
@@ -230,14 +282,9 @@ describe("createMiroDescriptor", () => {
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
   });
 
-  it("fails closed on non-claude harnesses without unsafeAllowUnverifiedWrite", async () => {
+  it("registers the default launch on Claude Code and requires an override elsewhere", async () => {
     const descriptor = createMiroDescriptor();
     const files = new Map<string, string>();
-    const exec: ExecPort = {
-      async exec() {
-        return { exitCode: 0, stdout: "", stderr: "" };
-      },
-    };
     const fs: FsPort = {
       async readFile(path) {
         return files.get(path);

@@ -6,7 +6,10 @@ import {
   createStdioDescriptor,
   parseServerDescriptor,
   RegistrarError,
+  type RegistrarErrorCode,
   type ServerDescriptor,
+  UNVERIFIED_WRITE_HARNESS,
+  UNVERIFIED_WRITE_SERVER,
   validateDescriptor,
 } from "./descriptor.ts";
 import type {
@@ -18,6 +21,13 @@ import type {
   RemoveOptions,
 } from "./ports.ts";
 import { createRegistrar, type Registrar } from "./registrar.ts";
+import {
+  isExplicitlyFalse,
+  isExplicitlyTrue,
+  isVerifiedHarness,
+  UNSAFE_WRITE_OPTION,
+  USER_INTERACTION_META,
+} from "./safety.ts";
 
 export interface CliIo {
   readonly stdout: (text: string) => void;
@@ -27,14 +37,24 @@ export interface CliIo {
   readonly readStdin?: () => Promise<string>;
 }
 
+const READ_ONLY_OPTION = "read-only";
+const REQUIRES_APPROVAL_OPTION = "requires-interactive-approval";
+const EMITS_META_OPTION = "emits-user-interaction-meta";
+
 const HELP_TEXT = `Usage:
   mcp-register register --harness <claude-code|codex|antigravity|json|...> [--name <name>]
     (--descriptor <json-file|-> | --command <cmd> [--arg <arg>...] | --url <url> | -- <cmd> [args...])
     [--env KEY=VALUE...] [--header KEY=VALUE...] [--description <text>]
     [--scope <user|project|local>] [--mode <global|plugin>]
     [--wrapper <cmd...>] [--config-path <path>] [--plugin-dir <dir>]
-    [--disabled] [--read-only | --requires-interactive-approval]
-    [--dry-run] [--unsafe-allow-unverified-write]
+    [--disabled] [--${READ_ONLY_OPTION} | [--${REQUIRES_APPROVAL_OPTION}] [--${EMITS_META_OPTION}]]
+    [--dry-run] [--${UNSAFE_WRITE_OPTION}]
+
+  --${EMITS_META_OPTION} attests that every tool requiring approval emits
+  ${USER_INTERACTION_META}. The harness must still enforce per-call approval.
+  With --descriptor, adding --env, --header, or --wrapper resets inherited
+  read-only and metadata claims. Use --${READ_ONLY_OPTION} only if the wrapped server
+  remains read-only. Descriptor --env and --header overrides forbid --${READ_ONLY_OPTION}.
 
   mcp-register remove --harness <claude-code|codex|antigravity|json|...> --name <name>
     [--scope <user|project|local>] [--mode <global|plugin>]
@@ -131,8 +151,9 @@ interface RegisterFlagValues {
   readonly arg?: string[];
   readonly env?: string[];
   readonly header?: string[];
-  readonly "read-only"?: boolean;
-  readonly "requires-interactive-approval"?: boolean;
+  readonly [READ_ONLY_OPTION]?: boolean;
+  readonly [REQUIRES_APPROVAL_OPTION]?: boolean;
+  readonly [EMITS_META_OPTION]?: boolean;
 }
 
 function resolveStdioCommand(
@@ -166,94 +187,114 @@ async function readRawDescriptorSource(source: string, io: CliIo): Promise<strin
   return (io.readFile ?? ((filePath: string) => readFile(filePath, "utf8")))(source);
 }
 
+const READ_ONLY_CONFLICT_HINT = `Remove --${READ_ONLY_OPTION}. For a read-only server, regenerate the descriptor with the final settings. To register without verified approval, use --${UNSAFE_WRITE_OPTION} instead of --${READ_ONLY_OPTION}.`;
+
 function mergeTransportFlagOverrides(
   parsed: ServerDescriptor,
   values: RegisterFlagValues,
-): ServerDescriptor["transport"] {
-  if (parsed.transport.kind === "stdio") {
-    const envOverrides = parseKeyValuePairs(values.env, "--env");
-    return envOverrides === undefined
-      ? parsed.transport
-      : { ...parsed.transport, env: { ...parsed.transport.env, ...envOverrides } };
+  wrapper: readonly string[] | undefined,
+): ServerDescriptor {
+  const { transport } = parsed;
+  const env = transport.kind === "stdio" ? parseKeyValuePairs(values.env, "--env") : undefined;
+  const headers =
+    transport.kind === "http" ? parseKeyValuePairs(values.header, "--header") : undefined;
+  const overridesEnvOrHeaders = env !== undefined || headers !== undefined;
+  if (!overridesEnvOrHeaders && wrapper === undefined) return parsed;
+  if (overridesEnvOrHeaders && values[READ_ONLY_OPTION]) {
+    const option = env === undefined ? "HTTP --header" : "stdio --env";
+    throw new RegistrarError(
+      "INVALID_OPTIONS",
+      `Cannot use --${READ_ONLY_OPTION} when overriding ${option} on a descriptor. ${READ_ONLY_CONFLICT_HINT}`,
+    );
   }
-  const headerOverrides = parseKeyValuePairs(values.header, "--header");
-  return headerOverrides === undefined
-    ? parsed.transport
-    : { ...parsed.transport, headers: { ...parsed.transport.headers, ...headerOverrides } };
+  const { requiresInteractiveApproval, emitsUserInteractionMeta, ...other } =
+    parsed.capabilities ?? {};
+  const capabilities = {
+    ...other,
+    ...(overridesEnvOrHeaders || isExplicitlyTrue(requiresInteractiveApproval)
+      ? { requiresInteractiveApproval: true }
+      : {}),
+    ...(isExplicitlyFalse(emitsUserInteractionMeta) ? { emitsUserInteractionMeta } : {}),
+  };
+  if (!overridesEnvOrHeaders) return { ...parsed, capabilities };
+  return {
+    ...parsed,
+    capabilities,
+    transport:
+      transport.kind === "stdio"
+        ? { ...transport, env: { ...transport.env, ...env } }
+        : { ...transport, headers: { ...transport.headers, ...headers } },
+  };
 }
 
-const UNDECLARED_READ_ONLY_HINT =
-  "Approval was required by fail-closed default because read-only capability was not declared. Confirm this server exposes no mutating or write tools before re-running with --read-only instead of --unsafe-allow-unverified-write.";
-
-const UNVERIFIED_READ_ONLY_CLAIM_WARNING =
-  "Unverified read-only claim: --read-only attests that this server exposes no mutating tools; confirm before use on harnesses without per-call approval.";
-
-interface ResolvedApproval {
-  readonly requiresInteractiveApproval: boolean;
-  readonly fromUndeclaredDefault: boolean;
-  readonly readOnlyClaimedByCaller: boolean;
+function refusalHint(code: RegistrarErrorCode | undefined, descriptor: ServerDescriptor): string {
+  if (code !== UNVERIFIED_WRITE_SERVER && code !== UNVERIFIED_WRITE_HARNESS) return "";
+  const { requiresInteractiveApproval, emitsUserInteractionMeta } = descriptor.capabilities ?? {};
+  const hints = [];
+  if (requiresInteractiveApproval === undefined) {
+    hints.push(`Confirm this server exposes no mutating tools before using --${READ_ONLY_OPTION}.`);
+  }
+  if (
+    (code === UNVERIFIED_WRITE_SERVER && !isExplicitlyFalse(emitsUserInteractionMeta)) ||
+    (requiresInteractiveApproval === undefined && emitsUserInteractionMeta === undefined)
+  ) {
+    hints.push(
+      `On a verified harness, use --${EMITS_META_OPTION} only after verifying emission on every protected tool.`,
+    );
+  }
+  return hints.join(" ");
 }
+
+const UNVERIFIED_READ_ONLY_CLAIM_WARNING = `Unverified read-only claim: --${READ_ONLY_OPTION} attests that this server exposes no mutating tools. Confirm before use on harnesses without per-call approval.`;
+const META_ATTESTATION_WARNING = `The caller attested via --${EMITS_META_OPTION} that this server emits ${USER_INTERACTION_META} on every tool requiring approval. The registrar cannot verify this claim.`;
 
 interface BuiltCliDescriptor {
   readonly descriptor: ServerDescriptor;
-  readonly approvalFromUndeclaredDefault: boolean;
   readonly readOnlyClaimedByCaller: boolean;
+  readonly metaClaimedByCaller: boolean;
 }
 
 function assertSafetyFlagsConsistent(values: RegisterFlagValues): void {
-  if (values["read-only"] && values["requires-interactive-approval"]) {
-    throw new RegistrarError(
-      "INVALID_OPTIONS",
-      "Cannot combine --read-only with --requires-interactive-approval.",
-    );
+  if (!values[READ_ONLY_OPTION]) return;
+  for (const option of [REQUIRES_APPROVAL_OPTION, EMITS_META_OPTION] as const) {
+    if (values[option]) {
+      throw new RegistrarError(
+        "INVALID_OPTIONS",
+        `Cannot combine --${READ_ONLY_OPTION} with --${option}.`,
+      );
+    }
   }
 }
 
-function resolveDescriptorApprovalRequirement(
-  parsed: ServerDescriptor,
-  values: RegisterFlagValues,
-): ResolvedApproval {
-  const declared = parsed.capabilities?.requiresInteractiveApproval;
-  const declaredRequired = Boolean(declared);
-  const hasStdioEnvOverride =
-    parsed.transport.kind === "stdio" && values.env !== undefined && values.env.length > 0;
-  if (declaredRequired && values["read-only"]) {
+function resolveApproval(parsed: ServerDescriptor, values: RegisterFlagValues): BuiltCliDescriptor {
+  const { requiresInteractiveApproval: declared, emitsUserInteractionMeta } =
+    parsed.capabilities ?? {};
+  const readOnly = isExplicitlyTrue(values[READ_ONLY_OPTION]);
+  const attestMeta = isExplicitlyTrue(values[EMITS_META_OPTION]);
+  if (declared && readOnly) {
     throw new RegistrarError(
       "INVALID_OPTIONS",
-      "Cannot use --read-only to downgrade a descriptor declaring requiresInteractiveApproval: true. Re-run with --unsafe-allow-unverified-write to override explicitly.",
+      `Cannot use --${READ_ONLY_OPTION} to downgrade a descriptor declaring requiresInteractiveApproval: true. ${READ_ONLY_CONFLICT_HINT}`,
     );
   }
-  if (hasStdioEnvOverride && values["read-only"]) {
+  if (attestMeta && isExplicitlyFalse(emitsUserInteractionMeta)) {
     throw new RegistrarError(
       "INVALID_OPTIONS",
-      "Cannot use --read-only when overriding stdio --env on a descriptor; regenerate the descriptor with updated env or pass --unsafe-allow-unverified-write.",
+      `Cannot use --${EMITS_META_OPTION} to override a descriptor declaring emitsUserInteractionMeta: false. Regenerate the descriptor or use --${UNSAFE_WRITE_OPTION}.`,
     );
-  }
-  if (values["requires-interactive-approval"] || declaredRequired || hasStdioEnvOverride) {
-    return {
-      requiresInteractiveApproval: true,
-      fromUndeclaredDefault: false,
-      readOnlyClaimedByCaller: false,
-    };
-  }
-  if (values["read-only"]) {
-    return {
-      requiresInteractiveApproval: false,
-      fromUndeclaredDefault: false,
-      readOnlyClaimedByCaller: declared === undefined,
-    };
-  }
-  if (declared === undefined) {
-    return {
-      requiresInteractiveApproval: true,
-      fromUndeclaredDefault: true,
-      readOnlyClaimedByCaller: false,
-    };
   }
   return {
-    requiresInteractiveApproval: false,
-    fromUndeclaredDefault: false,
-    readOnlyClaimedByCaller: false,
+    descriptor: {
+      ...parsed,
+      capabilities: {
+        ...parsed.capabilities,
+        ...(readOnly ? { requiresInteractiveApproval: false } : {}),
+        ...(values[REQUIRES_APPROVAL_OPTION] ? { requiresInteractiveApproval: true } : {}),
+        ...(attestMeta ? { emitsUserInteractionMeta: true } : {}),
+      },
+    },
+    readOnlyClaimedByCaller: readOnly && declared === undefined,
+    metaClaimedByCaller: attestMeta && emitsUserInteractionMeta === undefined,
   };
 }
 
@@ -261,7 +302,8 @@ async function loadDescriptorFromInput(
   values: RegisterFlagValues,
   passthrough: readonly string[],
   io: CliIo,
-): Promise<BuiltCliDescriptor> {
+  wrapper: readonly string[] | undefined,
+): Promise<ServerDescriptor> {
   const source = values.descriptor ?? "";
   if (
     values.url !== undefined ||
@@ -284,41 +326,23 @@ async function loadDescriptorFromInput(
       `Descriptor input (${source}) does not parse as JSON.`,
     );
   }
-  const parsed = parseServerDescriptor(decoded);
-  const { requiresInteractiveApproval, fromUndeclaredDefault, readOnlyClaimedByCaller } =
-    resolveDescriptorApprovalRequirement(parsed, values);
+  const parsed = mergeTransportFlagOverrides(parseServerDescriptor(decoded), values, wrapper);
   const merged: ServerDescriptor = {
     ...parsed,
     ...(values.name === undefined ? {} : { name: values.name }),
     ...(values.description === undefined ? {} : { description: values.description }),
-    transport: mergeTransportFlagOverrides(parsed, values),
-    capabilities: { ...parsed.capabilities, requiresInteractiveApproval },
   };
   validateDescriptor(merged);
-  return {
-    descriptor: merged,
-    approvalFromUndeclaredDefault: fromUndeclaredDefault,
-    readOnlyClaimedByCaller,
-  };
+  return merged;
 }
 
-async function buildDescriptorFromFlags(
+function buildAdHocDescriptor(
   values: RegisterFlagValues,
   passthrough: readonly string[],
-  io: CliIo,
-): Promise<BuiltCliDescriptor> {
-  assertSafetyFlagsConsistent(values);
-  if (values.descriptor !== undefined) {
-    return loadDescriptorFromInput(values, passthrough, io);
-  }
-  const name = values.name ?? "";
-  const requiresInteractiveApproval = !values["read-only"];
-  const approvalFromUndeclaredDefault =
-    !values["read-only"] && !values["requires-interactive-approval"];
-  const readOnlyClaimedByCaller = Boolean(values["read-only"]);
-  const optionalCommon = {
+): ServerDescriptor {
+  const common = {
+    name: values.name ?? "",
     ...(values.description === undefined ? {} : { description: values.description }),
-    capabilities: { requiresInteractiveApproval },
   };
 
   if (values.url !== undefined) {
@@ -329,31 +353,21 @@ async function buildDescriptorFromFlags(
       );
     }
     const headers = parseKeyValuePairs(values.header, "--header");
-    return {
-      descriptor: createHttpDescriptor({
-        name,
-        url: values.url,
-        ...(headers === undefined ? {} : { headers }),
-        ...optionalCommon,
-      }),
-      approvalFromUndeclaredDefault,
-      readOnlyClaimedByCaller,
-    };
+    return createHttpDescriptor({
+      ...common,
+      url: values.url,
+      ...(headers === undefined ? {} : { headers }),
+    });
   }
 
   const { command, args } = resolveStdioCommand(values, passthrough);
   const env = parseKeyValuePairs(values.env, "--env");
-  return {
-    descriptor: createStdioDescriptor({
-      name,
-      command,
-      args,
-      ...(env === undefined ? {} : { env }),
-      ...optionalCommon,
-    }),
-    approvalFromUndeclaredDefault,
-    readOnlyClaimedByCaller,
-  };
+  return createStdioDescriptor({
+    ...common,
+    command,
+    args,
+    ...(env === undefined ? {} : { env }),
+  });
 }
 
 function warnIgnoredFlags(
@@ -382,37 +396,41 @@ function writeNotices(plan: RegistrationPlan, io: CliIo): void {
   }
 }
 
-async function executeRegisterPlan(params: {
-  readonly registrar: Registrar;
-  readonly harness: HarnessId;
-  readonly descriptor: ServerDescriptor;
-  readonly options: RegisterOptions;
-  readonly approvalFromUndeclaredDefault: boolean;
-  readonly readOnlyClaimedByCaller: boolean;
-  readonly io: CliIo;
-}): Promise<number> {
-  const {
-    registrar,
-    harness,
-    descriptor,
-    options,
-    approvalFromUndeclaredDefault,
-    readOnlyClaimedByCaller,
-    io,
-  } = params;
-  const shouldWarnReadOnlyClaim =
-    readOnlyClaimedByCaller && !registrar.getAdapter(harness).supportsInteractiveApproval;
-  const extraWarnings = shouldWarnReadOnlyClaim ? [UNVERIFIED_READ_ONLY_CLAIM_WARNING] : [];
+function callerClaimWarnings(
+  { descriptor, readOnlyClaimedByCaller, metaClaimedByCaller }: BuiltCliDescriptor,
+  verified: boolean,
+): readonly string[] {
+  if (!verified) {
+    return readOnlyClaimedByCaller ? [UNVERIFIED_READ_ONLY_CLAIM_WARNING] : [];
+  }
+  if (
+    metaClaimedByCaller &&
+    !isExplicitlyFalse(descriptor.capabilities?.requiresInteractiveApproval)
+  ) {
+    return [META_ATTESTATION_WARNING];
+  }
+  return [];
+}
+
+async function executeRegisterPlan(
+  params: BuiltCliDescriptor & {
+    readonly registrar: Registrar;
+    readonly harness: HarnessId;
+    readonly options: RegisterOptions;
+    readonly io: CliIo;
+  },
+): Promise<number> {
+  const { registrar, harness, descriptor, options, io } = params;
+  const verified = isVerifiedHarness(registrar.getAdapter(harness));
+  const extraWarnings = callerClaimWarnings(params, verified);
 
   if (options.dryRun) {
     const plan = await registrar.plan(harness, descriptor, options);
+    const hint = refusalHint(plan.blockedCode, descriptor);
     const enrichedPlan: RegistrationPlan = {
       ...plan,
       warnings: [...plan.warnings, ...extraWarnings],
-      notes:
-        plan.blockedReason !== undefined && approvalFromUndeclaredDefault
-          ? [...plan.notes, UNDECLARED_READ_ONLY_HINT]
-          : plan.notes,
+      notes: hint ? [...plan.notes, hint] : plan.notes,
     };
     io.stdout(formatPlan(enrichedPlan));
     return enrichedPlan.blockedReason === undefined ? 0 : 1;
@@ -426,12 +444,9 @@ async function executeRegisterPlan(params: {
     }
     return 0;
   } catch (error) {
-    if (
-      approvalFromUndeclaredDefault &&
-      error instanceof RegistrarError &&
-      error.code === "UNVERIFIED_WRITE_HARNESS"
-    ) {
-      throw new RegistrarError(error.code, `${error.message} ${UNDECLARED_READ_ONLY_HINT}`);
+    if (error instanceof RegistrarError) {
+      const hint = refusalHint(error.code, descriptor);
+      if (hint) throw new RegistrarError(error.code, `${error.message} ${hint}`);
     }
     throw error;
   }
@@ -462,25 +477,30 @@ async function handleRegister(
       "plugin-dir": { type: "string" },
       disabled: { type: "boolean" },
       "dry-run": { type: "boolean" },
-      "read-only": { type: "boolean" },
-      "requires-interactive-approval": { type: "boolean" },
-      "unsafe-allow-unverified-write": { type: "boolean" },
+      [READ_ONLY_OPTION]: { type: "boolean" },
+      [REQUIRES_APPROVAL_OPTION]: { type: "boolean" },
+      [EMITS_META_OPTION]: { type: "boolean" },
+      [UNSAFE_WRITE_OPTION]: { type: "boolean" },
     },
     strict: true,
     allowPositionals: false,
   });
 
   const harness = parseHarness(values.harness, registrar);
-  const { descriptor, approvalFromUndeclaredDefault, readOnlyClaimedByCaller } =
-    await buildDescriptorFromFlags(values, passthrough, io);
-  warnIgnoredFlags(values, descriptor, io);
+  assertSafetyFlagsConsistent(values);
   const wrapper = parseWrapperTokens(values.wrapper);
+  const descriptor =
+    values.descriptor === undefined
+      ? buildAdHocDescriptor(values, passthrough)
+      : await loadDescriptorFromInput(values, passthrough, io, wrapper);
+  const resolved = resolveApproval(descriptor, values);
+  warnIgnoredFlags(values, resolved.descriptor, io);
   const options: RegisterOptions = {
     ...(values.scope === undefined ? {} : { scope: values.scope as RegistrationScope }),
     ...(values.mode === undefined ? {} : { mode: values.mode as AntigravityMode }),
     ...(wrapper === undefined ? {} : { wrapper }),
     ...(values["dry-run"] ? { dryRun: true } : {}),
-    ...(values["unsafe-allow-unverified-write"] ? { unsafeAllowUnverifiedWrite: true } : {}),
+    ...(values[UNSAFE_WRITE_OPTION] ? { unsafeAllowUnverifiedWrite: true } : {}),
     ...(values["config-path"] === undefined ? {} : { configPath: values["config-path"] }),
     ...(values["plugin-dir"] === undefined ? {} : { pluginDir: values["plugin-dir"] }),
     ...(values.disabled ? { disabled: true } : {}),
@@ -489,10 +509,8 @@ async function handleRegister(
   return executeRegisterPlan({
     registrar,
     harness,
-    descriptor,
+    ...resolved,
     options,
-    approvalFromUndeclaredDefault,
-    readOnlyClaimedByCaller,
     io,
   });
 }
@@ -566,7 +584,8 @@ export async function runCli(
     return 1;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`mcp-register: ${message}\n`);
+    const code = error instanceof RegistrarError ? ` [${error.code}]` : "";
+    io.stderr(`mcp-register: ${message}${code}\n`);
     return 1;
   }
 }

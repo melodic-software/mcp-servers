@@ -1,8 +1,14 @@
+export const USER_INTERACTION_META_KEY = "anthropic/requiresUserInteraction";
+
+export const UNVERIFIED_WRITE_HARNESS = "UNVERIFIED_WRITE_HARNESS";
+export const UNVERIFIED_WRITE_SERVER = "UNVERIFIED_WRITE_SERVER";
+export type WriteSafetyErrorCode = typeof UNVERIFIED_WRITE_HARNESS | typeof UNVERIFIED_WRITE_SERVER;
+
 export type RegistrarErrorCode =
   | "INVALID_DESCRIPTOR"
   | "INVALID_OPTIONS"
   | "WRAPPER_UNSUPPORTED_FOR_HTTP"
-  | "UNVERIFIED_WRITE_HARNESS"
+  | WriteSafetyErrorCode
   | "UNKNOWN_HARNESS"
   | "INVALID_CONFIG_FILE"
   | "COMMAND_FAILED";
@@ -35,6 +41,7 @@ export type ServerTransport = StdioTransport | HttpTransport;
 
 export interface ServerCapabilities {
   readonly requiresInteractiveApproval?: boolean;
+  readonly emitsUserInteractionMeta?: boolean;
   readonly eagerContextWarning?: boolean;
 }
 
@@ -162,6 +169,12 @@ function parseStringRecord(
   return out;
 }
 
+const BOOLEAN_CAPABILITIES = [
+  "requiresInteractiveApproval",
+  "emitsUserInteractionMeta",
+  "eagerContextWarning",
+] as const satisfies readonly (keyof ServerCapabilities)[];
+
 function parseCapabilities(value: unknown): ServerCapabilities | undefined {
   if (value === undefined) return undefined;
   if (!isPlainRecord(value)) {
@@ -170,29 +183,19 @@ function parseCapabilities(value: unknown): ServerCapabilities | undefined {
       'Descriptor field "capabilities" must be a JSON object.',
     );
   }
-  if (
-    value.requiresInteractiveApproval !== undefined &&
-    typeof value.requiresInteractiveApproval !== "boolean"
-  ) {
-    throw new RegistrarError(
-      "INVALID_DESCRIPTOR",
-      'Descriptor field "capabilities.requiresInteractiveApproval" must be a boolean.',
-    );
+  const capabilities: Partial<Record<keyof ServerCapabilities, boolean>> = {};
+  for (const key of BOOLEAN_CAPABILITIES) {
+    const flag = value[key];
+    if (flag === undefined) continue;
+    if (typeof flag !== "boolean") {
+      throw new RegistrarError(
+        "INVALID_DESCRIPTOR",
+        `Descriptor field "capabilities.${key}" must be a boolean.`,
+      );
+    }
+    capabilities[key] = flag;
   }
-  if (value.eagerContextWarning !== undefined && typeof value.eagerContextWarning !== "boolean") {
-    throw new RegistrarError(
-      "INVALID_DESCRIPTOR",
-      'Descriptor field "capabilities.eagerContextWarning" must be a boolean.',
-    );
-  }
-  return {
-    ...(value.requiresInteractiveApproval === undefined
-      ? {}
-      : { requiresInteractiveApproval: value.requiresInteractiveApproval }),
-    ...(value.eagerContextWarning === undefined
-      ? {}
-      : { eagerContextWarning: value.eagerContextWarning }),
-  };
+  return capabilities;
 }
 
 interface DescriptorCommonFields {
