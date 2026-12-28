@@ -262,6 +262,8 @@ describe("probeActiveProcesses", () => {
   });
 });
 
+const PWSH_BINARY = "pwsh";
+
 function workspaceFixture(t: TestContext, transport: TargetConfig["transport"]) {
   const root = mkdtempSync(join(os.tmpdir(), "host-inspect-workspaces-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -276,7 +278,7 @@ function workspaceFixture(t: TestContext, transport: TargetConfig["transport"]) 
     ...LINUX_SSH_TARGET,
     transport,
     os: transport === "wsl-interop" ? "windows" : "linux",
-    powershellCommand: "pwsh",
+    powershellCommand: PWSH_BINARY,
     timeoutMs: 15_000,
     reposRoot: join(root, "repos"),
     worktreeRoots: [],
@@ -308,7 +310,7 @@ function workspaceFixture(t: TestContext, transport: TargetConfig["transport"]) 
 }
 
 describe("probeGitWorkspaces", () => {
-  const pwshError = spawnSync("pwsh", ["--version"], {
+  const pwshError = spawnSync(PWSH_BINARY, ["--version"], {
     timeout: WINDOWS_SSH_TARGET.timeoutMs,
   }).error;
   for (const transport of ["local", "ssh", "wsl-interop"] as const) {

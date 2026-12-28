@@ -8,7 +8,7 @@ import { execFailed } from "./shell-exec.ts";
 export const GIT_FATAL_EXIT = 128;
 export const BARE_CHECKOUT_KIND = "bare-checkout";
 export const BARE_CANDIDATE = '^[ \t]*bare([ \t]*=[ \t]*"?(true|yes|on|1)"?)?[ \t]*$';
-export const BARE_CANDIDATE_PATTERN = new RegExp(BARE_CANDIDATE, "im");
+const BARE_CANDIDATE_PATTERN = new RegExp(BARE_CANDIDATE, "im");
 
 const BARE_INDEX_ARGS = [
   "rev-parse",
