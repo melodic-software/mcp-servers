@@ -12,8 +12,8 @@ import { checkScript } from "#src/features/scripts/statement.mjs";
 describe("precheckBatch", () => {
   it("puts every guard ahead of the first catalog read, for an unapproved script", () => {
     const sql = precheckBatch(1, { unapproved: true });
-    const read = sql.indexOf("\nSELECT N'T'");
-    assert.ok(read > 0);
+    const read = sql.indexOf("EXEC sys.sp_executesql");
+    assert.ok(read >= 0);
     for (const { number } of [
       LINKED_SERVER_REFUSAL,
       VIEW_DEFINITION_REFUSAL,

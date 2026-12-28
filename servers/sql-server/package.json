@@ -32,7 +32,8 @@
   },
   "scripts": {
     "test": "node --test 'test/**/*.test.mjs'",
-    "test:integration": "node integration/read-path.mjs"
+    "test:integration": "node integration/read-path.mjs",
+    "test:integration:setup": "node integration/setup-connect.mjs"
   },
   "dependencies": {
     "@azure/identity": "4.14.1",

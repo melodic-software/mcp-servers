@@ -10,8 +10,8 @@ import { APP_NAME } from "../src/kernel/session/session.mjs";
 import { fingerprintQuery, LOGIN_COUNT } from "./target.mjs";
 
 export const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const IMAGE = "mcr.microsoft.com/mssql/server:2022-latest";
-const READY_TIMEOUT_MS = 240_000;
+export const IMAGE = "mcr.microsoft.com/mssql/server:2022-latest";
+export const READY_TIMEOUT_MS = 240_000;
 const CALL_TIMEOUT_MS = 60_000;
 const APP_NAME_LITERAL = `N'${APP_NAME.replaceAll("'", "''")}'`;
 

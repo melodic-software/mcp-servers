@@ -329,6 +329,17 @@ describe("auth", () => {
     assert.equal(Object.hasOwn(config.options, "instanceName"), false);
   });
 
+  it("looks a named instance with no port up by instance name", async () => {
+    const { executor, state } = setup({
+      reg: registration({ server: "db-host\\READER", port: undefined }),
+    });
+    await executor.query(SELECT_ONE);
+    const { config } = state.connections[0];
+    assert.equal(config.server, "db-host");
+    assert.equal(config.options.instanceName, "READER");
+    assert.equal(Object.hasOwn(config.options, "port"), false);
+  });
+
   it("sql-login names a missing variable, never a value, and opens no connection", async () => {
     const fake = fakeTedious();
     const executor = createTediousExecutor(registration(), {
