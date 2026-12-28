@@ -35,7 +35,6 @@ const OTHER = {
   apiReserve: 500,
   apiBudget: READONLY.apiBudget,
   facts: READONLY.facts,
-  openChanges: known(0),
 };
 
 type ReadonlyRequest = Parameters<typeof findReadonlyRunRefusals>[0];
@@ -185,16 +184,16 @@ describe("rules for runs with a fixed mode", () => {
 });
 
 describe("rules for changes", () => {
-  it("limits open pull requests for draft pull request runs and other runs, but not read-only runs", () => {
+  it("limits open pull requests only for draft pull request runs", () => {
     const facts = known({ ...PUBLIC_FACTS, changeLimit: 2 });
-    for (const find of [draftPrCodes, otherCodes]) {
-      assert.deepEqual(find({ facts, openChanges: known(1) }), []);
-      assert.deepEqual(find({ facts, openChanges: known(2) }), ["CHANGE_LIMIT_REACHED"]);
-      assert.deepEqual(find({ facts, openChanges: known(3) }), ["CHANGE_LIMIT_REACHED"]);
-      assert.deepEqual(find({ facts, openChanges: UNKNOWN }), ["STATE_UNKNOWN"]);
-      assert.deepEqual(find({ openChanges: known(99) }), []);
-    }
-    assert.deepEqual(readonlyCodes({ facts }), []);
+    assert.deepEqual(draftPrCodes({ facts, openChanges: known(1) }), []);
+    assert.deepEqual(draftPrCodes({ facts, openChanges: known(2) }), ["CHANGE_LIMIT_REACHED"]);
+    assert.deepEqual(draftPrCodes({ facts, openChanges: known(3) }), ["CHANGE_LIMIT_REACHED"]);
+    assert.deepEqual(draftPrCodes({ facts, openChanges: UNKNOWN }), ["STATE_UNKNOWN"]);
+    assert.deepEqual(draftPrCodes({ openChanges: known(99) }), []);
+    const full = known({ ...PUBLIC_FACTS, changeLimit: 0 });
+    assert.deepEqual(readonlyCodes({ facts: full }), []);
+    assert.deepEqual(otherCodes({ facts: full }), []);
   });
 
   it("refuses only draft pull request runs where changes are not allowed, and lets the cloud decide when that is not stated", () => {

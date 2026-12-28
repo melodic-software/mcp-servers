@@ -93,18 +93,16 @@ const SCENARIOS: readonly Scenario[] = [
     expected: ["CHANGES_NOT_ALLOWED"],
   },
   {
-    name: "a dispatch at the change limit",
-    state: { openPullRequests: 1 },
-    facts: { changeLimit: 1 },
+    name: "a dispatch without cloud budget",
+    facts: { visibility: "private", usageAllowance: "exhausted" },
     tool: "dispatch_cloud_workflow",
     input: { repository: TEST_REPOSITORY, workflow: TEST_WORKFLOW },
     argv: ["dispatch", "--allow-dispatch", "--repo", TEST_REPOSITORY, "--workflow", TEST_WORKFLOW],
-    expected: ["CHANGE_LIMIT_REACHED"],
+    expected: ["USAGE_ALLOWANCE_EXHAUSTED"],
   },
   {
-    name: "a delegation that adds a trigger label at the change limit",
-    state: { openPullRequests: 1 },
-    facts: { changeLimit: 1 },
+    name: "a delegation that adds a trigger label without cloud budget",
+    facts: { visibility: "private", usageAllowance: "exhausted" },
     tool: "delegate_cloud_issue",
     input: { repository: TEST_REPOSITORY, title: "Task", body: "", triggerLabels: ["run-agent"] },
     argv: [
@@ -117,7 +115,7 @@ const SCENARIOS: readonly Scenario[] = [
       "--trigger-label",
       "run-agent",
     ],
-    expected: ["CHANGE_LIMIT_REACHED"],
+    expected: ["USAGE_ALLOWANCE_EXHAUSTED"],
   },
 ];
 

@@ -201,12 +201,15 @@ describe("reading only what a decision needs", () => {
       github: createFakeGitHub({ openPullRequests: 1 }),
       exec: createFactsExec({ stdout }).exec,
     });
-    const refusals = await refusalsOf(gate.authorizeOtherRun(TARGET));
+    const refusals = await refusalsOf(gate.authorizeBoundedRun("draftPrRun", TARGET));
     assert.deepEqual(
       refusals.map((refusal) => refusal.code),
       ["CHANGE_LIMIT_REACHED"],
     );
-    assert.deepEqual(calls, ["gh.apiBudget", "gh.openPullRequests"]);
+    assert.ok(calls.includes("gh.openPullRequests"));
+    const unlimited = openGate({});
+    await unlimited.gate.authorizeBoundedRun("draftPrRun", TARGET);
+    assert.ok(!unlimited.calls.includes("gh.openPullRequests"));
   });
 
   it("lets a plain issue through at the change limit, but not past the API reserve", async () => {

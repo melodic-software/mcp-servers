@@ -58,7 +58,6 @@ interface DraftPrRunRequest extends BoundedRunRequest {
 
 interface OtherRunRequest extends RunRequest {
   readonly facts: Reading<RepositoryFacts> | undefined;
-  readonly openChanges: Reading<number>;
 }
 
 export const NOT_ENABLED_REFUSAL: Refusal = Object.freeze({
@@ -181,7 +180,7 @@ function findActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
 function findChangeLimitRefusals(
   facts: RepositoryFacts,
   openChanges: Reading<number>,
-  startedDrafts = 0,
+  startedDrafts: number,
 ): readonly Refusal[] {
   if (facts.changeLimit === null) return [];
   if (!openChanges.known) return [stateUnknown("the open pull requests", openChanges.detail)];
@@ -227,13 +226,10 @@ function findDraftPrFactsRefusals(request: DraftPrRunRequest): readonly Refusal[
 }
 
 function findOtherRunFactsRefusals(request: OtherRunRequest): readonly Refusal[] {
-  const { facts, openChanges } = request;
+  const { facts } = request;
   if (facts === undefined) return [];
   if (!facts.known) return [factsUnknown(facts.detail)];
-  return [
-    ...findRepositoryRefusals(facts.value, request),
-    ...findChangeLimitRefusals(facts.value, openChanges),
-  ];
+  return findRepositoryRefusals(facts.value, request);
 }
 
 export function findReadonlyRunRefusals(request: ReadonlyRunRequest): readonly Refusal[] {

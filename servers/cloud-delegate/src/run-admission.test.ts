@@ -125,23 +125,26 @@ describe("refused starts and delegations", () => {
   it("creates nothing when the policy refuses", async () => {
     const { service, githubCalls, consoleCalls } = openService({
       optIns: OPT_INS,
-      facts: { changeLimit: 1 },
+      facts: { visibility: "private", usageAllowance: "exhausted", changeLimit: 1 },
       github: createFakeGitHub({ openPullRequests: 1, activeRuns: 1 }),
     });
     const attempts = [
-      { run: () => service.startBoundedRun("readonlyRun", START), codes: ["RUN_LIMIT_REACHED"] },
+      {
+        run: () => service.startBoundedRun("readonlyRun", START),
+        codes: ["USAGE_ALLOWANCE_EXHAUSTED", "RUN_LIMIT_REACHED"],
+      },
       {
         run: () => service.startBoundedRun("draftPrRun", START),
-        codes: ["CHANGE_LIMIT_REACHED", "RUN_LIMIT_REACHED"],
+        codes: ["USAGE_ALLOWANCE_EXHAUSTED", "CHANGE_LIMIT_REACHED", "RUN_LIMIT_REACHED"],
       },
-      { run: () => service.dispatchWorkflow(DISPATCH), codes: ["CHANGE_LIMIT_REACHED"] },
+      { run: () => service.dispatchWorkflow(DISPATCH), codes: ["USAGE_ALLOWANCE_EXHAUSTED"] },
       {
         run: () => service.delegateIssue({ ...ISSUE, workflow: TEST_WORKFLOW }),
-        codes: ["CHANGE_LIMIT_REACHED"],
+        codes: ["USAGE_ALLOWANCE_EXHAUSTED"],
       },
       {
         run: () => service.delegateIssue({ ...ISSUE, triggerLabels: ["run-agent"] }),
-        codes: ["CHANGE_LIMIT_REACHED"],
+        codes: ["USAGE_ALLOWANCE_EXHAUSTED"],
       },
     ];
     for (const { run, codes } of attempts) {
