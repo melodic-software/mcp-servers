@@ -4,7 +4,7 @@ Unattended writes risk data loss, and servers cannot verify user prompts. Unless
 
 ## Starting a run in a fixed mode
 
-Starting a run is exempt only in a server-fixed read-only, opt-in report-only verify, or draft pull request mode that neither callers nor configuration can alter, enforced by the operator's remote workflow. Exempt starts report `readOnlyHint: false`, read only operator-listed context repositories, can be refused across all adapters by one policy, and default off on public targets (drafts also require readable repository facts with no refusals and must become ready before merging).
+Starting a run is exempt only in a read-only, opt-in report-only verify (sandboxed tests, artifacts only), or draft pull request mode from a closed set of server constants; neither callers nor configuration can supply arbitrary modes, and the operator's remote workflow enforces the mode. Exempt starts report `readOnlyHint: false`, read only operator-listed context repositories, can be refused across all adapters by one policy, and default off on public targets (drafts also require readable repository facts with no refusals and must become ready before merging).
 
 ## Considered options
 
