@@ -239,18 +239,6 @@ describe("createGhGitHubPort", () => {
       await assert.rejects(() => failing("gh: HTTP 502").listRecentRuns(workflow), /HTTP 502/);
       await assert.rejects(() => portReturning({ stdout: "{}" }).port.listRecentRuns(workflow));
     });
-
-    it("counts open pull requests", async () => {
-      const { port, calls } = portReturning({
-        stdout: JSON.stringify({ data: { repository: { pullRequests: { totalCount: 3 } } } }),
-      });
-      assert.equal(await port.countOpenPullRequests(workflow), 3);
-      assert.ok(calls[0]?.includes("owner=acme"));
-      assert.ok(calls[0]?.includes("name=demo-app"));
-      assert.ok(calls[0]?.some((arg) => arg.includes("pullRequests(states:OPEN)")));
-      const empty = portReturning({ stdout: JSON.stringify({ data: { repository: null } }) });
-      await assert.rejects(() => empty.port.countOpenPullRequests(workflow));
-    });
   });
 
   it("links native GitHub Sub-Issues and surfaces GraphQL pageInfo truncation flags", async () => {

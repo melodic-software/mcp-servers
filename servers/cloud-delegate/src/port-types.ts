@@ -226,7 +226,6 @@ export interface GitHubPort extends CampaignPort {
     readonly repository: string;
     readonly workflow: string;
   }): Promise<readonly ListedRun[] | undefined>;
-  countOpenPullRequests(request: { readonly repository: string }): Promise<number>;
   dispatchWorkflow(request: DispatchWorkflowRequest): Promise<DispatchWorkflowResult>;
   createIssue(request: CreateIssueRequest): Promise<CreatedIssue>;
   linkSubIssue(request: {

@@ -83,12 +83,12 @@ const SCENARIOS: readonly Scenario[] = [
   },
   {
     name: "a draft pull request start for several reasons at once",
-    state: { openPullRequests: 1, remainingApiCalls: 1 },
-    facts: { visibility: "private", usageAllowance: "exhausted", changeLimit: 1 },
+    state: { remainingApiCalls: 1 },
+    facts: { visibility: "private", usageAllowance: "exhausted" },
     tool: "start_draft_pr_cloud_run",
     input: START_INPUT,
     argv: ["start-draft-pr", ...START_ARGV],
-    expected: ["API_RESERVE_REACHED", "USAGE_ALLOWANCE_EXHAUSTED", "CHANGE_LIMIT_REACHED"],
+    expected: ["API_RESERVE_REACHED", "USAGE_ALLOWANCE_EXHAUSTED"],
   },
   {
     name: "a draft pull request start where changes are not allowed",

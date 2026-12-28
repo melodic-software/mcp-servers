@@ -44,8 +44,8 @@ export interface CloudTargetDescription extends Readonly<Record<BoundedRunKind, 
 export interface PlacementGate {
   describe(repository: string): Promise<CloudTargetDescription>;
   authorizeBoundedRun(kind: BoundedRunKind, target: RunTarget): Promise<BoundedRunSettings>;
-  /** Counts a started run against the limits until GitHub lists it as completed. */
-  recordBoundedRun(kind: BoundedRunKind, location: RunLocation, runId: number | undefined): void;
+  /** Counts a started run against the run limit until GitHub lists it as completed. */
+  recordBoundedRun(location: RunLocation, runId: number | undefined): void;
   authorizeOtherRun(target: RunTarget): Promise<void>;
   authorizeIssue(repository: string): Promise<void>;
   authorizeCancel(repository: string): void;
@@ -85,10 +85,7 @@ export function createPlacementGate(options: {
   readonly config: ResolvedCloudDelegateConfig;
   readonly allowDispatch: boolean;
   readonly allowDelete: boolean;
-  readonly github: Pick<
-    GitHubPort,
-    "getRepositoryMetadata" | "getApiBudget" | "listRecentRuns" | "countOpenPullRequests"
-  >;
+  readonly github: Pick<GitHubPort, "getRepositoryMetadata" | "getApiBudget" | "listRecentRuns">;
   readonly exec: ExecPort;
   readonly log?: WarningPort | undefined;
   readonly clock?: Pick<ClockPort, "now"> | undefined;
@@ -136,15 +133,6 @@ export function createPlacementGate(options: {
     return metadata.known ? metadata.value.visibility : undefined;
   }
 
-  async function readOpenChanges(
-    repository: string,
-    facts: Reading<RepositoryFacts>,
-  ): Promise<Reading<number>> {
-    return facts.known && facts.value.changeLimit !== null
-      ? toReading(() => github.countOpenPullRequests({ repository }))
-      : { known: false, detail: "No known change limit applies." };
-  }
-
   function startReading(repository: string) {
     const recentRuns = new Map<string, Promise<Reading<readonly ListedRun[] | undefined>>>();
     let apiBudget: ReturnType<typeof readApiBudget> | undefined;
@@ -168,18 +156,12 @@ export function createPlacementGate(options: {
   function countRuns(
     location: RunLocation,
     recentRuns: Reading<readonly ListedRun[] | undefined>,
-  ): { readonly activeRuns: Reading<number | undefined>; readonly startedDrafts: number } {
-    if (!recentRuns.known) return { activeRuns: recentRuns, startedDrafts: 0 };
+  ): Reading<number | undefined> {
+    if (!recentRuns.known) return recentRuns;
     const listed = recentRuns.value;
-    if (listed === undefined) {
-      return { activeRuns: { known: true, value: undefined }, startedDrafts: 0 };
-    }
-    const started = startedRuns.countUnfinished(location, listed);
+    if (listed === undefined) return { known: true, value: undefined };
     const active = listed.filter((run) => !isRunCompleted(run)).length;
-    return {
-      activeRuns: { known: true, value: active + started.unlisted },
-      startedDrafts: started.drafts,
-    };
+    return { known: true, value: active + startedRuns.countUnlisted(location, listed) };
   }
 
   async function findBoundedRunRefusals(
@@ -195,13 +177,12 @@ export function createPlacementGate(options: {
       readings.facts,
       readings.recentRuns(workflow),
     ]);
-    const { activeRuns, startedDrafts } = countRuns({ repository, workflow }, recentRuns);
     const request = {
       usesContextRepositories,
       apiReserve: config.apiReserve,
       apiBudget,
       facts,
-      activeRuns,
+      activeRuns: countRuns({ repository, workflow }, recentRuns),
       maxActiveRuns: settings.maxActivePerRepository,
       publicStartsEnabled: config.publicStartsEnabled,
     };
@@ -212,11 +193,7 @@ export function createPlacementGate(options: {
           visibility: await readVisibility(repository, facts),
         });
       case "draftPrRun":
-        return findDraftPrRunRefusals({
-          ...request,
-          openChanges: await readOpenChanges(repository, facts),
-          startedDrafts,
-        });
+        return findDraftPrRunRefusals(request);
     }
   }
 
@@ -262,9 +239,7 @@ export function createPlacementGate(options: {
       return settings;
     },
 
-    recordBoundedRun(kind, location, runId) {
-      startedRuns.record(location, { kind, runId });
-    },
+    recordBoundedRun: startedRuns.record,
 
     async authorizeOtherRun({ repository, usesContextRepositories }) {
       assertOptedIn("otherRun", repository, allowDispatch);

@@ -128,16 +128,13 @@ describe("failed reads", () => {
     },
     { name: "the API budget cannot be read", port: { getApiBudget: reject } },
     { name: "the active runs cannot be counted", port: { listRecentRuns: reject } },
-    { name: "the pull requests cannot be counted", port: { countOpenPullRequests: reject } },
   ];
   for (const { name, exec, port } of failures) {
     it(`logs the raw cause and returns a generic one when ${name}`, async () => {
       const github = createFakeGitHub();
       const { gate, logs } = openGate({
         github: { port: { ...github.port, ...port }, calls: github.calls },
-        exec:
-          exec ??
-          createFactsExec({ stdout: JSON.stringify({ ...PUBLIC_FACTS, changeLimit: 1 }) }).exec,
+        exec: exec ?? createFactsExec().exec,
       });
       const refusals = await refusalsOf(gate.authorizeBoundedRun("draftPrRun", TARGET));
       assert.deepEqual(
@@ -195,26 +192,8 @@ describe("reading only what a decision needs", () => {
     assert.equal(refusal?.code, "RUN_LIMIT_REACHED");
   });
 
-  it("counts open pull requests only when the facts state a limit", async () => {
-    const stdout = JSON.stringify({ ...PUBLIC_FACTS, changeLimit: 1 });
-    const { gate, calls } = openGate({
-      github: createFakeGitHub({ openPullRequests: 1 }),
-      exec: createFactsExec({ stdout }).exec,
-    });
-    const refusals = await refusalsOf(gate.authorizeBoundedRun("draftPrRun", TARGET));
-    assert.deepEqual(
-      refusals.map((refusal) => refusal.code),
-      ["CHANGE_LIMIT_REACHED"],
-    );
-    assert.ok(calls.includes("gh.openPullRequests"));
-    const unlimited = openGate({});
-    await unlimited.gate.authorizeBoundedRun("draftPrRun", TARGET);
-    assert.ok(!unlimited.calls.includes("gh.openPullRequests"));
-  });
-
-  it("lets a plain issue through at the change limit, but not past the API reserve", async () => {
-    const stdout = JSON.stringify({ ...PUBLIC_FACTS, changeLimit: 0 });
-    const facts = createFactsExec({ stdout });
+  it("checks only the API reserve for an enabled plain issue", async () => {
+    const facts = createFactsExec();
     const { gate } = openGate({ exec: facts.exec });
     assert.equal(await gate.authorizeIssue(TEST_REPOSITORY), undefined);
     assert.deepEqual(facts.calls, []);
