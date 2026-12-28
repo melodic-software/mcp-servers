@@ -172,7 +172,7 @@ function findActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
   return [
     {
       code: REFUSAL_CODE.runLimitReached,
-      message: `${activeRuns.value} of ${maxActiveRuns} runs are active on this repository. Work locally, or wait for one to finish.`,
+      message: `${activeRuns.value} of ${maxActiveRuns} runs are active on this repository. Wait for one to finish, or work locally.`,
     },
   ];
 }
