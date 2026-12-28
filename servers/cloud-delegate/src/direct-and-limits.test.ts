@@ -458,8 +458,6 @@ describe("Problem 5: wait refusal wording, activeRunIds, per-mode counting, and 
       ],
       maxActiveTotal: 2,
       publicStartsEnabled: true,
-      openChanges: { known: true, value: 0 },
-      startedDrafts: 0,
     });
     assert.equal(draftRefusal?.code, "RUN_LIMIT_REACHED");
     assert.deepEqual(draftRefusal?.activeRunIds, [401, 402]);

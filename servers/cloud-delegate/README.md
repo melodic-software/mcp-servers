@@ -94,14 +94,12 @@ Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepo
   "schemaVersion": "repository-facts.v1",
   "repository": "acme/demo-app",
   "visibility": "private",
-  "changeLimit": 2,
   "crossRepositoryRead": false,
   "usageAllowance": "available",
   "changesAllowed": true
 }
 ```
 
-- `changeLimit`: the open pull requests at which draft pull request starts stop, or `null` for no declared limit.
 - `usageAllowance`: `available`, `exhausted` or `unknown`. It matters only for repositories that are not public.
 - `changesAllowed`: `false` refuses draft pull request runs. `null` means not stated, so the cloud decides.
 
@@ -118,7 +116,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
   "code": "POLICY_DENIED",
   "error": "Cannot start a draft pull request run on acme/demo-app.",
   "reasons": [
-    { "code": "CHANGE_LIMIT_REACHED", "message": "2 of 2 pull requests are open on this repository. Finish or close one first." }
+    { "code": "RUN_LIMIT_REACHED", "message": "2 of 2 runs are active on this repository. Wait for one to finish, or work locally." }
   ]
 }
 ```
@@ -133,7 +131,6 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 | `NOT_INSTALLED` | The repository does not have the configured workflow | starts |
 | `RUN_LIMIT_REACHED` | `maxActivePerRepository` or `maxActiveTotal` is reached (`activeRunIds` and org-wide `activeRuns` list active runs to await) | starts |
 | `CHANGES_NOT_ALLOWED` | The repository does not allow cloud changes | `start-draft-pr` |
-| `CHANGE_LIMIT_REACHED` | `changeLimit` is reached | `start-draft-pr` |
 | `STATE_UNKNOWN` | Something the decision needs could not be read | starts, `dispatch`, `delegate` |
 
 - For a `delegate` that names no workflow and adds no trigger label, only `NOT_ENABLED` and the API reserve apply. Pass a label that starts a workflow with `--trigger-label`, not `--label`, because only trigger labels are checked.
@@ -144,7 +141,6 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 - `delegate` refuses `--ref`, `--input`, `--context-repo`, `--prefetch-url` and `--issue-number-key` without `--workflow`, because nothing would receive them.
 - The run count inspects the newest 30 runs of the workflow (failing closed with `STATE_UNKNOWN` if all 30 are active below the configured limit). Per-repository limits exclude a listed run only when its `[mode=<mode>]` tag names a recognized mode of the other kind (runs started by this process always use their recorded kind); untagged runs and runs with other modes (such as `[mode=pr]`) count conservatively toward both per-repository limits and `maxActiveTotal`. Workflows using per-mode counting must put `[mode=<mode>]` in `run-name` ahead of any caller-supplied text.
 - One MCP server makes the starts on a repository one at a time. It also counts a run it started until GitHub lists it, for up to two minutes: GitHub does not say how late its list can be, and a run that never appears must not hold its place for long. A start without a clear answer counts for the same two minutes. One that GitHub refused, or that was never sent, does not count.
-- For `start-draft-pr`, `changeLimit` also counts the unfinished draft pull request runs that this server started. Such a run takes two places from when it opens its pull request until it ends.
 - These limits hold only within one server process. Starts from other processes and machines, including separate CLI calls, can still pass them together, in any number. The limit across them is a `concurrency` group in your workflow.
 
 ## Campaign status

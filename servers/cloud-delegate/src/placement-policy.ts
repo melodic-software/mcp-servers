@@ -17,7 +17,6 @@ const REFUSAL_CODE = Object.freeze({
   contextRepositoriesOff: "CONTEXT_REPOSITORIES_OFF",
   runLimitReached: "RUN_LIMIT_REACHED",
   changesNotAllowed: "CHANGES_NOT_ALLOWED",
-  changeLimitReached: "CHANGE_LIMIT_REACHED",
 } as const);
 
 type RefusalCode = (typeof REFUSAL_CODE)[keyof typeof REFUSAL_CODE];
@@ -61,11 +60,6 @@ interface BoundedRunRequest extends RunRequest {
 
 interface ReadonlyRunRequest extends BoundedRunRequest {
   readonly visibility: string | undefined;
-}
-
-interface DraftPrRunRequest extends BoundedRunRequest {
-  readonly openChanges: Reading<number>;
-  readonly startedDrafts: number;
 }
 
 interface OtherRunRequest extends RunRequest {
@@ -220,24 +214,6 @@ function findOrgActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[
   ];
 }
 
-function findChangeLimitRefusals(
-  facts: RepositoryFacts,
-  openChanges: Reading<number>,
-  startedDrafts: number,
-): readonly Refusal[] {
-  if (facts.changeLimit === null) return [];
-  if (!openChanges.known) return [stateUnknown("the open pull requests", openChanges.detail)];
-  if (openChanges.value + startedDrafts < facts.changeLimit) return [];
-  const expected =
-    startedDrafts === 0 ? "" : `, and ${startedDrafts} unfinished runs may open more`;
-  return [
-    {
-      code: REFUSAL_CODE.changeLimitReached,
-      message: `${openChanges.value} of ${facts.changeLimit} pull requests are open on this repository${expected}. Finish or close one first.`,
-    },
-  ];
-}
-
 function findChangePermissionRefusals(facts: RepositoryFacts): readonly Refusal[] {
   if (facts.changesAllowed ?? true) return [];
   return [
@@ -258,13 +234,12 @@ function findReadonlyFactsRefusals(request: ReadonlyRunRequest): readonly Refusa
   ];
 }
 
-function findDraftPrFactsRefusals(request: DraftPrRunRequest): readonly Refusal[] {
-  const { facts, openChanges, startedDrafts } = request;
+function findDraftPrFactsRefusals(request: BoundedRunRequest): readonly Refusal[] {
+  const { facts } = request;
   if (!facts.known) return [factsUnknown(facts.detail)];
   return [
     ...findBoundedRepositoryRefusals(facts.value, request),
     ...findChangePermissionRefusals(facts.value),
-    ...findChangeLimitRefusals(facts.value, openChanges, startedDrafts),
   ];
 }
 
@@ -284,7 +259,7 @@ export function findReadonlyRunRefusals(request: ReadonlyRunRequest): readonly R
   ];
 }
 
-export function findDraftPrRunRefusals(request: DraftPrRunRequest): readonly Refusal[] {
+export function findDraftPrRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
   return [
     ...findReserveRefusals(request),
     ...findDraftPrFactsRefusals(request),

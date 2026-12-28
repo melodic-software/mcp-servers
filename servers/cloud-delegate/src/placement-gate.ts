@@ -60,7 +60,7 @@ export interface PlacementGate {
     kind: BoundedRunKind,
     target: RunTarget,
   ): Promise<AuthorizedBoundedRunSettings>;
-  /** Counts a started run against the limits until GitHub lists it as completed. */
+  /** Counts a started run against the run limit until GitHub lists it as completed. */
   recordBoundedRun(kind: BoundedRunKind, location: RunLocation, runId: number | undefined): void;
   authorizeOtherRun(target: RunTarget): Promise<void>;
   authorizeIssue(repository: string): Promise<void>;
@@ -209,10 +209,7 @@ export function createPlacementGate(options: {
   readonly config: ResolvedCloudDelegateConfig;
   readonly allowDispatch: boolean;
   readonly allowDelete: boolean;
-  readonly github: Pick<
-    GitHubPort,
-    "getRepositoryMetadata" | "getApiBudget" | "listRecentRuns" | "countOpenPullRequests"
-  >;
+  readonly github: Pick<GitHubPort, "getRepositoryMetadata" | "getApiBudget" | "listRecentRuns">;
   readonly exec: ExecPort;
   readonly log?: WarningPort | undefined;
   readonly clock?: Pick<ClockPort, "now"> | undefined;
@@ -258,15 +255,6 @@ export function createPlacementGate(options: {
     if (facts.known) return facts.value.visibility;
     const metadata = await toReading(() => github.getRepositoryMetadata({ repository }));
     return metadata.known ? metadata.value.visibility : undefined;
-  }
-
-  async function readOpenChanges(
-    repository: string,
-    facts: Reading<RepositoryFacts>,
-  ): Promise<Reading<number>> {
-    return facts.known && facts.value.changeLimit !== null
-      ? toReading(() => github.countOpenPullRequests({ repository }))
-      : { known: false, detail: "No known change limit applies." };
   }
 
   function startReading(repository: string) {
@@ -328,12 +316,11 @@ export function createPlacementGate(options: {
   ): {
     readonly activeRuns: Reading<number | undefined>;
     readonly activeRunIds: readonly number[];
-    readonly startedDrafts: number;
   } {
-    if (!recentRuns.known) return { activeRuns: recentRuns, activeRunIds: [], startedDrafts: 0 };
+    if (!recentRuns.known) return { activeRuns: recentRuns, activeRunIds: [] };
     const listed = recentRuns.value;
     if (listed === undefined) {
-      return { activeRuns: { known: true, value: undefined }, activeRunIds: [], startedDrafts: 0 };
+      return { activeRuns: { known: true, value: undefined }, activeRunIds: [] };
     }
     const started = startedRuns.countUnfinished(location, listed);
     const allActiveListed = listed.filter((run) => !isRunCompleted(run));
@@ -352,7 +339,6 @@ export function createPlacementGate(options: {
           detail: `The newest ${MAX_COUNTED_RUNS} runs are all active, so active runs for this mode may be incomplete.`,
         },
         activeRunIds: [],
-        startedDrafts: started.drafts,
       };
     }
     const activeRunIds = dedupeRunIds([
@@ -362,7 +348,6 @@ export function createPlacementGate(options: {
     return {
       activeRuns: { known: true, value: count },
       activeRunIds,
-      startedDrafts: started.drafts,
     };
   }
 
@@ -380,7 +365,7 @@ export function createPlacementGate(options: {
       readings.recentRuns(workflow),
       readings.orgActive(),
     ]);
-    const { activeRuns, activeRunIds, startedDrafts } = countRuns(
+    const { activeRuns, activeRunIds } = countRuns(
       kind,
       { repository, workflow },
       recentRuns,
@@ -411,11 +396,7 @@ export function createPlacementGate(options: {
           visibility: await readVisibility(repository, facts),
         });
       case "draftPrRun":
-        return findDraftPrRunRefusals({
-          ...request,
-          openChanges: await readOpenChanges(repository, facts),
-          startedDrafts,
-        });
+        return findDraftPrRunRefusals(request);
     }
   }
 

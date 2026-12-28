@@ -63,7 +63,6 @@ export function createStartedRuns(clock: Pick<ClockPort, "now">) {
           draftPrRun: collectIds(unlistedDraft),
         },
         recordedKindByRunId,
-        drafts: unfinished.filter(({ kind }) => kind === "draftPrRun").length,
       };
     },
   };

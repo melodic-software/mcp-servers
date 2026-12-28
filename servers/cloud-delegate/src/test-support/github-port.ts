@@ -13,7 +13,6 @@ export function createFakeGitHub(
     readonly workflowRunId?: number | undefined;
     readonly remainingApiCalls?: number;
     readonly activeRuns?: number | undefined;
-    readonly openPullRequests?: number;
     readonly campaign?: CampaignSnapshot;
     /** Issues that an active run works on. */
     readonly issuesWithRun?: readonly number[];
@@ -22,13 +21,12 @@ export function createFakeGitHub(
   readonly port: GitHubPort;
   readonly calls: string[];
 } {
-  const { runStatus, metadata, workflowRunId, remainingApiCalls, activeRuns, openPullRequests } = {
+  const { runStatus, metadata, workflowRunId, remainingApiCalls, activeRuns } = {
     runStatus: "in_progress",
     metadata: {} as Readonly<Record<string, RepositoryMetadata>>,
     workflowRunId: TEST_RUN_ID,
     remainingApiCalls: 5_000,
     activeRuns: 0,
-    openPullRequests: 0,
     ...state,
   };
   const calls: string[] = [];
@@ -46,10 +44,6 @@ export function createFakeGitHub(
       return activeRuns === undefined
         ? undefined
         : Array.from({ length: activeRuns }, (_, index) => ({ id: index, status: "queued" }));
-    },
-    async countOpenPullRequests() {
-      calls.push("gh.openPullRequests");
-      return openPullRequests;
     },
     async dispatchWorkflow(req) {
       calls.push(
