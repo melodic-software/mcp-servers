@@ -534,14 +534,14 @@ describe("probeGitWorkspaces dirty paths", () => {
     `2 R. N... 100644 100644 100644 ${PORCELAIN_HASH} ${PORCELAIN_HASH} R100 new name.ts\told name.ts`,
     `u UU N... 100644 100644 100644 100644 ${PORCELAIN_HASH} ${PORCELAIN_HASH} ${PORCELAIN_HASH} conflict file.ts`,
     "? untracked file.txt",
-    '? "caf\\303\\251 \\"quoted\\".txt"',
+    '? "notes-\\303\\251 \\"quoted\\".txt"',
   ].join("\n");
   const expectedPaths = [
     "src/with space.ts",
     "new name.ts",
     "conflict file.ts",
     "untracked file.txt",
-    'caf\u00e9 "quoted".txt',
+    'notes-\u00e9 "quoted".txt',
   ];
 
   async function probeLocal(options: Parameters<typeof probeGitWorkspaces>[1]) {
@@ -629,7 +629,7 @@ describe("probeGitWorkspaces dirty paths", () => {
       );
       renameSync(join(repo, "old name.txt"), join(repo, "new name.txt"));
       git(env, "-C", repo, "add", "old name.txt", "new name.txt");
-      write("untracked caf\u00e9.txt", "x\n");
+      write("untracked notes-\u00e9.txt", "x\n");
 
       const localExec = execWithEnv(gitEnv);
       const sshLoopbackExec: ExecPort = {
@@ -655,7 +655,7 @@ describe("probeGitWorkspaces dirty paths", () => {
             { ...base, name: "remote", transport: "ssh", sshHost: "loop", allowCrossUserGitRepos },
             { ...options, exec: sshLoopbackExec },
           );
-          const paths = ["conflict file.txt", "new name.txt", "untracked caf\u00e9.txt"];
+          const paths = ["conflict file.txt", "new name.txt", "untracked notes-\u00e9.txt"];
           const actual = localRes.workspaces[0]?.dirtyPaths ?? [];
           assert.deepEqual(
             [...actual].sort(byName),

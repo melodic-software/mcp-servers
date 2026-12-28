@@ -1,4 +1,3 @@
-// Entry kind -> number of space-separated fields preceding the path (porcelain v2).
 const FIELDS_BEFORE_PATH: ReadonlyMap<string, number> = new Map([
   ["1", 8],
   ["2", 9],
@@ -21,8 +20,7 @@ const C_ESCAPES: Readonly<Record<string, string>> = {
 const C_QUOTED_TOKEN = /\\([0-7]{3})|\\(.)|([^\\]+)/gsu;
 const OCTAL_RADIX = 8;
 
-// Git C-quotes paths holding control characters, quotes, backslashes or
-// non-ASCII bytes; octal escapes are UTF-8 bytes, not code points.
+// Why: Git C-quotes non-ASCII bytes as octal UTF-8 byte sequences, not UTF-16 code units.
 function unquoteGitPath(path: string): string {
   if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"')) return path;
   const chunks: Buffer[] = [];

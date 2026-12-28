@@ -131,7 +131,6 @@ function applyPorcelainLine(
   }
 }
 
-// `limit` is undefined when dirty paths were not requested: no keys are added.
 function dirtyPathFields(
   dirtyLines: readonly string[],
   dirtyCount: number,
@@ -275,7 +274,7 @@ function parseSummaryLine(
   return parseOkSummary(parts, repoPath, isWorktree, dirtyLines, dirtyPathLimit);
 }
 
-// Each line is `===DIRTY===<TAB>repo<TAB>porcelain line`; renames carry a further TAB.
+// Invariant: rename lines contain a second TAB after the new path, so split once.
 function collectDirtyLine(line: string, dirtyLinesByRepo: Map<string, string[]>): void {
   const rest = line.slice(DIRTY_LINE_PREFIX.length);
   const tab = rest.indexOf("\t");
@@ -314,7 +313,7 @@ function parseRemoteOutput(
   return { workspaces, unavailableRoots };
 }
 
-// fflush keeps each line a single pipe write so parallel repo probes cannot interleave mid-line.
+// Why: fflush keeps each line in one pipe write so parallel probes cannot interleave.
 function buildPosixStatusSummaryAwk(dirtyPathLimit: number | undefined): string {
   const countDirty =
     dirtyPathLimit === undefined
@@ -756,14 +755,19 @@ async function inspectLocalCrossUserRepo(
   return summary ?? makeSkippedSummary(item, UNSAFE_CROSS_USER_CONFIG_REASON);
 }
 
+interface LocalRepoInspectOptions {
+  readonly exec: ExecPort;
+  readonly timeoutMs: number;
+  readonly allowCrossUser: boolean;
+  readonly dirtyPathLimit: number | undefined;
+  readonly trustedDefaults?: TrustedGitLineEndingDefaults | undefined;
+}
+
 async function inspectLocalRepo(
   item: RepoLocation,
-  exec: ExecPort,
-  timeoutMs: number,
-  allowCrossUser: boolean,
-  dirtyPathLimit: number | undefined,
-  trustedDefaults?: TrustedGitLineEndingDefaults,
+  options: LocalRepoInspectOptions,
 ): Promise<GitWorkspaceSummary> {
+  const { exec, timeoutMs, allowCrossUser, dirtyPathLimit, trustedDefaults } = options;
   if (allowCrossUser) {
     return await inspectLocalCrossUserRepo(item, exec, timeoutMs, dirtyPathLimit, trustedDefaults);
   }
@@ -868,14 +872,13 @@ async function probeLocalWorkspaces(
       const item = state.out[index];
       if (item !== undefined) {
         all.push(
-          await inspectLocalRepo(
-            item,
-            options.exec,
-            perRepoTimeout,
+          await inspectLocalRepo(item, {
+            exec: options.exec,
+            timeoutMs: perRepoTimeout,
             allowCrossUser,
-            options.dirtyPathLimit,
+            dirtyPathLimit: options.dirtyPathLimit,
             trustedDefaults,
-          ),
+          }),
         );
       }
     }
