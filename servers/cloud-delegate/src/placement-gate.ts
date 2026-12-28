@@ -1,5 +1,10 @@
-import type { BoundedRunSettings, ResolvedCloudDelegateConfig, WarningPort } from "./config.ts";
-import type { BoundedRunKind } from "./dispatch-context.ts";
+import type {
+  BoundedRunSettings,
+  ReadonlyRunSettings,
+  ResolvedCloudDelegateConfig,
+  WarningPort,
+} from "./config.ts";
+import { type BoundedRunKind, matchesBoundedRunMode } from "./dispatch-context.ts";
 import { CloudDelegateError, formatDiagnosticError } from "./errors.ts";
 import { isRunCompleted } from "./gh-run-status.ts";
 import {
@@ -41,9 +46,16 @@ export interface CloudTargetDescription extends Readonly<Record<BoundedRunKind, 
   readonly contextRepositoriesAllowed: boolean | null;
 }
 
+export type AuthorizedBoundedRunSettings = BoundedRunSettings & {
+  readonly verifyMode?: string | undefined;
+};
+
 export interface PlacementGate {
   describe(repository: string): Promise<CloudTargetDescription>;
-  authorizeBoundedRun(kind: BoundedRunKind, target: RunTarget): Promise<BoundedRunSettings>;
+  authorizeBoundedRun(
+    kind: BoundedRunKind,
+    target: RunTarget,
+  ): Promise<AuthorizedBoundedRunSettings>;
   /** Counts a started run against the limits until GitHub lists it as completed. */
   recordBoundedRun(kind: BoundedRunKind, location: RunLocation, runId: number | undefined): void;
   authorizeOtherRun(target: RunTarget): Promise<void>;
@@ -79,6 +91,56 @@ function assertNoRefusals(
   reasons: readonly Refusal[],
 ): void {
   if (reasons.length > 0) throw createDenial(action, repository, reasons);
+}
+
+function uniqueBoundedWorkflows(config: ResolvedCloudDelegateConfig): readonly string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const run of [config.readonlyRun, config.draftPrRun]) {
+    if (run === undefined) continue;
+    const key = run.workflow.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(run.workflow);
+  }
+  return out;
+}
+
+function dedupeRunIds(ids: readonly number[]): readonly number[] {
+  return [...new Set(ids)];
+}
+
+interface OrgActiveStatus {
+  readonly orgActiveRuns: Reading<number>;
+  readonly orgActiveRunIds: readonly number[];
+}
+
+function summarizeOrgActiveRuns(
+  results: readonly {
+    readonly location: RunLocation;
+    readonly reading: Reading<readonly ListedRun[] | undefined>;
+  }[],
+  startedRuns: ReturnType<typeof createStartedRuns>,
+): OrgActiveStatus {
+  let total = 0;
+  const ids: number[] = [];
+  for (const { location, reading } of results) {
+    if (!reading.known) {
+      return { orgActiveRuns: reading, orgActiveRunIds: [] };
+    }
+    if (reading.value === undefined) continue;
+    const activeListed = reading.value.filter((run) => !isRunCompleted(run));
+    const started = startedRuns.countUnfinished(location, reading.value);
+    total += activeListed.length + started.unlisted;
+    for (const run of activeListed) {
+      if (run.id !== undefined) ids.push(run.id);
+    }
+    ids.push(...started.unlistedIds);
+  }
+  return {
+    orgActiveRuns: { known: true, value: total },
+    orgActiveRunIds: dedupeRunIds(ids),
+  };
 }
 
 export function createPlacementGate(options: {
@@ -148,6 +210,38 @@ export function createPlacementGate(options: {
   function startReading(repository: string) {
     const recentRuns = new Map<string, Promise<Reading<readonly ListedRun[] | undefined>>>();
     let apiBudget: ReturnType<typeof readApiBudget> | undefined;
+    let orgActivePromise: Promise<OrgActiveStatus> | undefined;
+
+    function recentRunsFor(
+      repo: string,
+      workflow: string,
+    ): Promise<Reading<readonly ListedRun[] | undefined>> {
+      const key = `${repo.toLowerCase()}/${workflow.toLowerCase()}`;
+      const existing = recentRuns.get(key);
+      if (existing !== undefined) return existing;
+      const reading = toReading(() => github.listRecentRuns({ repository: repo, workflow }));
+      recentRuns.set(key, reading);
+      return reading;
+    }
+
+    function orgActive(): Promise<OrgActiveStatus> | undefined {
+      if (config.maxActiveTotal === undefined) return undefined;
+      orgActivePromise ??= (async () => {
+        const workflows = uniqueBoundedWorkflows(config);
+        const pairs = config.repositories.flatMap((repo) =>
+          workflows.map((workflow) => ({ repository: repo, workflow })),
+        );
+        const results = await Promise.all(
+          pairs.map(async (location) => ({
+            location,
+            reading: await recentRunsFor(location.repository, location.workflow),
+          })),
+        );
+        return summarizeOrgActiveRuns(results, startedRuns);
+      })();
+      return orgActivePromise;
+    }
+
     return {
       repository,
       apiBudget(): ReturnType<typeof readApiBudget> {
@@ -156,53 +250,79 @@ export function createPlacementGate(options: {
       },
       facts: readFacts(repository),
       recentRuns(workflow: string): Promise<Reading<readonly ListedRun[] | undefined>> {
-        const reading =
-          recentRuns.get(workflow) ??
-          toReading(() => github.listRecentRuns({ repository, workflow }));
-        recentRuns.set(workflow, reading);
-        return reading;
+        return recentRunsFor(repository, workflow);
       },
+      orgActive,
     };
   }
 
   function countRuns(
+    kind: BoundedRunKind,
     location: RunLocation,
     recentRuns: Reading<readonly ListedRun[] | undefined>,
-  ): { readonly activeRuns: Reading<number | undefined>; readonly startedDrafts: number } {
-    if (!recentRuns.known) return { activeRuns: recentRuns, startedDrafts: 0 };
+    verifyMode?: string | undefined,
+  ): {
+    readonly activeRuns: Reading<number | undefined>;
+    readonly activeRunIds: readonly number[];
+    readonly startedDrafts: number;
+  } {
+    if (!recentRuns.known) return { activeRuns: recentRuns, activeRunIds: [], startedDrafts: 0 };
     const listed = recentRuns.value;
     if (listed === undefined) {
-      return { activeRuns: { known: true, value: undefined }, startedDrafts: 0 };
+      return { activeRuns: { known: true, value: undefined }, activeRunIds: [], startedDrafts: 0 };
     }
     const started = startedRuns.countUnfinished(location, listed);
-    const active = listed.filter((run) => !isRunCompleted(run)).length;
+    const activeListed = listed.filter(
+      (run) =>
+        !isRunCompleted(run) && matchesBoundedRunMode({ kind, title: run.title, verifyMode }),
+    );
+    const activeRunIds = dedupeRunIds([
+      ...activeListed.flatMap((run) => (run.id === undefined ? [] : [run.id])),
+      ...started.unlistedIdsForKind[kind],
+    ]);
     return {
-      activeRuns: { known: true, value: active + started.unlisted },
+      activeRuns: { known: true, value: activeListed.length + started.unlistedForKind[kind] },
+      activeRunIds,
       startedDrafts: started.drafts,
     };
   }
 
   async function findBoundedRunRefusals(
     kind: BoundedRunKind,
-    settings: BoundedRunSettings,
+    settings: BoundedRunSettings | ReadonlyRunSettings,
     readings: ReturnType<typeof startReading>,
     usesContextRepositories: boolean,
   ): Promise<readonly Refusal[]> {
     const { repository } = readings;
     const { workflow } = settings;
-    const [apiBudget, facts, recentRuns] = await Promise.all([
+    const [apiBudget, facts, recentRuns, orgStatus] = await Promise.all([
       readings.apiBudget(),
       readings.facts,
       readings.recentRuns(workflow),
+      readings.orgActive(),
     ]);
-    const { activeRuns, startedDrafts } = countRuns({ repository, workflow }, recentRuns);
+    const verifyMode = "verifyMode" in settings ? settings.verifyMode : undefined;
+    const { activeRuns, activeRunIds, startedDrafts } = countRuns(
+      kind,
+      { repository, workflow },
+      recentRuns,
+      verifyMode,
+    );
     const request = {
       usesContextRepositories,
       apiReserve: config.apiReserve,
       apiBudget,
       facts,
       activeRuns,
+      activeRunIds,
       maxActiveRuns: settings.maxActivePerRepository,
+      ...(orgStatus === undefined
+        ? {}
+        : {
+            orgActiveRuns: orgStatus.orgActiveRuns,
+            orgActiveRunIds: orgStatus.orgActiveRunIds,
+            maxActiveTotal: config.maxActiveTotal,
+          }),
       publicStartsEnabled: config.publicStartsEnabled,
     };
     switch (kind) {

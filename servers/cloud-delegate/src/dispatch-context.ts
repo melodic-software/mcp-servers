@@ -1,4 +1,4 @@
-import { VALID_REPO } from "./config.ts";
+import { DEFAULT_VERIFY_MODE, VALID_REPO } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { GitHubPort } from "./port-types.ts";
 import { REPOSITORY_VISIBILITY } from "./repository-facts.ts";
@@ -9,6 +9,28 @@ const BOUNDED_RUN_MODE = Object.freeze({
 } as const);
 
 export type BoundedRunKind = keyof typeof BOUNDED_RUN_MODE;
+
+const RUN_MODE_TAG = /\[mode=([A-Za-z0-9._-]+)\]/i;
+
+export function parseRunModeTag(title: string | undefined): string | undefined {
+  if (title === undefined || title === "") return undefined;
+  const match = RUN_MODE_TAG.exec(title);
+  return match?.[1]?.toLowerCase();
+}
+
+export function matchesBoundedRunMode(options: {
+  readonly kind: BoundedRunKind;
+  readonly title: string | undefined;
+  readonly verifyMode?: string | undefined;
+}): boolean {
+  const mode = parseRunModeTag(options.title);
+  if (mode === undefined) return true;
+  if (options.kind === "readonlyRun") {
+    const verifyMode = (options.verifyMode ?? DEFAULT_VERIFY_MODE).toLowerCase();
+    return mode === BOUNDED_RUN_MODE.readonlyRun || mode === verifyMode;
+  }
+  return mode === BOUNDED_RUN_MODE.draftPrRun;
+}
 
 const WORKFLOW_INPUT = Object.freeze({
   task: "task_instructions",
@@ -209,13 +231,19 @@ export function applyBoundedRunMode(options: {
   readonly kind: BoundedRunKind;
   readonly capability: string | undefined;
   readonly inputs: Readonly<Record<string, string>>;
+  readonly runTests?: boolean | undefined;
+  readonly verifyMode?: string | undefined;
 }): Record<string, string> {
+  const mode =
+    options.kind === "readonlyRun" && options.runTests
+      ? (options.verifyMode ?? DEFAULT_VERIFY_MODE)
+      : BOUNDED_RUN_MODE[options.kind];
   return {
     ...options.inputs,
     ...(options.capability === undefined
       ? {}
       : { [WORKFLOW_INPUT.capability]: options.capability }),
-    [WORKFLOW_INPUT.mode]: BOUNDED_RUN_MODE[options.kind],
+    [WORKFLOW_INPUT.mode]: mode,
   };
 }
 

@@ -337,6 +337,7 @@ describe("cloud-delegate CLI, MCP schema, and README parity", () => {
       "--max-chars",
       "--confirm",
       "--task",
+      "--run-tests",
       "--allow-dispatch",
       "--allow-delete",
       "campaign-status",

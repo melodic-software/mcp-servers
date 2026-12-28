@@ -80,15 +80,36 @@ const PRE_CONNECT_UNREACHABLE_CODES = new Set([
 
 const READ_ONLY_AMBIGUOUS_NETWORK_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "UND_ERR_SOCKET"]);
 
-function extractNetworkErrorCode(error: unknown): string {
-  if (typeof error !== "object" || error === null) return "";
-  const rec = error as { readonly code?: unknown; readonly cause?: unknown };
-  const isNetworkError = !(error instanceof CloudDelegateError);
-  if (isNetworkError && typeof rec.code === "string" && rec.code !== "") return rec.code;
-  if (rec.cause !== undefined && rec.cause !== error) {
-    return extractNetworkErrorCode(rec.cause);
+function extractFromErrorList(errors: readonly unknown[], seen: Set<unknown>): string {
+  for (const inner of errors) {
+    const code = extractNetworkErrorCode(inner, seen);
+    if (code !== "") return code;
   }
   return "";
+}
+
+function extractNetworkErrorCode(error: unknown, seen: Set<unknown> = new Set()): string {
+  if (typeof error !== "object" || error === null || seen.has(error)) return "";
+  seen.add(error);
+  const rec = error as {
+    readonly code?: unknown;
+    readonly cause?: unknown;
+    readonly errors?: unknown;
+  };
+  const isNetworkError = !(error instanceof CloudDelegateError);
+  if (isNetworkError && typeof rec.code === "string" && rec.code !== "") return rec.code;
+  const fromCause = rec.cause === undefined ? "" : extractNetworkErrorCode(rec.cause, seen);
+  if (fromCause !== "") return fromCause;
+  return Array.isArray(rec.errors) ? extractFromErrorList(rec.errors, seen) : "";
+}
+
+function isReadOnlyNetworkFailure(error: object, code: string): boolean {
+  if (READ_ONLY_AMBIGUOUS_NETWORK_CODES.has(code)) return true;
+  if (error instanceof TypeError && /fetch failed|network|connect/i.test(error.message)) {
+    return true;
+  }
+  const name = "name" in error ? String((error as { name?: unknown }).name) : "";
+  return name === "TimeoutError";
 }
 
 export function isConsoleUnreachableError(
@@ -98,19 +119,13 @@ export function isConsoleUnreachableError(
   const mutating = Boolean(options?.mutating);
   if (error instanceof CloudDelegateError) {
     if (error.unreachable) return true;
-    if (error.cause !== undefined && isConsoleUnreachableError(error.cause, options)) return true;
-    return false;
+    if (error.cause === undefined) return false;
+    return isConsoleUnreachableError(error.cause, { mutating: error.noEffect ? false : mutating });
   }
   if (typeof error !== "object" || error === null) return false;
   const code = extractNetworkErrorCode(error);
   if (PRE_CONNECT_UNREACHABLE_CODES.has(code)) return true;
-  if (mutating) return false;
-  if (READ_ONLY_AMBIGUOUS_NETWORK_CODES.has(code)) return true;
-  if (error instanceof TypeError && /fetch failed|network|connect/i.test(error.message)) {
-    return true;
-  }
-  const name = "name" in error ? String((error as { name?: unknown }).name) : "";
-  return name === "TimeoutError";
+  return !mutating && isReadOnlyNetworkFailure(error, code);
 }
 
 export function describeConsoleFallbackReason(error: unknown): string {

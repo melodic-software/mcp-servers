@@ -67,7 +67,7 @@ Write opt-ins (these commands are refused without theirs):
 Commands:
   targets
   describe       --repo <o/r>
-  start-readonly --repo <o/r> --task <text> [--context-repo <o/r> ...]
+  start-readonly --repo <o/r> --task <text> [--context-repo <o/r> ...] [--run-tests]
   start-draft-pr --repo <o/r> --task <text> [--context-repo <o/r> ...]
   dispatch       --repo <o/r> --workflow <file.yml> [--ref main] [--input k=v ...]
                  [--context-repo <o/r> ...] [--prefetch-url <https-url> ...]
@@ -102,6 +102,7 @@ const BOOLEAN_FLAGS = new Set([
   "fail-on-timeout",
   "confirm",
   "json",
+  "run-tests",
   ALLOW_DISPATCH_OPTION,
   ALLOW_DELETE_OPTION,
 ]);
@@ -112,10 +113,11 @@ const START_FLAGS: ReadonlySet<string> = new Set([
   "task",
   "context-repo",
 ]);
+const START_READONLY_FLAGS: ReadonlySet<string> = new Set([...START_FLAGS, "run-tests"]);
 const ALLOWED_FLAGS_BY_COMMAND: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
   targets: new Set(["config", "help", "version"]),
   describe: new Set(["config", "help", "repo"]),
-  "start-readonly": START_FLAGS,
+  "start-readonly": START_READONLY_FLAGS,
   "start-draft-pr": START_FLAGS,
   dispatch: new Set([
     "config",
@@ -378,6 +380,7 @@ function startBoundedRun(service: CloudDelegator, kind: BoundedRunKind, flags: P
     repository: requireString(flags, "repo"),
     task: requireString(flags, "task"),
     contextRepos: flags.multis.get("context-repo"),
+    ...(kind === "readonlyRun" && flags.booleans.has("run-tests") ? { runTests: true } : {}),
   });
 }
 

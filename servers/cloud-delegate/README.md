@@ -36,11 +36,14 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
     "on-command-label.yml"
   ],
   "consoleUrl": "http://127.0.0.1:43110",
+  "consoleWriteRouting": "direct-github",
+  "consoleProbeTimeoutMs": 1500,
   "ghCommand": "gh",
   "defaultTimeoutMs": 30000,
   "runCheckIntervalSeconds": 30,
-  "readonlyRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1 },
+  "readonlyRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1, "verifyMode": "verify" },
   "draftPrRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1 },
+  "maxActiveTotal": 6,
   "factsCommand": ["my-facts-command", "--repo"],
   "apiReserve": 500,
   "publicStartsEnabled": false,
@@ -50,7 +53,7 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
 
 - `runCheckIntervalSeconds` (5–300, default 30) spaces the status checks described under [Waiting](#waiting).
 - `allowedWorkflows` defaults to `[]` (fail-closed) when omitted or set to `[]`, gating explicit workflow dispatches (`dispatch` and `delegate --workflow`). `delegate --trigger-label` applies repository labels to the created issue. `allowedWorkflows` does not cover them, but the rules in [Refusals](#refusals) do.
-- `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
+- `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. By default (`consoleWriteRouting: "direct-github"`), workflow dispatch and run cancellation/deletion run directly through `gh` without depending on the console, while run artifact reads use the console when reachable and fall back to `gh`. Set `consoleWriteRouting: "console-first"` to route writes through the console with automatic `gh` fallback on unreachable or pre-dispatch failures; `consoleProbeTimeoutMs` (250–10000, default 1500) caps the `/api/session` probe timeout.
 - `readonlyRun`, `draftPrRun`, `factsCommand`, `apiReserve` and `publicStartsEnabled` are described under [Starting runs](#starting-runs).
 - `campaignExclusionLabels` is described under [Campaign status](#campaign-status).
 - An unknown top-level key gives a warning on stderr. An unknown key inside `readonlyRun` or `draftPrRun` is an error.
@@ -66,7 +69,7 @@ Two tools start a cloud agent in one fixed mode. The mode is a constant in the c
 | `start_readonly_cloud_run` | `start-readonly` | `readonly` | `readonlyRun` |
 | `start_draft_pr_cloud_run` | `start-draft-pr` | `draft-pr` | `draftPrRun` |
 
-Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again. If no clear answer comes back, for example after a timeout, the call fails and says that the run may have started. Look for it on GitHub before you start it again.
+Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. `start_readonly_cloud_run` (`start-readonly`) also accepts optional `runTests` (`--run-tests`) to dispatch `readonlyRun.verifyMode` (default `"verify"`) for report-only test runs inside the sandbox without opening a pull request. Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again. If no clear answer comes back, for example after a timeout, the call fails and says that the run may have started. Look for it on GitHub before you start it again.
 
 **Your workflow is the real limit.** These tools only pass a mode to the workflow you name. Confirm that it accepts the inputs `task_instructions` and `mode`, and that it limits a `readonly` run to reading and a `draft-pr` run to opening a draft. The checks here prevent mistakes. They do not stop a determined caller, who can edit the config, add an opt-in flag or call `gh` directly.
 
@@ -77,7 +80,9 @@ Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepo
 | `readonlyRun`, `draftPrRun` | absent: tool off | How to start each kind of run |
 | `.workflow` | required | The workflow file on the target's `main` branch. It does not need to be in `allowedWorkflows` |
 | `.capability` | absent: not sent | Sent as the workflow input `capability`, for a workflow that needs one |
-| `.maxActivePerRepository` | 1 (up to 30) | Active runs of that workflow at which a new start is refused |
+| `.maxActivePerRepository` | 1 (up to 30) | Active runs of that workflow (counted per `[mode=<mode>]` tag when present, or conservatively for untagged runs) at which a new start is refused |
+| `readonlyRun.verifyMode` | `"verify"` | Mode dispatched when `runTests` (`--run-tests`) is true; pull-request modes (`pr`, `draft-pr`) are refused |
+| `maxActiveTotal` | absent: no org-wide cap | Optional ceiling (1–100) on active bounded-workflow runs across all allowlisted repositories |
 | `factsCommand` | absent | A command that prints facts about a repository. The repository is added as its last argument, and no shell is used |
 | `apiReserve` | 500 | GitHub REST calls to keep free. `0` turns the check off |
 | `publicStartsEnabled` | `false` | Whether both start tools may start runs on public repositories |
@@ -126,7 +131,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 | `PUBLIC_STARTS_OFF` | The repository is public and `publicStartsEnabled` is not `true` | starts |
 | `CONTEXT_REPOSITORIES_OFF` | The repository's runs may not read other repositories | starts, `dispatch`, `delegate` |
 | `NOT_INSTALLED` | The repository does not have the configured workflow | starts |
-| `RUN_LIMIT_REACHED` | `maxActivePerRepository` is reached | starts |
+| `RUN_LIMIT_REACHED` | `maxActivePerRepository` or `maxActiveTotal` is reached (`activeRunIds` lists active runs to await) | starts |
 | `CHANGES_NOT_ALLOWED` | The repository does not allow cloud changes | `start-draft-pr` |
 | `CHANGE_LIMIT_REACHED` | `changeLimit` is reached | `start-draft-pr` |
 | `STATE_UNKNOWN` | Something the decision needs could not be read | starts, `dispatch`, `delegate` |
@@ -184,6 +189,7 @@ cloud-delegate --version
 cloud-delegate targets
 cloud-delegate describe --repo acme/demo-app
 cloud-delegate start-readonly --repo acme/demo-app --task "Audit dependencies"
+cloud-delegate start-readonly --repo acme/demo-app --task "Run unit tests and report failures" --run-tests
 cloud-delegate start-draft-pr --repo acme/demo-app --task "Fix the broken links in docs/" --context-repo acme/platform-infra
 cloud-delegate dispatch --allow-dispatch --repo acme/demo-app --workflow on-ad-hoc-agent.yml --input task="Audit dependencies"
 cloud-delegate delegate --allow-dispatch --repo acme/demo-app --parent 42 --title "Audit build graph" --body-file - --trigger-label run-agent --workflow on-ad-hoc-agent.yml --issue-number-key issue-number

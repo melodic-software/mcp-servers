@@ -19,7 +19,8 @@ interface StartedRun {
 /** Remembers the runs this process started until GitHub lists them as completed. */
 export function createStartedRuns(clock: Pick<ClockPort, "now">) {
   const unfinishedByLocation = new Map<string, readonly StartedRun[]>();
-  const toKey = ({ repository, workflow }: RunLocation) => `${repository}/${workflow}`;
+  const toKey = ({ repository, workflow }: RunLocation) =>
+    `${repository.toLowerCase()}/${workflow.toLowerCase()}`;
 
   return {
     record(location: RunLocation, run: Omit<StartedRun, "startedAtMs">): void {
@@ -39,8 +40,22 @@ export function createStartedRuns(clock: Pick<ClockPort, "now">) {
           : !isRunCompleted(run);
       });
       unfinishedByLocation.set(key, unfinished);
+      const unlistedRuns = unfinished.filter((started) => findListed(started) === undefined);
+      const collectIds = (runs: readonly StartedRun[]): readonly number[] =>
+        runs.flatMap((started) => (started.runId === undefined ? [] : [started.runId]));
+      const unlistedReadonly = unlistedRuns.filter(({ kind }) => kind === "readonlyRun");
+      const unlistedDraft = unlistedRuns.filter(({ kind }) => kind === "draftPrRun");
       return {
-        unlisted: unfinished.filter((started) => findListed(started) === undefined).length,
+        unlisted: unlistedRuns.length,
+        unlistedForKind: {
+          readonlyRun: unlistedReadonly.length,
+          draftPrRun: unlistedDraft.length,
+        },
+        unlistedIds: collectIds(unlistedRuns),
+        unlistedIdsForKind: {
+          readonlyRun: collectIds(unlistedReadonly),
+          draftPrRun: collectIds(unlistedDraft),
+        },
         drafts: unfinished.filter(({ kind }) => kind === "draftPrRun").length,
       };
     },
