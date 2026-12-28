@@ -513,7 +513,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
     return
   }
   $global:LASTEXITCODE = 1
-  $stRes = Split-GitOutput @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
+  $stRes = Split-GitOutput @(& git --no-optional-locks -c core.fsmonitor=false -c core.quotePath=true -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
   if ($LASTEXITCODE -ne 0) {
     $kind = if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'exit-' + $LASTEXITCODE }
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`t" + $kind + "\`t\`t\`t0\`t0\`t0\`t")
@@ -561,7 +561,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
     $env:GIT_OBJECT_DIRECTORY = $xu.objects
     $env:GIT_INDEX_FILE = $xu.index
     $global:LASTEXITCODE = 1
-    $stRes = Split-GitOutput @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false @($script:xuExtraArgs) ('--work-tree=' + $xu.safeDir) status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
+    $stRes = Split-GitOutput @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false -c core.quotePath=true @($script:xuExtraArgs) ('--work-tree=' + $xu.safeDir) status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
     if ($LASTEXITCODE -ne 0) {
       $kind = if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'exit-' + $LASTEXITCODE }
       Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`t" + $kind + "\`t\`t\`t0\`t0\`t0\`t")

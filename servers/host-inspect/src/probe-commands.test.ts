@@ -506,6 +506,13 @@ describe("workspace dirty-path emission", () => {
 
         await probeGitWorkspaces(target, { exec, includeDirtyPaths: true, maxDirtyPaths: 1000 });
         assert.ok(decode(lastArg()).includes(cap(100)));
+        if (os === "windows") {
+          assert.ok(decode(lastArg()).includes("-c core.quotePath=true"));
+          assert.ok(
+            lastArg().length < 8191,
+            `SSH Windows command with includeDirtyPaths exceeded 8191 chars (${lastArg().length})`,
+          );
+        }
       });
     }
   }
