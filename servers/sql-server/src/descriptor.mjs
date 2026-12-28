@@ -40,6 +40,26 @@ function validateDescriptorOptions({
   }
 }
 
+function resolveApprovalRequirement(declaredApproval, { hasRemoteWrites, isDefaultLaunch }) {
+  if (hasRemoteWrites) {
+    if (typeof declaredApproval === "boolean" && !declaredApproval) {
+      throw new TypeError("requiresInteractiveApproval cannot be false for remote writes");
+    }
+    return true;
+  }
+  return declaredApproval ?? (isDefaultLaunch ? false : undefined);
+}
+
+function resolveInteractionMetadata(declaredMeta, { approvalOptOut, isDefaultLaunch }) {
+  if (approvalOptOut) {
+    if (typeof declaredMeta === "boolean" && declaredMeta) {
+      throw new TypeError("emitsUserInteractionMeta cannot be true with approvalOptOut");
+    }
+    return false;
+  }
+  return declaredMeta ?? (isDefaultLaunch ? true : undefined);
+}
+
 export function createSqlServerDescriptor(options) {
   const {
     name = DEFAULT_SERVER_NAME,
@@ -52,11 +72,21 @@ export function createSqlServerDescriptor(options) {
     writeEnabled = false,
     localWriteOnly = false,
     approvalOptOut = false,
+    requiresInteractiveApproval: declaredApproval,
+    emitsUserInteractionMeta: declaredMeta,
     envNames,
     env,
   } = options;
 
   validateDescriptorOptions(options);
+
+  const launch = {
+    isDefaultLaunch: command === process.execPath && entryPath === DEFAULT_ENTRY_PATH,
+    hasRemoteWrites: writeEnabled && !localWriteOnly,
+    approvalOptOut,
+  };
+  const requiresInteractiveApproval = resolveApprovalRequirement(declaredApproval, launch);
+  const emitsUserInteractionMeta = resolveInteractionMetadata(declaredMeta, launch);
 
   const args = [
     entryPath,
@@ -70,7 +100,6 @@ export function createSqlServerDescriptor(options) {
   ];
 
   const resolvedEnv = env ?? forwardedEnvMap(envNames);
-  const isDefaultLaunch = command === process.execPath && entryPath === DEFAULT_ENTRY_PATH;
 
   return createStdioDescriptor({
     name,
@@ -79,8 +108,8 @@ export function createSqlServerDescriptor(options) {
     ...(resolvedEnv === undefined ? {} : { env: resolvedEnv }),
     description: "SQL Server MCP server with read-only principal boundaries and gated writes.",
     capabilities: {
-      requiresInteractiveApproval: writeEnabled && !localWriteOnly,
-      ...(isDefaultLaunch || approvalOptOut ? { emitsUserInteractionMeta: !approvalOptOut } : {}),
+      ...(requiresInteractiveApproval === undefined ? {} : { requiresInteractiveApproval }),
+      ...(emitsUserInteractionMeta === undefined ? {} : { emitsUserInteractionMeta }),
       eagerContextWarning: true,
     },
   });

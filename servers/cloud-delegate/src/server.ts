@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   createStdioDescriptor,
+  type ServerCapabilities,
   type ServerDescriptor,
   USER_INTERACTION_META_KEY,
 } from "@melodic-software/harness-registrar";
@@ -514,22 +515,52 @@ export interface CreateCloudDelegateDescriptorOptions {
   readonly env?: Readonly<Record<string, string>> | undefined;
   readonly allowDispatch?: boolean | undefined;
   readonly allowDelete?: boolean | undefined;
+  readonly requiresInteractiveApproval?: boolean;
   readonly emitsUserInteractionMeta?: boolean;
+}
+
+function resolveMutationOptions(options: CreateCloudDelegateDescriptorOptions) {
+  const args = options.args ?? [];
+  const allowDispatch =
+    Boolean(options.allowDispatch) ||
+    isDispatchEnabledFromEnv(options.env) ||
+    args.includes(`--${ALLOW_DISPATCH_OPTION}`);
+  const allowDelete =
+    Boolean(options.allowDelete) ||
+    isDeleteEnabledFromEnv(options.env) ||
+    args.includes(`--${ALLOW_DELETE_OPTION}`);
+  return { allowDispatch, allowDelete };
+}
+
+function resolveCloudDelegateCapabilities(
+  options: CreateCloudDelegateDescriptorOptions,
+  hasMutations: boolean,
+): ServerCapabilities {
+  const isDefaultLaunch = options.command === undefined && options.args === undefined;
+  const {
+    requiresInteractiveApproval: declaredApproval,
+    emitsUserInteractionMeta = isDefaultLaunch ? true : undefined,
+  } = options;
+  if (hasMutations && typeof declaredApproval === "boolean" && !declaredApproval) {
+    throw new TypeError(
+      "requiresInteractiveApproval cannot be false with dispatch or deletion enabled",
+    );
+  }
+  const defaultApproval = isDefaultLaunch ? false : undefined;
+  const requiresInteractiveApproval = hasMutations ? true : (declaredApproval ?? defaultApproval);
+
+  return {
+    ...(requiresInteractiveApproval === undefined ? {} : { requiresInteractiveApproval }),
+    ...(emitsUserInteractionMeta === undefined ? {} : { emitsUserInteractionMeta }),
+    eagerContextWarning: true,
+  };
 }
 
 export function createCloudDelegateDescriptor(
   options: CreateCloudDelegateDescriptorOptions = {},
 ): ServerDescriptor {
-  const isDefaultLaunch = options.command === undefined && options.args === undefined;
-  const { emitsUserInteractionMeta = isDefaultLaunch ? true : undefined } = options;
-  const envAllowsDispatch = isDispatchEnabledFromEnv(options.env);
-  const envAllowsDelete = isDeleteEnabledFromEnv(options.env);
-  const argsAllowDispatch = options.args?.includes(`--${ALLOW_DISPATCH_OPTION}`) ?? false;
-  const argsAllowDelete = options.args?.includes(`--${ALLOW_DELETE_OPTION}`) ?? false;
-  const allowDispatch = Boolean(options.allowDispatch) || envAllowsDispatch || argsAllowDispatch;
-  const allowDelete = Boolean(options.allowDelete) || envAllowsDelete || argsAllowDelete;
+  const { allowDispatch, allowDelete } = resolveMutationOptions(options);
   const hasMutations = allowDispatch || allowDelete;
-
   const defaultArgs = ["-y", "@melodic-software/cloud-delegate-mcp"];
   if (allowDispatch) defaultArgs.push(`--${ALLOW_DISPATCH_OPTION}`);
   if (allowDelete) defaultArgs.push(`--${ALLOW_DELETE_OPTION}`);
@@ -542,11 +573,7 @@ export function createCloudDelegateDescriptor(
     description: hasMutations
       ? "Cloud workflow delegation MCP server with opt-in dispatch, issue delegation, and run control."
       : "Cloud delegation MCP server for inspection, waiting, and artifacts, plus any fixed-mode start tools its config enables.",
-    capabilities: {
-      requiresInteractiveApproval: hasMutations,
-      ...(emitsUserInteractionMeta === undefined ? {} : { emitsUserInteractionMeta }),
-      eagerContextWarning: true,
-    },
+    capabilities: resolveCloudDelegateCapabilities(options, hasMutations),
   });
 }
 

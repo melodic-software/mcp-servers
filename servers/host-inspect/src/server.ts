@@ -323,11 +323,19 @@ export interface CreateHostInspectDescriptorOptions {
   readonly command?: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
+  readonly requiresInteractiveApproval?: boolean;
+  readonly emitsUserInteractionMeta?: boolean;
 }
 
 export function createHostInspectDescriptor(
   options: CreateHostInspectDescriptorOptions = {},
 ): ServerDescriptor {
+  const isDefaultLaunch = options.command === undefined && options.args === undefined;
+  const {
+    requiresInteractiveApproval = isDefaultLaunch ? false : undefined,
+    emitsUserInteractionMeta,
+  } = options;
+
   return createStdioDescriptor({
     name: options.name ?? "host-inspect",
     command: options.command ?? "npx",
@@ -336,7 +344,8 @@ export function createHostInspectDescriptor(
     description:
       "Read-only, pull-on-demand host health, redacted process, Git workspace, and host hygiene inspection across local, SSH, and WSL-interop targets.",
     capabilities: {
-      requiresInteractiveApproval: false,
+      ...(requiresInteractiveApproval === undefined ? {} : { requiresInteractiveApproval }),
+      ...(emitsUserInteractionMeta === undefined ? {} : { emitsUserInteractionMeta }),
       eagerContextWarning: true,
     },
   });
