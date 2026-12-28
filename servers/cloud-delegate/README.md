@@ -176,7 +176,7 @@ The reader checks page totals against distinct records and compares dependency a
 
 The result says how the change was seen (`observedBy`) and, if live events failed, why (`fallbackReason`). If the wait finished but the follow-up read failed, `statusError` holds the reason. A wait stops with an error if GitHub's rate limit would outlast it.
 
-Set your harness's tool timeout above the longest wait you use, because some stop a tool call after 60 seconds by default.
+Without `timeoutSeconds` (CLI: `--timeout`), a wait lasts [`DEFAULT_WAIT_SECONDS`](src/core-types.ts). A timed-out wait returns `timedOut: true`; call again to keep waiting. Set your harness's tool timeout above the longest wait you use, because some stop a tool call after 60 seconds by default.
 
 ## CLI Examples
 
