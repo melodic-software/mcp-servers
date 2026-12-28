@@ -80,6 +80,7 @@ describe("toPreflightWorkspaceProbeV1", () => {
         target: "dev-wsl",
         online: true,
         durationMs: 42,
+        truncated: false,
         scannedCount: 3,
         failedCount: 0,
         unavailableRoots: ["/srv/missing"],
@@ -119,6 +120,7 @@ describe("toPreflightWorkspaceProbeV1", () => {
         online: false,
         durationMs: 100,
         error: "Probe timed out before target responded.",
+        truncated: false,
         scannedCount: 0,
         failedCount: 0,
         workspaces: [],
@@ -411,13 +413,14 @@ describe("host-inspect-cli", () => {
     assert.equal(jsonOut.results[0]?.omittedUnderivableCount, 1);
   });
 
-  it("reports capped scans and targets with no configured roots in preflight-v1 failures", async () => {
+  it("reports only confirmed truncation and missing roots in preflight-v1 failures", async () => {
     const exec: ExecPort = {
-      async execFile() {
+      async execFile(_file, args) {
         return {
           stdout: [
             "===REPO===\t/srv/repos/github.com/acme/one\t0\tok\tfeat/1\t\t0\t0\t1\t0",
             "===REPO===\t/srv/repos/github.com/acme/two\t0\tok\tfeat/2\t\t0\t0\t1\t0",
+            args.includes("peer-box") ? "===TRUNCATED===" : "",
             "",
           ].join("\n"),
           stderr: "",
@@ -426,21 +429,11 @@ describe("host-inspect-cli", () => {
         };
       },
     };
+    const config = sampleConfig();
     const cfg: ResolvedHostInspectConfig = {
-      source: "file",
-      sshCommand: "ssh",
-      defaultTimeoutMs: 5000,
+      ...config,
       targets: [
-        {
-          name: "capped-box",
-          transport: "ssh",
-          sshHost: "capped-box",
-          sshCommand: "ssh",
-          os: "linux",
-          reposRoot: "/srv/repos",
-          worktreeRoots: [],
-          timeoutMs: 5000,
-        },
+        ...config.targets,
         {
           name: "implicit-local",
           transport: "local",
@@ -463,9 +456,46 @@ describe("host-inspect-cli", () => {
     );
     const decoded = JSON.parse(cap.getStdout()) as PreflightWorkspaceProbeResponse;
     assert.deepEqual(decoded.failures, [
-      { source: "capped-box", reason: "scan stopped at 2 repositories; raise --max-repos" },
+      { source: "peer-box", reason: "scan stopped at 2 repositories; raise --max-repos" },
       { source: "implicit-local", reason: "no repository roots configured" },
     ]);
+  });
+
+  it("keeps bare checkouts in --repo-slug results and suggests splitting at the maximum", async () => {
+    const exec: ExecPort = {
+      async execFile() {
+        return {
+          stdout:
+            "===TRUNCATED===\n===REPO===\t/srv/repos/flat\t0\tbare-checkout\t\t\t0\t0\t0\t\tacme/widget\tlocal\n",
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+        };
+      },
+    };
+    const cap = captureIo();
+    assert.equal(
+      await runCli(
+        [
+          "workspaces",
+          "--format",
+          "preflight-v1",
+          "--target",
+          "peer-box",
+          "--max-repos",
+          "500",
+          "--repo-slug",
+          "acme/widget",
+        ],
+        { config: sampleConfig(), exec, io: cap.io },
+      ),
+      0,
+    );
+    const result = JSON.parse(cap.getStdout()) as PreflightWorkspaceProbeResponse;
+    assert.match(result.failures[0]?.reason ?? "", /500.*narrow.*split the target/);
+    assert.doesNotMatch(result.failures[0]?.reason ?? "", /raise --max-repos/);
+    assert.equal(result.workspaces[0]?.repoSlug, "acme/widget");
+    assert.match(result.workspaces[0]?.error ?? "", /core\.bare=true/);
   });
 
   it("resolves flat and chezmoi worktrees deterministically via origin repoSlug with zero omitted warnings", async () => {

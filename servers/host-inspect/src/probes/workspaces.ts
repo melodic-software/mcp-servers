@@ -1,6 +1,16 @@
 import type { TargetConfig } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runRemotePosixProbe } from "../exec.ts";
 import {
+  BARE_CANDIDATE,
+  BARE_CHECKOUT_KIND,
+  bareCheckoutError,
+  buildPosixBareCheckoutHelper,
+  buildWindowsBareCheckoutHelpers,
+  crossUserBareCheckoutScope,
+  GIT_FATAL_EXIT,
+  localBareCheckoutScope,
+} from "./bare-checkout.ts";
+import {
   checkLocalRepoConfig,
   type DiscoveryState,
   discoverLocalGitDirs,
@@ -35,6 +45,10 @@ import {
   shellSingleQuote,
 } from "./shell-exec.ts";
 
+export const DEFAULT_MAX_REPOS = 250;
+export const MAX_REPOS_LIMIT = 500;
+const TRUNCATED_MARKER = "===TRUNCATED===";
+
 interface GitWorkspaceSummary {
   readonly path: string;
   readonly repoSlug?: string | undefined;
@@ -56,6 +70,7 @@ export interface GitWorkspacesResult {
   readonly durationMs: number;
   readonly partial?: boolean | undefined;
   readonly error?: string | undefined;
+  readonly truncated: boolean;
   readonly scannedCount: number;
   readonly failedCount: number;
   readonly unavailableRoots?: readonly string[] | undefined;
@@ -152,9 +167,10 @@ function parsePorcelainBlock(
   };
 }
 
-function emptySummary(item: RepoLocation, branch: string): GitWorkspaceSummary {
+function emptySummary(item: RepoLocation, branch: string, repoSlug?: string): GitWorkspaceSummary {
   return {
     path: item.path,
+    ...(repoSlug === undefined ? {} : { repoSlug }),
     branch,
     ahead: 0,
     behind: 0,
@@ -164,8 +180,12 @@ function emptySummary(item: RepoLocation, branch: string): GitWorkspaceSummary {
   };
 }
 
-function makeErrorSummary(item: RepoLocation, error: string): GitWorkspaceSummary {
-  return { ...emptySummary(item, "(error)"), error };
+function makeErrorSummary(
+  item: RepoLocation,
+  error: string,
+  repoSlug?: string,
+): GitWorkspaceSummary {
+  return { ...emptySummary(item, "(error)", repoSlug), error };
 }
 
 function makeSkippedSummary(
@@ -174,8 +194,7 @@ function makeSkippedSummary(
   repoSlug?: string,
 ): GitWorkspaceSummary {
   return {
-    ...emptySummary(item, "(skipped)"),
-    ...(repoSlug === undefined ? {} : { repoSlug }),
+    ...emptySummary(item, "(skipped)", repoSlug),
     skippedReason: reason,
   };
 }
@@ -233,39 +252,53 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
       repoSlug,
     );
   }
+  if (statusKind === BARE_CHECKOUT_KIND) {
+    return makeErrorSummary({ path: repoPath, isWorktree }, bareCheckoutError(parts[11]), repoSlug);
+  }
   if (statusKind !== "ok") {
     return makeErrorSummary({ path: repoPath, isWorktree }, `git probe failed (${statusKind})`);
   }
   return parseOkSummary(parts, repoPath, isWorktree);
 }
 
-function parseRemoteOutput(stdout: string): {
+function parseRemoteOutput(
+  stdout: string,
+  maxRepos: number,
+): {
   readonly workspaces: GitWorkspaceSummary[];
   readonly unavailableRoots: string[];
+  readonly truncated: boolean;
 } {
   const workspaces: GitWorkspaceSummary[] = [];
   const unavailableRoots: string[] = [];
+  let truncated = false;
   for (const line of stdout.split(/\r?\n/)) {
+    if (line === TRUNCATED_MARKER) {
+      truncated = true;
+      continue;
+    }
     if (line.startsWith("===UNAVAILABLE===\t")) {
       const root = line.slice("===UNAVAILABLE===\t".length).trim();
       if (root !== "") unavailableRoots.push(root);
       continue;
     }
     const summary = parseSummaryLine(line);
-    if (summary !== undefined) {
-      workspaces.push(summary);
-    }
+    if (summary === undefined) continue;
+    if (workspaces.length < maxRepos) workspaces.push(summary);
+    else truncated = true;
   }
-  return { workspaces, unavailableRoots };
+  return { workspaces, unavailableRoots, truncated };
 }
 
 function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): string {
+  const checkBareCheckout = buildPosixBareCheckoutHelper(allowCrossUser);
   const innerProbe = allowCrossUser
     ? [
         'd="$1"',
         "wt=0",
         '[ -f "$d/.git" ] && wt=1',
         buildPosixCrossUserGuardSnippet(),
+        checkBareCheckout,
         'priv="$(mktemp -d)" && [ -n "$priv" ] && [ -d "$priv" ] || { printf "===REPO===\\t%s\\t%s\\tunsafe-config\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"; exit 0; }',
         'chmod 700 "$priv" 2>/dev/null || true',
         "trap 'rm -rf \"$priv\"' EXIT",
@@ -278,10 +311,17 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         '  printf "===REPO===\\t%s\\t%s\\tunsafe-config\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt"',
         "  exit 0",
         "fi",
+        'set -- "$priv/config"',
+        '[ -f "$priv/config.worktree" ] && set -- "$@" "$priv/config.worktree"',
+        `slug="$(LC_ALL=C awk '${buildPosixIniSlugAwk()}' "$@" 2>/dev/null)"`,
+        'export GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" GIT_INDEX_FILE="$XU_INDEX"',
+        `if LC_ALL=C grep -Eiq '${BARE_CANDIDATE}' "$@"; then`,
+        '  check_bare_checkout -c "safe.directory=$safe_dir" --no-optional-locks',
+        "fi",
         'set -- -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false',
         '[ "$XU_EXCLUDES_SET" = "1" ] && set -- "$@" -c "core.excludesFile=$XU_EXCLUDES"',
         '[ "$XU_ATTRS_SET" = "1" ] && set -- "$@" -c "core.attributesFile=$XU_ATTRS"',
-        'out="$(GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" GIT_INDEX_FILE="$XU_INDEX" git "$@" --work-tree="$safe_dir" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
+        'out="$(git "$@" --work-tree="$safe_dir" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
         "rc=$?",
         'if [ "$rc" -ne 0 ]; then',
         '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
@@ -289,15 +329,10 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         "fi",
         'gone=""',
         'if [ "$wt" = "0" ]; then',
-        '  refs="$(GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null LC_ALL=C GIT_DIR="$priv" GIT_OBJECT_DIRECTORY="$XU_OBJECTS" git -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null)"',
+        '  refs="$(LC_ALL=C git -c "safe.directory=$safe_dir" --no-optional-locks -c core.fsmonitor=false for-each-ref --format=\'%(worktreepath)%09%(upstream:track)\' refs/heads 2>/dev/null)"',
         "  if [ $? -eq 0 ]; then",
         '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
         "  fi",
-        "fi",
-        'if [ -f "$priv/config.worktree" ]; then',
-        `  slug="$(LC_ALL=C awk '${buildPosixIniSlugAwk()}' "$priv/config" "$priv/config.worktree" 2>/dev/null)"`,
-        "else",
-        `  slug="$(LC_ALL=C awk '${buildPosixIniSlugAwk()}' "$priv/config" 2>/dev/null)"`,
         "fi",
         'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" -v sl="$slug" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\t%s\\n", p, w, b, u, a, bh, dc, g, sl}\'',
       ].join("\n")
@@ -305,6 +340,7 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         'd="$1"',
         "wt=0",
         '[ -f "$d/.git" ] && wt=1',
+        checkBareCheckout,
         'cfg="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -C "$d" config --show-scope --list --includes 2>/dev/null)"',
         "crc=$?",
         'if [ "$crc" -ne 0 ]; then',
@@ -325,6 +361,7 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         'out="$(GIT_NO_LAZY_FETCH=1 git --no-optional-locks -c core.fsmonitor=false -C "$d" status --porcelain=v2 --branch --ignore-submodules=all 2>/dev/null)"',
         "rc=$?",
         'if [ "$rc" -ne 0 ]; then',
+        `  if [ "$rc" -eq ${GIT_FATAL_EXIT} ]; then check_bare_checkout --no-optional-locks -C "$d"; fi`,
         '  printf "===REPO===\\t%s\\t%s\\texit-%s\\t\\t\\t0\\t0\\t0\\t\\n" "$d" "$wt" "$rc"',
         "  exit 0",
         "fi",
@@ -367,21 +404,23 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
     ...trustedDefaultsSetup,
     'tmp="$(mktemp)"',
     "trap 'rm -f \"$tmp\"' EXIT",
+    `max_repos=${maxRepos}`,
     "count=0",
     "seen_list=''",
     "walk() {",
     '  local d="$1" depth="$2" child',
-    `  [ "$count" -ge ${maxRepos} ] && return`,
+    '  [ "$count" -gt "$max_repos" ] && return',
     '  if [ -e "$d/.git" ]; then',
     '    case "$seen_list" in *"|$d|"*) return ;; esac',
     '    seen_list="$seen_list|$d|"',
-    '    printf "%s\\0" "$d" >> "$tmp"',
     "    count=$((count + 1))",
+    `    if [ "$count" -gt "$max_repos" ]; then printf "${TRUNCATED_MARKER}\\n"; return; fi`,
+    '    printf "%s\\0" "$d" >> "$tmp"',
     "    return",
     "  fi",
     `  [ "$depth" -ge ${MAX_SCAN_DEPTH} ] && return`,
-    '  for child in "$d"/*; do',
-    `    [ "$count" -ge ${maxRepos} ] && return`,
+    `  for child in "\${d%/}"/*; do`,
+    '    [ "$count" -gt "$max_repos" ] && return',
     '    [ -d "$child" ] && [ ! -L "$child" ] || continue',
     `    case "$child" in ${skipPattern}) continue ;; esac`,
     '    walk "$child" $((depth + 1))',
@@ -438,7 +477,12 @@ function Inspect-Repo([string]$d, [string]$wt) {
   $global:LASTEXITCODE = 1
   $stRes = Split-GitOutput @(& git --no-optional-locks -c core.fsmonitor=false -C $d status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
   if ($LASTEXITCODE -ne 0) {
-    $kind = if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { 'access-denied' } else { 'exit-' + $LASTEXITCODE }
+    $kind = 'exit-' + $LASTEXITCODE
+    if ($stRes.err -match 'dubious ownership|safe\\.directory|permission denied|access is denied') { $kind = 'access-denied' }
+    elseif ($LASTEXITCODE -eq ${GIT_FATAL_EXIT}) {
+      $scope = Get-BareScope -C $d
+      if ($scope) { Write-BareCheckout $scope; return }
+    }
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`t" + $kind + "\`t\`t\`t0\`t0\`t0\`t")
     return
   }
@@ -483,6 +527,11 @@ function Inspect-Repo([string]$d, [string]$wt) {
     $env:GIT_DIR = $xu.priv
     $env:GIT_OBJECT_DIRECTORY = $xu.objects
     $env:GIT_INDEX_FILE = $xu.index
+    $slug = Get-OriginSlugFromIni $xu.config
+    if ($xu.config -match '(?m)${BARE_CANDIDATE}') {
+      $scope = Get-BareScope -c ("safe.directory=" + $xu.safeDir)
+      if ($scope -and (!$xu.linked -or $scope -eq 'worktree')) { Write-BareCheckout $scope; return }
+    }
     $global:LASTEXITCODE = 1
     $stRes = Split-GitOutput @(& git -c ("safe.directory=" + $xu.safeDir) --no-optional-locks -c core.fsmonitor=false @($script:xuExtraArgs) ('--work-tree=' + $xu.safeDir) status --porcelain=v2 --branch --ignore-submodules=all 2>&1)
     if ($LASTEXITCODE -ne 0) {
@@ -509,7 +558,6 @@ function Inspect-Repo([string]$d, [string]$wt) {
         $gone = [string]$gc
       }
     }
-    $slug = Get-OriginSlugFromIniFiles @((Join-Path $xu.priv 'config'), (Join-Path $xu.priv 'config.worktree'))
     Write-Output ("===REPO===\`t" + $d + "\`t" + $wt + "\`tok\`t" + $b + "\`t" + $u + "\`t" + $a + "\`t" + $bh + "\`t" + $dc + "\`t" + $gone + "\`t" + $slug)
   } finally {
     $env:GIT_CONFIG_NOSYSTEM = $null
@@ -532,17 +580,16 @@ function buildWindowsWorkspaceScript(
   const crossUserHelper = allowCrossUser
     ? [
         buildWindowsCrossUserGuardSnippet(),
-        "$script:xuCfgPrefix = ''",
-        "$script:xuExtraArgs = [Collections.Generic.List[string]]::new()",
+        `$script:xuCfgPrefix = "[core]\`n"`,
+        "$script:xuExtraArgs = @()",
         "if ($hasGit) {",
-        "  $ac = ((& git config --global --includes --get core.autocrlf 2>$null) | Select-Object -Last 1)",
-        "  if ([string]::IsNullOrWhiteSpace($ac)) { $ac = ((& git config --system --includes --get core.autocrlf 2>$null) | Select-Object -Last 1) }",
-        "  $eo = ((& git config --global --includes --get core.eol 2>$null) | Select-Object -Last 1)",
-        "  if ([string]::IsNullOrWhiteSpace($eo)) { $eo = ((& git config --system --includes --get core.eol 2>$null) | Select-Object -Last 1) }",
-        "  $pl = [Collections.Generic.List[string]]::new()",
-        `  if ($null -ne $ac -and ([string]$ac).Trim() -match '(?i)^(true|false|input)$') { $pl.Add("\`tautocrlf = " + ([string]$ac).Trim().ToLowerInvariant()) }`,
-        `  if ($null -ne $eo -and ([string]$eo).Trim() -match '(?i)^(lf|crlf|native)$') { $pl.Add("\`teol = " + ([string]$eo).Trim().ToLowerInvariant()) }`,
-        `  if ($pl.Count -gt 0) { $script:xuCfgPrefix = "[core]\`n" + ($pl -join "\`n") + "\`n" }`,
+        "  $defaults = @{ autocrlf = '^(true|false|input)$'; eol = '^(lf|crlf|native)$' }",
+        "  foreach ($key in $defaults.Keys) {",
+        '    $v = @(& git config --global --includes --get "core.$key" 2>$null)[-1]',
+        '    if ([string]::IsNullOrWhiteSpace($v)) { $v = @(& git config --system --includes --get "core.$key" 2>$null)[-1] }',
+        "    $v = ([string]$v).Trim().ToLowerInvariant()",
+        `    if ($v -match $defaults[$key]) { $script:xuCfgPrefix += "$key = $v\`n" }`,
+        "  }",
         "  foreach ($pk in @('core.excludesFile', 'core.attributesFile')) {",
         "    $global:LASTEXITCODE = 1",
         "    $pv = @(& git config --global --includes --type=path --get $pk 2>$null)",
@@ -550,7 +597,7 @@ function buildWindowsWorkspaceScript(
         "    if ($LASTEXITCODE -eq 0 -and $pv.Count -le 1) {",
         "      $pStr = if ($pv.Count -eq 1) { [string]$pv[0] } else { '' }",
         "      if ($pStr -eq '' -or ($pStr -notmatch '[\\r\\n\\0]' -and $pStr -notmatch '^([\\\\/]{2}|\\\\\\?\\?\\\\)' -and (Test-Path -LiteralPath $pStr -PathType Leaf))) {",
-        "        $script:xuExtraArgs.Add('-c'); $script:xuExtraArgs.Add($pk + '=' + $pStr)",
+        '        $script:xuExtraArgs += "-c", "$pk=$pStr"',
         "      }",
         "    }",
         "  }",
@@ -559,7 +606,7 @@ function buildWindowsWorkspaceScript(
       ].join("\n")
     : "";
   const inspectFn = buildWindowsWorkspaceInspectFn(allowCrossUser);
-  const slugHelper = buildWindowsOriginSlugPsHelper();
+  const slugHelper = buildWindowsOriginSlugPsHelper(allowCrossUser ? "ini" : "list");
   return `
 $ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Continue'
@@ -567,53 +614,80 @@ $env:GIT_NO_LAZY_FETCH = '1'
 $env:LC_ALL = 'C'
 $roots = @(${literalList})
 $skip = @(${skipList})
-$hasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
-$seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$script:count = 0
-${crossUserHelper}${slugHelper}
-function Split-GitOutput([object[]]$raw) {
-  $out = @($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ })
-  $err = @($raw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "\`n"
-  return [pscustomobject]@{ out = $out; err = $err }
-}
-${inspectFn}
+$maxRepos = ${maxRepos}
+$repos = [ordered]@{}
 function Walk-Dir([string]$dir, [int]$depth) {
-  if ($script:count -ge ${maxRepos}) { return }
-  $gitPath = Join-Path -Path $dir -ChildPath '.git'
+  $gitPath = Join-Path $dir '.git'
   if (Test-Path -LiteralPath $gitPath) {
-    if ($seen.Add($dir)) {
-      $script:count++
-      $wt = if (Test-Path -LiteralPath $gitPath -PathType Container) { '0' } else { '1' }
-      Inspect-Repo $dir $wt
-    }
+    $repos[$dir] = [int](Test-Path -LiteralPath $gitPath -PathType Leaf)
     return
   }
   if ($depth -ge ${MAX_SCAN_DEPTH}) { return }
-  Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
-    if ($script:count -ge ${maxRepos}) { return }
-    if ($_.Name.StartsWith('.') -or ($skip -contains $_.Name)) { return }
-    if ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return }
-    Walk-Dir $_.FullName ($depth + 1)
+  foreach ($child in Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue) {
+    if ($repos.Count -gt $maxRepos) { break }
+    if ($child.Name.StartsWith('.') -or $skip -contains $child.Name -or $child.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+    Walk-Dir $child.FullName ($depth + 1)
   }
 }
 foreach ($root in $roots) {
-  if ($script:count -ge ${maxRepos}) { break }
+  if ($repos.Count -gt $maxRepos) { break }
   if (-not (Test-Path -LiteralPath $root -PathType Container)) {
     Write-Output ("===UNAVAILABLE===\`t" + $root)
     continue
   }
   Walk-Dir $root 0
 }
+if ($repos.Count -gt $maxRepos) {
+  Write-Output '${TRUNCATED_MARKER}'
+  $repos.RemoveAt($maxRepos)
+}
+$hasGit = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
+${crossUserHelper}${slugHelper}
+function Split-GitOutput([object[]]$raw) {
+  $out, $err = $raw.Where({ $_ -is [string] }, 'Split')
+  return @{ out = $out; err = $err -join "\`n" }
+}
+${buildWindowsBareCheckoutHelpers()}
+${inspectFn}
+foreach ($dir in $repos.Keys) { Inspect-Repo $dir $repos[$dir] }
 `.trim();
 }
 
 function collectRoots(target: TargetConfig): string[] {
-  const roots: string[] = [];
-  if (target.reposRoot !== undefined) roots.push(target.reposRoot);
-  for (const wt of target.worktreeRoots) {
-    if (!roots.includes(wt)) roots.push(wt);
+  const roots = new Set<string>();
+  for (const root of [target.reposRoot, ...target.worktreeRoots]) {
+    if (root === undefined) continue;
+    const trimmed = root.replace(/[\\/]+$/, "");
+    roots.add(
+      trimmed === "" || /^[A-Za-z]:$/.test(trimmed) ? root.slice(0, trimmed.length + 1) : trimmed,
+    );
   }
-  return roots;
+  return [...roots];
+}
+
+function buildCrossUserStatusArgs(
+  safeDir: string,
+  trustedDefaults?: TrustedGitLineEndingDefaults,
+): string[] {
+  const args = [
+    "-c",
+    `safe.directory=${safeDir}`,
+    "--no-optional-locks",
+    "-c",
+    "core.fsmonitor=false",
+  ];
+  if (trustedDefaults?.excludesFile !== undefined)
+    args.push("-c", `core.excludesFile=${trustedDefaults.excludesFile}`);
+  if (trustedDefaults?.attributesFile !== undefined)
+    args.push("-c", `core.attributesFile=${trustedDefaults.attributesFile}`);
+  args.push(
+    `--work-tree=${safeDir}`,
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "--ignore-submodules=all",
+  );
+  return args;
 }
 
 async function inspectLocalCrossUserRepo(
@@ -628,45 +702,28 @@ async function inspectLocalCrossUserRepo(
   }
   const summary = await withPrivateCrossUserGitDir(
     safety,
-    async ({ env, safeDir }) => {
-      const extraStatusArgs: string[] = [];
-      if (trustedDefaults?.excludesFile !== undefined) {
-        extraStatusArgs.push("-c", `core.excludesFile=${trustedDefaults.excludesFile}`);
-      }
-      if (trustedDefaults?.attributesFile !== undefined) {
-        extraStatusArgs.push("-c", `core.attributesFile=${trustedDefaults.attributesFile}`);
-      }
-      const res = await exec.execFile(
-        "git",
-        [
-          "-c",
-          `safe.directory=${safeDir}`,
-          "--no-optional-locks",
-          "-c",
-          "core.fsmonitor=false",
-          ...extraStatusArgs,
-          `--work-tree=${safeDir}`,
-          "status",
-          "--porcelain=v2",
-          "--branch",
-          "--ignore-submodules=all",
-        ],
-        { timeoutMs, env },
-      );
-      if (execFailed(res)) {
-        return makeErrorSummary(item, formatExecError(res));
-      }
-      let goneBranchCount: number | undefined;
-      if (!item.isWorktree) {
-        const gone = await probeLocalGoneBranches(item.path, exec, timeoutMs, { safeDir, env });
-        goneBranchCount = gone.ok ? gone.count : undefined;
-      }
+    async (privateGit) => {
+      const { env, safeDir } = privateGit;
       const repoSlug = extractOriginSlugFromSanitizedConfig(
         safety.sanitizedConfig,
         safety.sanitizedWorktreeConfig,
       );
+      const bareScope = await crossUserBareCheckoutScope(item, safety, privateGit, exec, timeoutMs);
+      if (bareScope !== undefined) {
+        return makeErrorSummary(item, bareCheckoutError(bareScope), repoSlug);
+      }
+      const res = await exec.execFile("git", buildCrossUserStatusArgs(safeDir, trustedDefaults), {
+        timeoutMs,
+        env,
+      });
+      if (execFailed(res)) {
+        return makeErrorSummary(item, formatExecError(res));
+      }
+      const gone = item.isWorktree
+        ? undefined
+        : await probeLocalGoneBranches(item.path, exec, timeoutMs, { safeDir, env });
       return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/), {
-        goneBranchCount,
+        goneBranchCount: gone?.ok ? gone.count : undefined,
         repoSlug,
       });
     },
@@ -694,6 +751,7 @@ async function inspectLocalRepo(
     return makeErrorSummary(item, `git config check failed: ${cfgCheck.detail}`);
   }
 
+  const options = { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1" } };
   const res = await exec.execFile(
     "git",
     [
@@ -707,8 +765,14 @@ async function inspectLocalRepo(
       "--branch",
       "--ignore-submodules=all",
     ],
-    { timeoutMs, env: { GIT_NO_LAZY_FETCH: "1" } },
+    options,
   );
+  if (res.exitCode === GIT_FATAL_EXIT && !res.timedOut && !res.truncated) {
+    const scope = await localBareCheckoutScope(item, exec, timeoutMs);
+    if (scope !== undefined) {
+      return makeErrorSummary(item, bareCheckoutError(scope), cfgCheck.repoSlug);
+    }
+  }
   if (execFailed(res)) {
     return makeErrorSummary(item, formatExecError(res));
   }
@@ -731,7 +795,7 @@ function finalizeWorkspaceResult(
   meta: {
     readonly includeClean: boolean;
     readonly durationMs: number;
-    readonly partial?: boolean | undefined;
+    readonly truncated: boolean;
     readonly error?: string | undefined;
   },
 ): GitWorkspacesResult {
@@ -742,8 +806,9 @@ function finalizeWorkspaceResult(
     target: target.name,
     online: true,
     durationMs: meta.durationMs,
-    ...(meta.partial ? { partial: true } : {}),
+    ...(meta.truncated || meta.error !== undefined ? { partial: true } : {}),
     ...(meta.error === undefined ? {} : { error: meta.error }),
+    truncated: meta.truncated,
     scannedCount: all.length,
     failedCount,
     ...(unavailableRoots.length === 0 ? {} : { unavailableRoots }),
@@ -757,27 +822,28 @@ async function probeLocalWorkspaces(
   maxRepos: number,
   options: { readonly exec: ExecPort; readonly includeClean: boolean; readonly startedAt: number },
 ): Promise<GitWorkspacesResult> {
-  const state: DiscoveryState = { seen: new Set(), out: [], limit: maxRepos };
+  const state: DiscoveryState = { seen: new Set(), out: [], limit: maxRepos + 1 };
   const unavailableRoots: string[] = [];
   for (const root of roots) {
     const ok = await discoverLocalGitDirs(root, 0, state);
     if (!ok) unavailableRoots.push(root);
   }
 
+  const repos = state.out.slice(0, maxRepos);
   const all: GitWorkspaceSummary[] = [];
   const perRepoTimeout = Math.min(4000, target.timeoutMs);
   const allowCrossUser = Boolean(target.allowCrossUserGitRepos);
   const trustedDefaults =
-    allowCrossUser && state.out.length > 0
+    allowCrossUser && repos.length > 0
       ? await readTrustedGitLineEndingDefaults(options.exec, perRepoTimeout)
       : undefined;
   let cursor = 0;
-  const workerCount = Math.min(LOCAL_GIT_CONCURRENCY, state.out.length);
+  const workerCount = Math.min(LOCAL_GIT_CONCURRENCY, repos.length);
   const workers = Array.from({ length: workerCount }, async () => {
-    while (cursor < state.out.length) {
+    while (cursor < repos.length) {
       const index = cursor;
       cursor += 1;
-      const item = state.out[index];
+      const item = repos[index];
       if (item !== undefined) {
         all.push(
           await inspectLocalRepo(
@@ -796,6 +862,7 @@ async function probeLocalWorkspaces(
   return finalizeWorkspaceResult(target, all, unavailableRoots, {
     includeClean: options.includeClean,
     durationMs: Date.now() - options.startedAt,
+    truncated: state.out.length > maxRepos,
   });
 }
 
@@ -806,13 +873,14 @@ export async function probeGitWorkspaces(
   const exec = options.exec ?? nodeExecPort;
   const startedAt = Date.now();
   const roots = collectRoots(target);
-  const maxRepos = Math.max(1, Math.min(500, options.maxRepos ?? 100));
+  const maxRepos = Math.max(1, Math.min(MAX_REPOS_LIMIT, options.maxRepos ?? DEFAULT_MAX_REPOS));
   const includeClean = options.includeClean ?? false;
 
   if (roots.length === 0) {
     return finalizeWorkspaceResult(target, [], [], {
       includeClean,
       durationMs: Date.now() - startedAt,
+      truncated: false,
     });
   }
 
@@ -839,32 +907,29 @@ export async function probeGitWorkspaces(
         );
 
   const durationMs = Date.now() - startedAt;
-  const parsed = parseRemoteOutput(res.stdout);
+  const parsed = parseRemoteOutput(res.stdout, maxRepos);
 
   const failed = execFailed(res);
   const canReturnPartial =
     (res.timedOut || res.truncated) &&
-    (parsed.workspaces.length > 0 || parsed.unavailableRoots.length > 0);
+    (parsed.truncated || parsed.workspaces.length > 0 || parsed.unavailableRoots.length > 0);
   if (failed && !canReturnPartial) {
     return {
       target: target.name,
       online: false,
       durationMs,
       error: formatExecError(res),
+      truncated: false,
       scannedCount: 0,
       failedCount: 0,
       workspaces: [],
     };
   }
 
-  return finalizeWorkspaceResult(
-    target,
-    parsed.workspaces.slice(0, maxRepos),
-    parsed.unavailableRoots,
-    {
-      includeClean,
-      durationMs,
-      ...(failed ? { partial: true, error: formatExecError(res) } : {}),
-    },
-  );
+  return finalizeWorkspaceResult(target, parsed.workspaces, parsed.unavailableRoots, {
+    includeClean,
+    durationMs,
+    truncated: parsed.truncated,
+    ...(failed ? { error: formatExecError(res) } : {}),
+  });
 }

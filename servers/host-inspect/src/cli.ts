@@ -7,11 +7,15 @@ import {
 } from "./config.ts";
 import { type ExecPort, nodeExecPort } from "./exec.ts";
 import { isValidRepoSlug } from "./probes/repo-slug.ts";
-import { type GitWorkspacesResult, probeGitWorkspaces } from "./probes/workspaces.ts";
+import {
+  DEFAULT_MAX_REPOS,
+  type GitWorkspacesResult,
+  MAX_REPOS_LIMIT,
+  probeGitWorkspaces,
+} from "./probes/workspaces.ts";
 
 export const CLI_VERSION = "0.1.0";
 export const WORKSPACE_PROBE_SCHEMA_VERSION = "preflight.workspace-probe.v1";
-const DEFAULT_MAX_REPOS = 100;
 
 export interface CliIo {
   readonly stdout: (text: string) => void;
@@ -70,6 +74,9 @@ Commands:
   targets
   workspaces     [--format preflight-v1|json] [--target <name>] [--repo-slug <owner/repo>]
                  [--include-clean] [--max-repos <n>] [--timeout-ms <ms>]
+
+  --max-repos    Inspect up to this many repositories per target (default: ${DEFAULT_MAX_REPOS}).
+                 If more exist, JSON reports truncated=true and preflight-v1 lists a failure.
 `;
 
 const BOOLEAN_FLAGS = new Set(["help", "version", "include-clean"]);
@@ -329,10 +336,14 @@ function collectTargetFailures(
       reason: `unavailable roots: ${result.unavailableRoots.join(", ")}`,
     });
   }
-  if (result.scannedCount >= effectiveMaxRepos) {
+  if (result.truncated) {
+    const advice =
+      effectiveMaxRepos >= MAX_REPOS_LIMIT
+        ? "narrow reposRoot or worktreeRoots, or split the target"
+        : "raise --max-repos";
     failures.push({
       source: result.target,
-      reason: `scan stopped at ${effectiveMaxRepos} repositories; raise --max-repos`,
+      reason: `scan stopped at ${effectiveMaxRepos} repositories; ${advice}`,
     });
   }
   if (result.error !== undefined) {
@@ -521,6 +532,7 @@ async function probeTargetSafely(
       online: false,
       durationMs: Date.now() - startedAt,
       error: error instanceof Error ? error.message : String(error),
+      truncated: false,
       scannedCount: 0,
       failedCount: 0,
       workspaces: [],
@@ -537,7 +549,7 @@ async function runWorkspacesCommand(
   if (format !== "preflight-v1" && format !== "json") {
     throw new CliUsageError(`Invalid --format "${format}": expected "preflight-v1" or "json".`);
   }
-  const maxRepos = parseBoundedInt(flags.singles.get("max-repos"), "max-repos", 1, 500);
+  const maxRepos = parseBoundedInt(flags.singles.get("max-repos"), "max-repos", 1, MAX_REPOS_LIMIT);
   const timeoutMs = parseBoundedInt(flags.singles.get("timeout-ms"), "timeout-ms", 1000, 60000);
   const targetName = flags.singles.get("target");
   const repoSlug = parseRepoSlugFlag(flags.singles.get("repo-slug"));

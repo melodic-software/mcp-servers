@@ -171,33 +171,29 @@ export function buildPosixIniSlugAwk(): string {
   ].join("\n");
 }
 
-export function buildWindowsOriginSlugPsHelper(): string {
-  return `
+export function buildWindowsOriginSlugPsHelper(source: "list" | "ini" = "list"): string {
+  const parseUrl = `
 function Get-OriginSlug([string]$raw) {
-  if ([string]::IsNullOrWhiteSpace($raw)) { return '' }
   $u = $raw.Trim()
-  if ($u.Length -ge 2 -and $u.StartsWith('"') -and $u.EndsWith('"')) { $u = $u.Substring(1, $u.Length - 2).Trim() }
-  if ($u -eq '' -or $u -match '[\\s\\0]' -or $u -match '^[A-Za-z]:[\\\\/]') { return '' }
-  $p = ''
+  if ($u -match '^"(.*)"$') { $u = $Matches[1].Trim() }
+  if ($u -match '[\\s\\0]|^[A-Za-z]:[\\\\/]') { return '' }
   if ($u.Contains('://')) {
-    if ($u -notmatch '^(?i)(https?|ssh|git)://([^/?#]+)/([^?#]+)') { return '' }
-    $p = $Matches[3]
-  } elseif ($u -match '^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*:([^\\s]+)$') {
+    if ($u -notmatch '^(https?|ssh|git)://[^/?#]+/([^?#]+)') { return '' }
+    $p = $Matches[2]
+  } elseif ($u -match '^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*:(?!//)(.+)$') {
     $p = $Matches[1]
-    if ($p.StartsWith('//')) { return '' }
   } else {
     return ''
   }
   if ($p.Contains('\\')) { return '' }
-  $p = ($p -replace '^/+', '' -replace '/+$', '' -replace '(?i)\\.git$', '' -replace '/+$', '')
-  if ($p -eq '') { return '' }
-  $segs = $p.Split('/')
+  $segs = ($p.Trim('/') -replace '\\.git$', '').TrimEnd('/').Split('/')
   if ($segs.Length -lt 2) { return '' }
   foreach ($sg in $segs) { if ($sg -eq '' -or $sg -eq '.' -or $sg -eq '..') { return '' } }
-  $o = $segs[$segs.Length - 2]; $r = $segs[$segs.Length - 1]
-  if ($o -notmatch '^[A-Za-z0-9._][A-Za-z0-9._-]*$' -or $r -notmatch '^[A-Za-z0-9._][A-Za-z0-9._-]*$') { return '' }
-  return ($o + '/' + $r)
-}
+  $pair = $segs[-2,-1]
+  if ($pair -notmatch '^[A-Za-z0-9._][A-Za-z0-9._-]*$') { return '' }
+  return ($pair -join '/')
+}`.trim();
+  const fromList = `
 function Get-OriginSlugFromCfgLines([string[]]$lines) {
   $loc = ''; $wt = ''
   foreach ($ln in $lines) {
@@ -208,13 +204,13 @@ function Get-OriginSlugFromCfgLines([string[]]$lines) {
   }
   $chosen = if ($wt -ne '') { $wt } else { $loc }
   return (Get-OriginSlug $chosen)
-}
-function Get-OriginSlugFromIniFiles([string[]]$paths) {
+}`.trim();
+  const fromIni = `
+function Get-OriginSlugFromIni([string[]]$configs) {
   $chosen = ''
-  foreach ($fp in $paths) {
-    if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { continue }
+  foreach ($cfg in $configs) {
     $ino = $false
-    foreach ($ln in ([IO.File]::ReadAllLines($fp, [Text.Encoding]::UTF8))) {
+    foreach ($ln in ($cfg -split '\\n')) {
       $t = $ln.Trim()
       if ($t.StartsWith('[')) { $ino = ($t -match '(?i)^\\[\\s*remote\\s+"origin"\\s*\\]$'); continue }
       if ($ino -and $t -match '(?i)^url\\s*=\\s*(.+)$') { $chosen = $Matches[1]; break }
@@ -222,4 +218,5 @@ function Get-OriginSlugFromIniFiles([string[]]$paths) {
   }
   return (Get-OriginSlug $chosen)
 }`.trim();
+  return `${parseUrl}\n${source === "ini" ? fromIni : fromList}`;
 }
