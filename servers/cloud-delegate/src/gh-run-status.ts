@@ -8,6 +8,12 @@ import {
   type GhRunner,
   parseJsonObject,
 } from "./gh-cli-transport.ts";
+import {
+  type HttpResponse,
+  headerNumber,
+  parseIncludedResponse,
+  RATE_LIMIT_HEADER,
+} from "./gh-http-response.ts";
 import type { RunSummary } from "./port-types.ts";
 import { MS_PER_SECOND } from "./time-units.ts";
 
@@ -31,34 +37,6 @@ export type RunStatusReading =
   | { readonly kind: "limited"; readonly resumeAtMs?: number | undefined }
   | { readonly kind: "failed"; readonly detail: string };
 
-interface HttpResponse {
-  readonly status: number;
-  readonly headers: ReadonlyMap<string, string>;
-  readonly body: string;
-}
-
-function parseIncludedResponse(stdout: string): HttpResponse | undefined {
-  const statusLine = /^HTTP\/\S+ (\d{3})/.exec(stdout);
-  if (statusLine === null) return undefined;
-  const split = /\r?\n\r?\n/.exec(stdout);
-  const head = split === null ? stdout : stdout.slice(0, split.index);
-  const headers = new Map<string, string>();
-  for (const line of head.split(/\r?\n/).slice(1)) {
-    const colon = line.indexOf(":");
-    if (colon > 0) headers.set(line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim());
-  }
-  return {
-    status: Number(statusLine[1]),
-    headers,
-    body: split === null ? "" : stdout.slice(split.index + split[0].length),
-  };
-}
-
-function headerNumber(response: HttpResponse, name: string): number | undefined {
-  const raw = response.headers.get(name);
-  return raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : undefined;
-}
-
 function readLimit(response: HttpResponse, nowMs: number): RunStatusReading | undefined {
   const isTooManyRequests = response.status === HTTP_STATUS_TOO_MANY_REQUESTS;
   if (!isTooManyRequests && response.status !== HTTP_STATUS_FORBIDDEN) return undefined;
@@ -66,8 +44,8 @@ function readLimit(response: HttpResponse, nowMs: number): RunStatusReading | un
   if (retryAfterSec !== undefined) {
     return { kind: "limited", resumeAtMs: nowMs + retryAfterSec * MS_PER_SECOND };
   }
-  if (headerNumber(response, "x-ratelimit-remaining") === 0) {
-    const resetSec = headerNumber(response, "x-ratelimit-reset");
+  if (headerNumber(response, RATE_LIMIT_HEADER.remaining) === 0) {
+    const resetSec = headerNumber(response, RATE_LIMIT_HEADER.reset);
     return {
       kind: "limited",
       resumeAtMs: resetSec === undefined ? undefined : resetSec * MS_PER_SECOND,
