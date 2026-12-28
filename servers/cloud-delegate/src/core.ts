@@ -2,6 +2,7 @@ import { type CampaignPolicy, readCampaignStatus } from "./campaign-status.ts";
 import {
   assertRepositoryAllowed,
   assertWorkflowAllowed,
+  CampaignIssueNumberSchema,
   isRepositoryAllowed,
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
@@ -473,8 +474,15 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
 
     async getCampaignStatus(input) {
       const repository = assertRepositoryAllowed(config, input.repository);
-      const number = assertPositiveInt(input.issueNumber, "issue number");
-      return readCampaignStatus(github, { repository, number }, toCampaignPolicy(config));
+      const number = CampaignIssueNumberSchema.safeParse(input.issueNumber);
+      if (!number.success) {
+        throw new CloudDelegateError("USAGE", "Expected a positive 32-bit issue number.");
+      }
+      return readCampaignStatus(
+        github,
+        { repository, number: number.data },
+        toCampaignPolicy(config),
+      );
     },
 
     async awaitEvent(input) {

@@ -6,7 +6,7 @@ import {
   type InFlightReason,
 } from "./campaign-status.ts";
 
-const TERMINAL_CONTROL_CHARACTERS = /\p{C}/gu;
+const TERMINAL_CONTROL_CHARACTERS = /[\p{C}\p{Zl}\p{Zp}]/gu;
 
 function toOneLine(text: string): string {
   return text.replace(TERMINAL_CONTROL_CHARACTERS, " ");
@@ -59,7 +59,7 @@ function formatWarnings(status: CampaignStatus): readonly string[] {
   const warnings = [
     ...(hidden === 0 ? [] : [`${countOf(hidden, "sub-issue")} cannot be read`]),
     ...unattributedRuns.map(
-      (run) => `active run without a known issue: ${toOneLine(run.title)} ${run.url}`,
+      (run) => `active run without a known issue: ${toOneLine(run.title)} ${toOneLine(run.url)}`,
     ),
   ];
   return warnings.length === 0

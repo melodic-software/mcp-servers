@@ -410,9 +410,11 @@ Warnings
 
   it("keeps terminal control characters in a title out of the summary", async () => {
     const { stdout } = await runCampaign(TARGET, {
-      campaign: campaignSnapshot([campaignIssue(11, { title: "Fix\u001b[2J\nBlocked \u202e(9)" })]),
+      campaign: campaignSnapshot([
+        campaignIssue(11, { title: "Fix\u001b[2J\nBlocked \u202e(9)\u2028end" }),
+      ]),
     });
-    assert.ok(stdout.includes("acme/demo-app#11 Fix [2J Blocked  (9)\n"));
+    assert.ok(stdout.includes("acme/demo-app#11 Fix [2J Blocked  (9) end\n"));
   });
 
   it("prints JSON with --json", async () => {
@@ -423,6 +425,9 @@ Warnings
   for (const [name, argv, message] of [
     ["a missing issue", ["--repo", TEST_REPOSITORY], /required option --issue/],
     ["a non-numeric issue", ["--repo", TEST_REPOSITORY, "--issue", "ten"], /positive integer/],
+    ["an issue beyond GraphQL Int", ["--repo", TEST_REPOSITORY, "--issue", "2147483648"], /issue/i],
+    ["a malformed issue", ["--repo", TEST_REPOSITORY, "--issue", "1.5"], /positive integer/],
+    ["an invalid repository", ["--repo", "acme/../demo-app", "--issue", "1"], /owner\/name/],
     ["an opt-in flag it does not need", [...TARGET, "--allow-dispatch"], /Unknown flag/],
   ] as const) {
     it(`refuses ${name} as a usage error`, async () => {

@@ -144,7 +144,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 
 ## Campaign status
 
-`get_campaign_status` (`cloud-delegate campaign-status`) reads a parent issue and sorts its direct sub-issues into four groups. It only reads, so every harness can use it. Create the issues and their blocked-by edges with another tool, such as `gh preflight issue tree`.
+`get_campaign_status` (`cloud-delegate campaign-status`) reads a parent issue and sorts its direct sub-issues into four groups. It only reads, so every harness can use it. The CLI prints a summary by default. Add `--json` for the same structured result as MCP.
 
 | Group | Contains |
 | --- | --- |
@@ -157,13 +157,13 @@ Each group keeps the order of the parent issue. Each blocked or in-flight issue 
 
 - **Exclusion labels:** `campaignExclusionLabels` lists the labels that mean someone already works on an issue. The default is `["session-owned"]`. Your list replaces the default, and `[]` turns the check off.
 - **Cycles:** `dependencyCycles` names the members of each cycle among the sub-issues. A cycle blocks its open members even if another member is closed. A cycle that runs through an issue outside the campaign is not named, but its open issues still block.
-- **Other repositories:** the parent must be in the allowlist. An open sub-issue in a repository outside it is always `blocked` or `inFlight`, and its runs are not read.
-- **Active runs:** GitHub does not record which issue a run works on. A run counts for an issue if it runs on a linked branch in the same repository, if the issue triggered it, or if a dispatched run's name contains the issue number, as in `run-name: "Implement #42"`.
+- **Other repositories:** the parent must be in the allowlist. An open sub-issue outside it is always `blocked` or `inFlight`. The reader uses only what the parent returns for that issue and refuses any follow-up reads there.
+- **Active runs:** the reader matches runs by a linked branch in the issue's repository, an exact title match for issue events, or an issue reference in a dispatched run's name, as in `run-name: "Implement #42"`. These matches are estimates.
 - **`unattributedRuns`:** active runs of your configured workflows that match no open sub-issue. One of them may already work on a ready issue, so check them before you start it.
 - **`unreadableSubIssueCount`:** sub-issues that GitHub counts but does not show to your account.
 - **Hidden issues:** GitHub can also leave out an issue that your account cannot see without counting it. An issue that waits for such an issue looks ready, so use an account that can read every repository in the campaign.
 
-A failed read fails the whole call, so an answer never leaves out a repository silently.
+The reader checks page totals against distinct records and compares dependency and sub-issue counts with GitHub's summaries. Missing blockers keep the issue blocked. Missing linked pull requests keep it in flight. Partial GraphQL errors, inconsistent pages and incomplete labels, dependents, branches or run lists fail the call. The reader also stops after 100 pages per connection or at [GitHub's filtered run limit](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository).
 
 ## Waiting
 

@@ -63,6 +63,12 @@ const VALID_CAPABILITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
+export const RepositoryNameSchema = z
+  .string()
+  .regex(VALID_REPO, "Repository must be in owner/name format.")
+  .refine((repo) => !repo.includes(".."), "Repository must not contain '..'.");
+export const CampaignIssueNumberSchema = z.int32().positive();
+
 const WorkflowFilenameSchema = z
   .string()
   .regex(VALID_WORKFLOW, "Workflow must be a .yml or .yaml filename.");
@@ -140,12 +146,7 @@ function validateLoopbackConsoleUrl(rawUrl: string): string {
 
 const RawConfigSchema = z.object({
   repositories: z
-    .array(
-      z
-        .string()
-        .regex(VALID_REPO, "Repository must be in owner/name format.")
-        .refine((repo) => !repo.includes(".."), "Repository must not contain '..'."),
-    )
+    .array(RepositoryNameSchema)
     .min(1, "At least one allowlisted repository is required."),
   allowedWorkflows: z.array(WorkflowFilenameSchema).optional(),
   consoleUrl: z.string().min(1).optional(),
@@ -289,7 +290,7 @@ export function assertRepositoryAllowed(
   repository: string,
 ): string {
   const trimmed = repository.trim();
-  if (!VALID_REPO.test(trimmed) || trimmed.includes("..")) {
+  if (!RepositoryNameSchema.safeParse(trimmed).success) {
     throw new CloudDelegateError(
       "USAGE",
       `Invalid repository "${repository}": expected owner/name.`,

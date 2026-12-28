@@ -73,20 +73,26 @@ function isOpen(issue: LinkedIssue): boolean {
   return issue.state === "OPEN";
 }
 
-function joinBothEdgeDirections(subIssues: readonly CampaignIssue[]): DependencyGraph {
-  const graph = new Map(
-    subIssues.map((issue) => [
-      issueKey(issue),
-      new Map(issue.blockedBy.map((blocker) => [issueKey(blocker), blocker])),
-    ]),
-  );
-  for (const { repository, number, state, blocking } of subIssues) {
-    const blocker: LinkedIssue = { repository, number, state };
-    for (const dependent of blocking) {
-      const blockers = graph.get(issueKey(dependent));
-      if (blockers !== undefined && !blockers.has(issueKey(blocker))) {
-        blockers.set(issueKey(blocker), blocker);
-      }
+function collectEdges(
+  subIssues: readonly CampaignIssue[],
+  direction: "blockedBy" | "blocking",
+): DependencyGraph {
+  const members = new Map(subIssues.map((issue) => [issueKey(issue), issue]));
+  const graph = new Map<string, Map<string, LinkedIssue>>();
+  for (const issue of subIssues) {
+    const edges = new Map<string, LinkedIssue>();
+    for (const linked of issue[direction]) {
+      const key = issueKey(linked);
+      const member = members.get(key);
+      edges.set(key, member && isOpen(member) ? member : linked);
+    }
+    graph.set(issueKey(issue), edges);
+  }
+  const reverse = direction === "blockedBy" ? "blocking" : "blockedBy";
+  for (const issue of subIssues) {
+    for (const linked of issue[reverse]) {
+      const edges = graph.get(issueKey(linked));
+      if (edges && !edges.has(issueKey(issue))) edges.set(issueKey(issue), issue);
     }
   }
   return graph;
@@ -192,7 +198,8 @@ function partition(
   policy: CampaignPolicy,
 ): CampaignStatus {
   const { parent, subIssues, unreadableSubIssueCount } = snapshot;
-  const graph = joinBothEdgeDirections(subIssues);
+  const graph = collectEdges(subIssues, "blockedBy");
+  const dependents = collectEdges(subIssues, "blocking");
   const cycles = findCycles(subIssues, graph);
   const readyToStart: ReadyIssue[] = [];
   const blocked: BlockedIssue[] = [];
@@ -214,7 +221,9 @@ function partition(
     } else if (blockReasons.length > 0) {
       blocked.push({ ...entry, reasons: blockReasons });
     } else {
-      const openDependents = issue.blocking.filter(isOpen).map(formatIssueRef);
+      const openDependents = [...(dependents.get(issueKey(issue))?.values() ?? [])]
+        .filter(isOpen)
+        .map(formatIssueRef);
       readyToStart.push({ ...entry, openDependents });
     }
   }
@@ -237,6 +246,9 @@ export async function readCampaignStatus(
   parent: IssueRef,
   policy: CampaignPolicy,
 ): Promise<CampaignStatus> {
-  const snapshot = await port.readCampaign(parent);
+  const snapshot = await port.readCampaign({
+    ...parent,
+    isRepositoryAllowed: (repository) => policy.isRepositoryAllowed(repository),
+  });
   return partition(snapshot, await findRuns(port, snapshot.subIssues, policy), policy);
 }

@@ -136,6 +136,23 @@ describe("campaign status", () => {
       assert.deepEqual(status.readyToStart[0]?.openDependents, [ref(12)]);
     });
 
+    it("lists open dependents even when only the dependent reports the edge", async () => {
+      const { status } = await readStatus([
+        campaignIssue(11),
+        campaignIssue(12, { blockedBy: [linkedIssue(11)] }),
+        campaignIssue(13, { state: "CLOSED", blockedBy: [linkedIssue(11)] }),
+      ]);
+      assert.deepEqual(status.readyToStart[0]?.openDependents, [ref(12)]);
+    });
+
+    it("keeps a blocker open when the edge and the issue disagree", async () => {
+      const { partition } = await readStatus([
+        campaignIssue(11, { blockedBy: [linkedIssue(12, { state: "CLOSED" })] }),
+        campaignIssue(12),
+      ]);
+      assert.deepEqual(partition, { ...NOTHING, readyToStart: [12], blocked: [11] });
+    });
+
     it("blocks an issue when some of what it waits for cannot be read", async () => {
       const { status } = await readStatus([campaignIssue(11, { unreadableBlockerCount: 2 })]);
       assert.deepEqual(status.blocked[0]?.reasons, [{ code: "UNREADABLE_DEPENDENCY", count: 2 }]);

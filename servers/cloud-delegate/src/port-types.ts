@@ -207,7 +207,11 @@ export interface ActiveRunsRequest {
 
 /** Reads only. */
 export interface CampaignPort {
-  readCampaign(parent: IssueRef): Promise<CampaignSnapshot>;
+  readCampaign(
+    parent: IssueRef & {
+      isRepositoryAllowed(repository: string): boolean;
+    },
+  ): Promise<CampaignSnapshot>;
   findActiveRuns(request: ActiveRunsRequest): Promise<{
     readonly byIssue: ReadonlyMap<number, readonly ActiveRun[]>;
     readonly unattributed: readonly ActiveRun[];
