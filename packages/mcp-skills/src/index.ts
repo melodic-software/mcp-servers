@@ -15,3 +15,12 @@ export {
   type FrontmatterValue,
   parseFrontmatter,
 } from "./frontmatter.ts";
+export {
+  checkFrontmatterKeyOrder,
+  checkSkillByteBudget,
+  type DefaultNumberOptions,
+  findCatalogCodes,
+  findDefaultNumbers,
+  findUnknownTools,
+  type SkillByteBudget,
+} from "./hygiene.ts";

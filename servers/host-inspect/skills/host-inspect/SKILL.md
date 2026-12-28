@@ -3,51 +3,35 @@ name: host-inspect
 description: "Read-only, pull-on-demand host health, redacted process, Git workspace, and host hygiene inspection across local, SSH, and WSL-interop targets."
 ---
 
-# Host Inspect Workflow and Safety
+# Host inspection
 
-Use this guide when inspecting machine health, active processes, Git
-workspaces, or host hygiene across local, SSH-reachable, and WSL-interop hosts
-with `host-inspect-mcp`.
+Keep inspection strictly on demand, with zero background polling and no resident
+daemons on remote hosts.
 
-## Pull-On-Demand Design
+## Choose a probe
 
-- Every tool runs strictly on demand with zero background polling and zero
-  resident daemons on remote hosts.
-- When no target config file is present, the server falls back to inspecting
-  the local host (`local`).
-- To inspect remote machines over SSH or a Windows host from WSL via
-  `wsl-interop`, configure an allowlist file at `HOST_INSPECT_CONFIG` (or the
-  default `~/.config/host-inspect/targets.json`).
+1. Call `host_inspect_list_targets` first. Confirm the intended host, transport
+   and operating system. Request a live reachability check only when needed.
+   If a remote host is missing, check the allowlist file named by
+   `HOST_INSPECT_CONFIG`. If the variable is unset, check
+   `~/.config/host-inspect/targets.json`. If both are absent, the server lists
+   only the local host. Never substitute it for a missing target.
+2. Use `host_inspect_get_health` for a snapshot. Omit the target for a fleet
+   check. Report offline or sleeping hosts separately and continue with reachable ones.
+3. Follow up only where needed.
+   - Use `host_inspect_get_active_processes` to identify CPU or memory pressure.
+   - Check `host_inspect_get_git_workspaces` for dirty trees, unpushed commits,
+     non-default branches, stale upstreams and linked worktrees. No Git network
+     fetch occurs, so remote state may have changed.
+   - Use `host_inspect_get_hygiene` for stale branches, Linux user timers,
+     failed units and journal errors, or Windows scheduled tasks and WSL or
+     Docker virtual disk growth and sparse status.
 
-## Recommended Sequence
+## Protect hosts and private data
 
-1. **Discover targets first**: Call `host_inspect_list_targets` to see configured target
-   names, transports (`local`, `ssh`, `wsl-interop`), and operating systems.
-   Pass `checkReachability: true` only when you need a live reachability probe.
-2. **Check fleet health**: Call `host_inspect_get_health` with no `target` to query all
-   configured hosts concurrently; offline or sleeping machines fail soft with
-   `{ online: false, error }` without blocking reachable hosts.
-3. **Inspect active work and hygiene**:
-   - Call `host_inspect_get_active_processes` (optionally with `filter`, `sortBy`, and
-     `limit`) to see top CPU or memory consumers.
-   - Call `host_inspect_get_git_workspaces` (default `includeClean: false`) to find dirty
-     repositories, non-default branches, unpushed commits, stale `[gone]`
-     branches (`goneBranchCount`), and active linked worktrees without
-     performing any Git network fetch.
-   - Call `host_inspect_get_hygiene` (optionally with `target`, `systemdUnitTypes`,
-     `taskAuthor`, and `includeHealthyTasks`) to check Linux systemd user
-     timers/failed units/journal errors (defaulting to `["service", "timer"]`),
-     Windows WSL/Docker VHDX sizes and sparse status, Windows Scheduled Tasks,
-     and stale `[gone]` local branch sprawl across configured `reposRoot`.
-
-## Security and Privacy Guarantees
-
-- Only fixed, read-only host and Git probes are executed. Arbitrary shell
-  commands are never accepted or executed.
-- Process listings strictly redact command-line arguments and environment
-  variables, returning only PID, executable name, CPU percentage, memory usage,
-  and elapsed time; Windows Scheduled Task summaries omit task action commands
-  and arguments.
-- Remote SSH probes always run non-interactively (`BatchMode=yes`) with bounded
-  connect and command timeouts against targets explicitly declared in the
-  configuration file.
+- Use only fixed, read-only host and Git probes. Never run arbitrary shell commands.
+- Restrict SSH to explicitly configured targets. Keep it non-interactive with
+  bounded connection and command timeouts.
+- Report only process IDs, executable names, CPU and memory use and elapsed
+  time. Keep arguments and environment variables redacted. Omit scheduled task
+  action commands and arguments.
