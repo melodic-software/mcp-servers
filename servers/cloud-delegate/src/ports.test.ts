@@ -205,15 +205,15 @@ describe("createGhGitHubPort", () => {
     };
     const workflow = { repository: "acme/demo-app", workflow: "agent.yml" };
 
-    it("reads the remaining API calls and the reset time", async () => {
-      const { port, calls } = portReturning({
-        stdout: JSON.stringify({ resources: { core: { remaining: 12, reset: 1_893_456_000 } } }),
-      });
-      assert.deepEqual(await port.getApiBudget(), {
-        remaining: 12,
-        resetsAt: "2030-01-01T00:00:00.000Z",
-      });
-      assert.deepEqual(calls, [["api", "rate_limit"]]);
+    it("reads the API budget from response headers, also when GitHub refuses the call", async () => {
+      const answer = (status: string, remaining: number) =>
+        `HTTP/2.0 ${status}\r\nX-Ratelimit-Remaining: ${remaining}\r\nX-Ratelimit-Reset: 1893456000\r\n\r\n{}`;
+      const resetsAt = "2030-01-01T00:00:00.000Z";
+      const open = portReturning({ stdout: answer("200 OK", 12) });
+      assert.deepEqual(await open.port.getApiBudget(), { remaining: 12, resetsAt });
+      assert.deepEqual(open.calls, [["api", "--include", "/user"]]);
+      const usedUp = portReturning({ stdout: answer("403 Forbidden", 0), exitCode: 1 });
+      assert.deepEqual(await usedUp.port.getApiBudget(), { remaining: 0, resetsAt });
       await assert.rejects(() => portReturning({ stdout: "{}" }).port.getApiBudget());
     });
 
