@@ -79,6 +79,7 @@ export function createSqlServerDescriptor(options) {
     description: "SQL Server MCP server with read-only principal boundaries and gated writes.",
     capabilities: {
       requiresInteractiveApproval: writeEnabled && !localWriteOnly,
+      emitsUserInteractionMeta: !approvalOptOut,
       eagerContextWarning: true,
     },
   });

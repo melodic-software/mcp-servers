@@ -85,6 +85,7 @@ export function createMiroDescriptor(options: CreateMiroDescriptorOptions = {}):
     description: "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
     capabilities: {
       requiresInteractiveApproval: true,
+      emitsUserInteractionMeta: true,
       eagerContextWarning: true,
     },
   };

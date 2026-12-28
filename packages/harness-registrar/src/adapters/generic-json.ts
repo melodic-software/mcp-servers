@@ -61,9 +61,8 @@ export function createGenericJsonAdapter(
         harness: "json",
         serverName: descriptor.name,
         actions: [{ kind: "stdout", content }],
-        warnings: [...safety.warnings],
+        ...safety,
         notes: [],
-        ...(safety.blockedReason === undefined ? {} : { blockedReason: safety.blockedReason }),
       };
     },
 

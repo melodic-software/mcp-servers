@@ -1,30 +1,29 @@
-# Fail closed when registering remote writes on harnesses without verified approval
+# Require server metadata and verified harness approval for remote writes
 
-First-party servers here (`sql-server`, `miro`, and `cloud-delegate`) can mutate remote databases, boards, or cloud workflows, where unattended writes risk data loss. Because an MCP server cannot verify that its host prompted a person before calling a tool, mutating tools declare `_meta["anthropic/requiresUserInteraction"]` and `packages/harness-registrar` refuses remote-write registrations on unverified harnesses unless the caller passes an explicit override. Today only [Claude Code](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool) is verified to enforce that prompt on every call.
+Unattended writes risk data loss, and MCP servers cannot verify that hosts prompted a person. Unless explicitly overridden, registration requires the server to declare that each protected tool emits `_meta["anthropic/requiresUserInteraction"]: true` and the harness to enforce per-call approval. Only [Claude Code](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool) qualifies. Even there, undeclared third-party or custom writes fail closed unless the caller attests emission or explicitly accepts the risk.
 
 ## Starting a run in a fixed mode
 
-Per-call approval covers tools that can change code, issues, pull requests, data or existing runs. A tool that only starts remote work is exempt when all of these hold:
+Changes to code, issues, pull requests, data or existing runs require per-call approval. Tools that only start work are exempt under all these conditions.
 
-- The server fixes the mode as read-only or as draft pull request, and neither the caller nor the configuration can change it. A draft cannot merge until someone marks it ready.
-- One shared policy can refuse the start for every adapter. A draft pull request run also needs readable repository facts, none of which refuse it.
-- The run can read only context repositories that the operator listed.
-- The target is not public, or the operator turned on starts on public repositories.
-- The operator has configured a remote workflow that itself limits each mode.
+- The server fixes read-only or draft pull request mode. Neither callers nor configuration can change it. Drafts must become ready before merging.
+- One policy can refuse starts across all adapters. Drafts require readable repository facts with no refusals.
+- Runs read only operator-listed context repositories.
+- Public targets require explicit operator opt-in.
+- The operator’s configured remote workflow enforces each mode. Local safeguards prevent mistakes but callers can edit configuration or call APIs directly.
 
-The last condition is what truly limits a run. The others are local guardrails: they prevent mistakes and do not stop a determined caller, who can edit the configuration or call the remote API directly.
+Starts create runs and consume quota, so report `readOnlyHint: false`. Arbitrary dispatch, issue creation, labeling, cancellation and deletion retain `requiresInteractiveApproval`.
 
-The remaining risk is disclosure. A start sends the whole task text to the remote service, and the run can repeat it in logs, artifacts and a pull request. On a public repository, assume that anyone can read them. An agent misled by prompt injection can put local text into a task, and no person sees it before it leaves. Starts on public repositories are therefore off by default. Turning them on accepts that risk, because nothing checks what a task contains. On other repositories, the people who can read the repository can read the same text.
-
-Such a tool still reports `readOnlyHint: false`, because it creates a run and uses quota. Tools that dispatch arbitrary workflows, create issues, add labels, cancel or delete keep per-call approval, and `requiresInteractiveApproval` stays tied to them.
+Starts send the entire task remotely without review. Prompt injection can expose local text to repository readers through logs, artifacts and pull requests. Public starts default off. Enabling them accepts unchecked disclosure to anyone.
 
 ## Considered options
 
-- **Register everywhere and warn in documentation:** a harness ignoring the flag silently mutates remote state without confirmation.
-- **Vary `tools/list` per connected harness:** the [MCP specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities) forbids connection-dependent tool lists, and hiding a tool from discovery does not enforce access control.
-- **Gate writes on `clientInfo.name` inside the server:** clients self-report that string, making it at most an optional heuristic, never a security boundary.
+- Documentation warnings leave writes unguarded.
+- [MCP](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities) forbids connection-dependent `tools/list`. Hiding tools cannot enforce authorization.
+- Self-reported `clientInfo.name` cannot authenticate harnesses.
+- For MCP 2026-07-28 Elicitation, Claude Code’s [`Elicitation` hook](https://code.claude.com/docs/en/hooks#elicitation) can return `accept` in form or URL mode without a dialog. Servers must independently verify human approval out of band.
+- [Microsoft DAB 2.0](https://learn.microsoft.com/en-us/azure/data-api-builder/mcp/stdio-transport) offers curated-entity CRUD without per-call approval. Its stdio transport uses Simulator authentication designed for development. Keep the custom `servers/sql-server` write and script tier. Consider DAB only as a future curated-entity add-on.
 
 ## Consequences
 
-- Read-only registrations, registrations whose only added tools start a run in a fixed mode, and local-only SQL Server write registrations work across every harness; verifying another harness requires proof of unskippable per-call approval.
-- Revisit this boundary when MCP 2026-07-28 Elicitation or host controls such as Codex `approval_mode` achieve verified per-call enforcement.
+All harnesses allow reads, exempt starts and local-only SQL Server writes. Expanding support requires verified unskippable per-call approval or server-verified human proof.

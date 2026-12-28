@@ -5,7 +5,13 @@ import { createHttpDescriptor, createStdioDescriptor, RegistrarError } from "./d
 import { composeWrapper } from "./wrapper.ts";
 
 describe("composeWrapper", () => {
-  const demo = createStdioDescriptor({ name: "demo", command: "node", args: ["server.js"] });
+  const capabilities = { requiresInteractiveApproval: false };
+  const demo = createStdioDescriptor({
+    name: "demo",
+    command: "node",
+    args: ["server.js"],
+    capabilities,
+  });
 
   it("returns transport unchanged when wrapper is omitted or empty", () => {
     assert.deepEqual(composeWrapper(demo.transport), demo.transport);
@@ -18,6 +24,7 @@ describe("composeWrapper", () => {
       command: "node",
       args: ["server.js", "--flag"],
       env: { LOG_LEVEL: "info" },
+      capabilities,
     });
     const wrapped = composeWrapper(descriptor.transport, ["env-inject", "--profile", "dev", "--"]);
     assert.deepEqual(wrapped, {
@@ -53,6 +60,7 @@ describe("composeWrapper", () => {
     const descriptor = createHttpDescriptor({
       name: "remote",
       url: "https://mcp.example.com/mcp",
+      capabilities,
     });
     assert.throws(
       () => composeWrapper(descriptor.transport, ["env-inject", "--"]),

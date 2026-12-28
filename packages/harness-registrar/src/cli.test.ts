@@ -79,6 +79,8 @@ describe("mcp-register CLI", () => {
     const code = await runCli(["--help"], ctx.io);
     assert.equal(code, 0);
     assert.ok(ctx.getStdout().includes("mcp-register register"));
+    assert.match(ctx.getStdout(), /--emits-user-interaction-meta/);
+    assert.match(ctx.getStdout(), /--env, --header, or --wrapper/);
   });
 
   it("supports --dry-run plans across all four harnesses when --read-only is declared", async () => {
@@ -181,6 +183,7 @@ describe("mcp-register CLI", () => {
       assert.equal(blockedCode, 1);
       assert.ok(blocked.getStderr().includes("--unsafe-allow-unverified-write"));
       assert.ok(blocked.getStderr().includes("--read-only"));
+      assert.match(blocked.getStderr(), /--emits-user-interaction-meta/);
       assert.equal(blocked.execCalls.length, 0);
     }
 
@@ -244,6 +247,336 @@ describe("mcp-register CLI", () => {
     );
     assert.equal(conflictCode, 1);
     assert.match(conflictingFlags.getStderr(), /Cannot combine --read-only/);
+  });
+
+  describe("server approval metadata", () => {
+    const register = ["register", "--harness", "claude-code"];
+    const flag = "--emits-user-interaction-meta";
+    const fromStdin = [...register, "--descriptor", "-"];
+    const withDescriptor = (
+      emitsUserInteractionMeta?: boolean,
+      requiresInteractiveApproval = true,
+    ) =>
+      makeIo({
+        stdinText: JSON.stringify({
+          name: "third-party",
+          transport: { kind: "stdio", command: "node" },
+          capabilities: { requiresInteractiveApproval, emitsUserInteractionMeta },
+        }),
+      });
+    const attestation = /WARNING: .*attest.*_meta\["anthropic\/requiresUserInteraction"\]: true/i;
+
+    for (const dryRun of [true, false]) {
+      const args = dryRun ? [...register, "--dry-run"] : register;
+      const mode = dryRun ? "plan" : "apply";
+
+      it(`suggests metadata attestation for explicit approval on ${mode}`, async () => {
+        const ctx = makeIo();
+        assert.equal(
+          await runCli(
+            [...args, "--name", "custom", "--command", "node", "--requires-interactive-approval"],
+            ctx.io,
+          ),
+          1,
+        );
+        const output = dryRun ? ctx.getStdout() : ctx.getStderr();
+        assert.match(output, /--emits-user-interaction-meta/);
+        assert.doesNotMatch(output, /--read-only/);
+        assert.deepEqual(ctx.execCalls, []);
+      });
+
+      it(`omits attestation warnings for a read-only descriptor on ${mode}`, async () => {
+        const ctx = withDescriptor(undefined, false);
+        assert.equal(await runCli([...args, "--descriptor", "-", flag], ctx.io), 0);
+        assert.doesNotMatch(ctx.getStdout() + ctx.getStderr(), /WARNING/);
+      });
+    }
+
+    for (const [transport, option, value, forwarded] of [
+      [{ kind: "stdio", command: "node" }, "--env", "MODE=write", "MODE=write"],
+      [
+        { kind: "http", url: "https://mcp.example.com/mcp" },
+        "--header",
+        "X-Mode=write",
+        "X-Mode: write",
+      ],
+    ] as const) {
+      const args = [...fromStdin, option, value];
+      const overridden = (
+        requiresInteractiveApproval: boolean,
+        emitsUserInteractionMeta: boolean,
+      ) =>
+        makeIo({
+          stdinText: JSON.stringify({
+            name: "custom",
+            transport,
+            capabilities: { requiresInteractiveApproval, emitsUserInteractionMeta },
+          }),
+        });
+
+      it(`requires approval after a descriptor ${option} override and refuses --read-only`, async () => {
+        const ctx = overridden(false, true);
+        assert.equal(
+          await runCli(
+            ["register", "--harness", "codex", "--descriptor", "-", option, value],
+            ctx.io,
+          ),
+          1,
+        );
+        assert.match(ctx.getStderr(), /UNVERIFIED_WRITE_HARNESS/);
+        assert.match(ctx.getStderr(), /Registration requires per-call interactive approval/);
+        assert.doesNotMatch(ctx.getStderr(), /The descriptor sets/);
+        assert.doesNotMatch(ctx.getStderr(), /--read-only/);
+        assert.deepEqual(ctx.execCalls, []);
+
+        const conflict = overridden(false, true);
+        assert.equal(await runCli([...args, "--read-only"], conflict.io), 1);
+        assert.match(conflict.getStderr(), /Cannot use --read-only when overriding/);
+        assert.ok(conflict.getStderr().includes(option));
+        assert.match(conflict.getStderr(), /Remove --read-only.*regenerate the descriptor/i);
+        assert.match(conflict.getStderr(), /INVALID_OPTIONS/);
+        assert.deepEqual(conflict.execCalls, []);
+      });
+
+      it(`requires fresh metadata attestation after a descriptor ${option} override`, async () => {
+        for (const requiresApproval of [true, false]) {
+          const ctx = overridden(requiresApproval, true);
+          assert.equal(await runCli(args, ctx.io), 1);
+          assert.match(ctx.getStderr(), /UNVERIFIED_WRITE_SERVER/);
+          assert.match(ctx.getStderr(), /--emits-user-interaction-meta/);
+          assert.doesNotMatch(ctx.getStderr(), /--read-only/);
+          assert.deepEqual(ctx.execCalls, []);
+
+          const claimed = overridden(requiresApproval, true);
+          assert.equal(await runCli([...args, flag], claimed.io), 0, claimed.getStderr());
+          assert.match(claimed.getStderr(), attestation);
+          assert.ok(claimed.execCalls[0]?.args.includes(forwarded));
+        }
+      });
+
+      it(`preserves explicit refusal of metadata after a descriptor ${option} override`, async () => {
+        const ctx = overridden(true, false);
+        assert.equal(await runCli([...args, flag], ctx.io), 1);
+        assert.match(ctx.getStderr(), /emitsUserInteractionMeta: false.*INVALID_OPTIONS/);
+        assert.deepEqual(ctx.execCalls, []);
+      });
+    }
+
+    describe("descriptor wrappers", () => {
+      const wrapper = ["--wrapper", "env CLOUD_DELEGATE_DISPATCH_ENABLED=true"];
+      const wrapped = [...fromStdin, ...wrapper];
+      const unsafe = "--unsafe-allow-unverified-write";
+
+      function assertWrappedRefusal(ctx: ReturnType<typeof makeIo>, output: string) {
+        assert.match(output, /--read-only/);
+        assert.doesNotMatch(output, /explicitly declare capabilities\.requiresInteractiveApproval/);
+        assert.deepEqual(ctx.execCalls, []);
+        assert.equal(ctx.files.size, 0);
+      }
+
+      for (const harness of ["codex", "antigravity", "json", "claude-code"]) {
+        const args = ["register", "--harness", harness, "--descriptor", "-"];
+        const verified = harness === "claude-code";
+
+        it(`marks the ${harness} plan blocked for inherited read-only and metadata claims`, async () => {
+          const ctx = withDescriptor(true, false);
+          assert.equal(await runCli([...args, ...wrapper, "--dry-run"], ctx.io), 1);
+          assert.match(ctx.getStdout(), /BLOCKED:/);
+          assertWrappedRefusal(ctx, ctx.getStdout());
+        });
+
+        it(`refuses to apply inherited read-only and metadata claims on ${harness}`, async () => {
+          const ctx = withDescriptor(true, false);
+          assert.equal(await runCli([...args, ...wrapper], ctx.io), 1);
+          assert.match(
+            ctx.getStderr(),
+            verified ? /UNVERIFIED_WRITE_SERVER/ : /UNVERIFIED_WRITE_HARNESS/,
+          );
+          assert.equal(ctx.getStdout(), "");
+          assertWrappedRefusal(ctx, ctx.getStderr());
+        });
+
+        it(`accepts a fresh read-only claim for a secret launcher on ${harness}`, async () => {
+          const ctx = withDescriptor(undefined, false);
+          const flags = ["--wrapper", "op run --", "--read-only"];
+          assert.equal(await runCli([...args, ...flags], ctx.io), 0, ctx.getStderr());
+          assert.equal(ctx.getStderr().includes("WARNING: Unverified read-only claim"), !verified);
+        });
+
+        it(`warns when overriding safety for a wrapped read-only descriptor on ${harness}`, async () => {
+          const ctx = withDescriptor(true, false);
+          assert.equal(await runCli([...args, ...wrapper, unsafe], ctx.io), 0, ctx.getStderr());
+          assert.match(ctx.getStderr(), /WARNING: Unsafe override.*emitsUserInteractionMeta/);
+        });
+      }
+
+      it("requires fresh metadata or a warned unsafe override for wrapped writes", async () => {
+        const blocked = withDescriptor(true);
+        assert.equal(await runCli(wrapped, blocked.io), 1);
+        assert.match(blocked.getStderr(), /UNVERIFIED_WRITE_SERVER/);
+        assert.match(blocked.getStderr(), /--emits-user-interaction-meta/);
+        assert.doesNotMatch(blocked.getStderr(), /--read-only/);
+        assert.deepEqual(blocked.execCalls, []);
+
+        const claimed = withDescriptor(true);
+        assert.equal(await runCli([...wrapped, flag], claimed.io), 0, claimed.getStderr());
+        assert.match(claimed.getStderr(), attestation);
+        assert.deepEqual(claimed.execCalls[0]?.args.slice(-3), [
+          "env",
+          "CLOUD_DELEGATE_DISPATCH_ENABLED=true",
+          "node",
+        ]);
+
+        const overridden = withDescriptor(true);
+        assert.equal(await runCli([...wrapped, unsafe], overridden.io), 0);
+        assert.match(overridden.getStderr(), /WARNING: Unsafe override.*emitsUserInteractionMeta/);
+        assert.equal(overridden.execCalls.length, 1);
+      });
+
+      it("preserves stricter declarations and the --env restriction", async () => {
+        for (const extra of [[], [unsafe]]) {
+          const write = withDescriptor(true);
+          assert.equal(await runCli([...wrapped, "--read-only", ...extra], write.io), 1);
+          assert.match(write.getStderr(), /requiresInteractiveApproval: true.*Remove --read-only/);
+          assert.deepEqual(write.execCalls, []);
+        }
+
+        const noMeta = withDescriptor(false);
+        assert.equal(await runCli([...wrapped, flag], noMeta.io), 1);
+        assert.match(noMeta.getStderr(), /emitsUserInteractionMeta: false.*INVALID_OPTIONS/);
+        assert.deepEqual(noMeta.execCalls, []);
+
+        const env = withDescriptor(true, false);
+        assert.equal(await runCli([...wrapped, "--env", "MODE=write", "--read-only"], env.io), 1);
+        assert.match(env.getStderr(), /Cannot use --read-only when overriding stdio --env/);
+        assert.deepEqual(env.execCalls, []);
+      });
+
+      it("ignores blank wrappers and resets claims for repeated wrapper tokens", async () => {
+        const blank = withDescriptor(true);
+        assert.equal(await runCli([...fromStdin, "--wrapper", "   "], blank.io), 0);
+        assert.equal(blank.getStderr(), "");
+        const repeated = withDescriptor(true, false);
+        const args = [...fromStdin, "--wrapper", "env", "--wrapper", "MODE=write"];
+        assert.equal(await runCli(args, repeated.io), 1);
+        assert.match(repeated.getStderr(), /UNVERIFIED_WRITE_SERVER/);
+        assert.deepEqual(repeated.execCalls, []);
+      });
+    });
+
+    function assertUndeclaredWriteHints(output: string) {
+      assert.match(output, /"claude-code".*"custom".*capabilities\.emitsUserInteractionMeta: true/);
+      assert.match(output, /--read-only.*--emits-user-interaction-meta/);
+    }
+
+    for (const transport of [
+      ["--command", "node"],
+      ["--url", "https://mcp.example.com/mcp"],
+    ]) {
+      const args = [...register, "--name", "custom", ...transport];
+
+      it(`shows safe next steps in blocked plans for undeclared ${transport[0]} writes`, async () => {
+        const ctx = makeIo();
+        assert.equal(await runCli([...args, "--dry-run"], ctx.io), 1);
+        assert.match(ctx.getStdout(), /BLOCKED:/);
+        assertUndeclaredWriteHints(ctx.getStdout());
+        assert.deepEqual(ctx.execCalls, []);
+      });
+
+      it(`refuses undeclared ${transport[0]} writes on apply with safe next steps`, async () => {
+        const ctx = makeIo();
+        assert.equal(await runCli(args, ctx.io), 1);
+        assert.match(ctx.getStderr(), /UNVERIFIED_WRITE_SERVER/);
+        assertUndeclaredWriteHints(ctx.getStderr());
+        assert.deepEqual(ctx.execCalls, []);
+      });
+
+      it(`warns about caller attestation for ${transport[0]} on plan and apply`, async () => {
+        const dryRun = makeIo();
+        assert.equal(await runCli([...args, flag, "--dry-run"], dryRun.io), 0);
+        assert.match(dryRun.getStdout(), attestation);
+        assert.deepEqual(dryRun.execCalls, []);
+        const ctx = makeIo();
+        assert.equal(await runCli([...args, flag], ctx.io), 0);
+        assert.match(ctx.getStderr(), attestation);
+        assert.equal(ctx.execCalls.length, 1);
+      });
+    }
+
+    it("keeps the harness requirement when the caller attests metadata emission", async () => {
+      const ctx = makeIo();
+      const args = [
+        "register",
+        "--harness",
+        "codex",
+        "--name",
+        "custom",
+        "--command",
+        "node",
+        flag,
+      ];
+      assert.equal(await runCli(args, ctx.io), 1);
+      assert.match(ctx.getStderr(), /harness "codex"/i);
+      assert.match(ctx.getStderr(), /UNVERIFIED_WRITE_HARNESS/);
+      assert.deepEqual(ctx.execCalls, []);
+      const unsafe = makeIo();
+      assert.equal(await runCli([...args, "--unsafe-allow-unverified-write"], unsafe.io), 0);
+      assert.match(unsafe.getStderr(), /WARNING: Unsafe override/);
+      assert.doesNotMatch(unsafe.getStderr(), attestation);
+    });
+
+    it("blocks missing or explicitly false emission without suggesting a read-only downgrade", async () => {
+      for (const emission of [undefined, false]) {
+        const ctx = withDescriptor(emission);
+        assert.equal(await runCli(fromStdin, ctx.io), 1);
+        assert.match(ctx.getStderr(), /server "third-party".*emitsUserInteractionMeta/);
+        assert.match(ctx.getStderr(), /UNVERIFIED_WRITE_SERVER/);
+        assert.doesNotMatch(ctx.getStderr(), /--read-only/);
+        assert.equal(ctx.getStderr().includes(flag), emission === undefined);
+        assert.deepEqual(ctx.execCalls, []);
+      }
+    });
+
+    it("warns only when the caller supplies the missing declaration", async () => {
+      const claimed = withDescriptor();
+      assert.equal(await runCli([...fromStdin, flag], claimed.io), 0);
+      assert.match(claimed.getStderr(), attestation);
+      const verified = withDescriptor(true);
+      assert.equal(await runCli([...fromStdin, flag], verified.io), 0);
+      assert.equal(verified.getStderr(), "");
+    });
+
+    it("rejects conflicting read-only and metadata claims", async () => {
+      const ctx = makeIo();
+      assert.equal(
+        await runCli(
+          [...register, "--name", "demo", "--command", "node", "--read-only", flag],
+          ctx.io,
+        ),
+        1,
+      );
+      assert.match(
+        ctx.getStderr(),
+        /Cannot combine --read-only with --emits-user-interaction-meta/,
+      );
+      assert.match(ctx.getStderr(), /INVALID_OPTIONS/);
+      assert.deepEqual(ctx.execCalls, []);
+    });
+
+    it("rejects attestation over explicit false but permits a warned unsafe override", async () => {
+      const ctx = withDescriptor(false);
+      assert.equal(await runCli([...fromStdin, flag], ctx.io), 1);
+      assert.match(
+        ctx.getStderr(),
+        /emitsUserInteractionMeta: false.*regenerate.*--unsafe-allow-unverified-write/i,
+      );
+      assert.match(ctx.getStderr(), /INVALID_OPTIONS/);
+      assert.deepEqual(ctx.execCalls, []);
+      const unsafe = withDescriptor(false);
+      assert.equal(await runCli([...fromStdin, "--unsafe-allow-unverified-write"], unsafe.io), 0);
+      assert.match(unsafe.getStderr(), /WARNING: Unsafe override.*emitsUserInteractionMeta/);
+      assert.equal(unsafe.execCalls.length, 1);
+    });
   });
 
   it("applies json output directly to stdout and supports remove", async () => {
@@ -349,6 +682,7 @@ describe("mcp-register CLI", () => {
       },
       capabilities: {
         requiresInteractiveApproval: true,
+        emitsUserInteractionMeta: true,
       },
     });
 
@@ -384,7 +718,7 @@ describe("mcp-register CLI", () => {
         1,
       );
       assert.match(downgrade.getStderr(), /Cannot use --read-only to downgrade/);
-      assert.ok(downgrade.getStderr().includes("--unsafe-allow-unverified-write"));
+      assert.match(downgrade.getStderr(), /Remove --read-only.*--unsafe-allow-unverified-write/);
       assert.equal(downgrade.execCalls.length, 0);
       assert.equal(downgrade.files.size, 0);
     }
@@ -402,6 +736,7 @@ describe("mcp-register CLI", () => {
           "/virtual/descriptor.json",
           "--env",
           "API_MODE=strict",
+          "--emits-user-interaction-meta",
         ],
         fromFileClaude.io,
       ),
@@ -458,51 +793,6 @@ describe("mcp-register CLI", () => {
       0,
     );
     assert.equal(roAllowed.getStderr(), "");
-
-    const roEnvOverrideBlocked = makeIo({
-      descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
-    });
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "codex",
-          "--descriptor",
-          "/virtual/ro.json",
-          "--env",
-          "CLOUD_DELEGATE_ALLOW_DISPATCH=true",
-        ],
-        roEnvOverrideBlocked.io,
-      ),
-      1,
-    );
-    assert.ok(roEnvOverrideBlocked.getStderr().includes("--unsafe-allow-unverified-write"));
-    assert.equal(roEnvOverrideBlocked.getStderr().includes("--read-only"), false);
-
-    const roEnvOverrideReadOnlyRefused = makeIo({
-      descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
-    });
-    assert.equal(
-      await runCli(
-        [
-          "register",
-          "--harness",
-          "codex",
-          "--descriptor",
-          "/virtual/ro.json",
-          "--env",
-          "LOG_LEVEL=debug",
-          "--read-only",
-        ],
-        roEnvOverrideReadOnlyRefused.io,
-      ),
-      1,
-    );
-    assert.match(
-      roEnvOverrideReadOnlyRefused.getStderr(),
-      /Cannot use --read-only when overriding stdio --env/,
-    );
 
     const roEnvOverrideUnsafeAllowed = makeIo({
       descriptorFiles: { "/virtual/ro.json": readOnlyDescriptor },
@@ -616,6 +906,7 @@ describe("mcp-register CLI", () => {
         "--name",
         "demo",
         "--requires-interactive-approval",
+        "--emits-user-interaction-meta",
         "--",
         "node",
         "srv.js",
@@ -624,5 +915,6 @@ describe("mcp-register CLI", () => {
     );
     assert.equal(code, 0, ctx.getStderr());
     assert.equal(ctx.getStdout(), "acme:demo\n");
+    assert.match(ctx.getStderr(), /WARNING: .*attest/i);
   });
 });

@@ -13,7 +13,7 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
   - Workflow/issue mutation (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`, and the CLI commands `dispatch`, `delegate`, `cancel`) requires explicit `--allow-dispatch` or `CLOUD_DELEGATE_DISPATCH_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DISPATCH=true` also accepted).
   - Irreversible run deletion (`delete_cloud_run` and the CLI command `delete`, which permanently destroy run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_DELETE_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DELETE=true` also accepted). The CLI also needs `--confirm`.
   - The core checks these opt-ins, so MCP and the CLI give the same refusals. `createCloudDelegator` enables neither by default.
-  - `createCloudDelegateDescriptor` automatically sets `requiresInteractiveApproval: true` whenever `--allow-dispatch`, `--allow-delete`, or their env vars are present.
+  - `createCloudDelegateDescriptor` declares `emitsUserInteractionMeta: true` and sets `requiresInteractiveApproval: true` when dispatch or deletion is enabled by options, arguments, or environment variables.
 
 ## Prerequisites
 
@@ -192,6 +192,7 @@ mcp-register register \
   --scope user \
   --name cloud-delegate \
   --requires-interactive-approval \
+  --emits-user-interaction-meta \
   --env CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json \
   -- npx -y @melodic-software/cloud-delegate-mcp --allow-dispatch
 

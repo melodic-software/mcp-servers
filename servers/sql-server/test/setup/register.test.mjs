@@ -146,6 +146,7 @@ describe("multi-harness registration delegation via @melodic-software/harness-re
     assert.equal(built.ok, true, built.reason);
     assert.equal(built.localWriteOnly, true);
     assert.equal(built.descriptor.capabilities.requiresInteractiveApproval, false);
+    assert.equal(built.descriptor.capabilities.emitsUserInteractionMeta, false);
 
     for (const harness of ["claude-code", "codex", "antigravity", "json"]) {
       const { registrar } = makeFakeRegistrar();
@@ -165,6 +166,7 @@ describe("multi-harness registration delegation via @melodic-software/harness-re
     assert.equal(built.ok, true, built.reason);
     assert.equal(built.localWriteOnly, false);
     assert.equal(built.descriptor.capabilities.requiresInteractiveApproval, true);
+    assert.equal(built.descriptor.capabilities.emitsUserInteractionMeta, true);
 
     const claudeReg = makeFakeRegistrar();
     const claudeResult = await applyRegistration({
@@ -173,6 +175,7 @@ describe("multi-harness registration delegation via @melodic-software/harness-re
       registrar: claudeReg.registrar,
     });
     assert.equal(claudeResult.applied, true);
+    assert.deepEqual(claudeResult.plan.warnings, []);
 
     for (const harness of ["codex", "antigravity", "json"]) {
       const { registrar } = makeFakeRegistrar();

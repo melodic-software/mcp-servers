@@ -3,15 +3,21 @@ import { describe, it } from "node:test";
 
 import { createHttpDescriptor, createStdioDescriptor, RegistrarError } from "../descriptor.ts";
 import { HTTP_MCP_ADD_TIMEOUT_MS, STDIO_MCP_ADD_TIMEOUT_MS } from "../node-ports.ts";
-import type {
-  EnvPort,
-  ExecOptions,
-  ExecPort,
-  ExecResult,
-  FsPort,
-  HarnessAdapter,
+import {
+  type BuiltinHarnessId,
+  type EnvPort,
+  type ExecOptions,
+  type ExecPort,
+  type ExecResult,
+  type FsPort,
+  HARNESS_IDS,
+  type HarnessAdapter,
 } from "../ports.ts";
 import { createRegistrar } from "../registrar.ts";
+import { createAntigravityAdapter } from "./antigravity.ts";
+import { createClaudeCodeAdapter } from "./claude-code.ts";
+import { createCodexAdapter } from "./codex.ts";
+import { createGenericJsonAdapter } from "./generic-json.ts";
 
 interface RecordedCall {
   readonly command: string;
@@ -77,18 +83,85 @@ function execRegistrar(responder?: ExecResponder) {
   return { registrar: createRegistrar({ exec: port, env: fakeEnv }), calls };
 }
 
+const readOnlyCapabilities = { requiresInteractiveApproval: false };
+const verifiedWriteCapabilities = {
+  requiresInteractiveApproval: true,
+  emitsUserInteractionMeta: true,
+  eagerContextWarning: true,
+};
+
 const writeEnabledServer = () =>
   createStdioDescriptor({
     name: "write-demo",
     command: "node",
     args: ["server.mjs", "--write"],
-    capabilities: { requiresInteractiveApproval: true, eagerContextWarning: true },
+    capabilities: verifiedWriteCapabilities,
   });
 
 const hasCode =
   (code: RegistrarError["code"]) =>
   (error: unknown): boolean =>
     error instanceof RegistrarError && error.code === code;
+
+describe("undeclared interactive approval", () => {
+  const server = { name: "custom", command: "node" };
+
+  function setup(id: BuiltinHarnessId, entry: "direct" | "registrar") {
+    const { port: exec, calls } = createFakeExec();
+    const { port: fs, files, removed } = createMemoryFs();
+    function assertNoSideEffects() {
+      assert.deepEqual(calls, []);
+      assert.equal(files.size, 0);
+      assert.deepEqual(removed, []);
+    }
+
+    const direct = {
+      "claude-code": () => createClaudeCodeAdapter(exec, fs, fakeEnv),
+      codex: () => createCodexAdapter(exec),
+      antigravity: () => createAntigravityAdapter(fs, fakeEnv),
+      json: () => createGenericJsonAdapter(),
+    };
+    if (entry === "direct") return { adapter: direct[id](), assertNoSideEffects };
+
+    const registrar = createRegistrar({ exec, fs, env: fakeEnv });
+    const adapter: Pick<HarnessAdapter, "plan" | "apply"> = {
+      plan: (descriptor, options) => registrar.plan(id, descriptor, options),
+      apply: (descriptor, options) => registrar.apply(id, descriptor, options),
+    };
+    return { adapter, assertNoSideEffects };
+  }
+
+  for (const descriptor of [
+    createStdioDescriptor(server),
+    createStdioDescriptor({ ...server, capabilities: {} }),
+  ]) {
+    const missing = descriptor.capabilities ? "requiresInteractiveApproval" : "capabilities";
+    for (const id of HARNESS_IDS) {
+      const code = id === "claude-code" ? "UNVERIFIED_WRITE_SERVER" : "UNVERIFIED_WRITE_HARNESS";
+      for (const entry of ["direct", "registrar"] as const) {
+        const scenario = `missing ${missing} on ${id} (${entry})`;
+
+        it(`explains why the plan is blocked for ${scenario}`, async () => {
+          const { adapter, assertNoSideEffects } = setup(id, entry);
+          const plan = await adapter.plan(descriptor);
+          assert.equal(plan.blockedCode, code);
+          assert.match(plan.blockedReason ?? "", /undeclared.*requiresInteractiveApproval: false/i);
+          assert.match(plan.blockedReason ?? "", /emitsUserInteractionMeta: true/);
+          assert.match(plan.blockedReason ?? "", /--unsafe-allow-unverified-write/);
+          assertNoSideEffects();
+        });
+
+        for (const dryRun of [true, false]) {
+          it(`rejects apply with ${scenario}, dryRun=${dryRun}`, async () => {
+            const { adapter, assertNoSideEffects } = setup(id, entry);
+            await assert.rejects(adapter.apply(descriptor, { dryRun }), hasCode(code));
+            assertNoSideEffects();
+          });
+        }
+      }
+    }
+  }
+});
 
 describe("claude-code adapter", () => {
   it("plans and applies stdio registrations with env, scope, and wrapper via native claude CLI", async () => {
@@ -98,6 +171,7 @@ describe("claude-code adapter", () => {
       command: "node",
       args: ["dist/index.js", "--readonly"],
       env: { DB_HOST: "localhost", DB_PORT: "1433" },
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("claude-code", descriptor, {
@@ -138,6 +212,7 @@ describe("claude-code adapter", () => {
       name: "miro",
       url: "https://mcp.example.com/mcp",
       headers: { "X-Api-Version": "2" },
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("claude-code", descriptor, {
@@ -173,7 +248,12 @@ describe("claude-code adapter", () => {
       }
       return { exitCode: 0, stdout: "ok\n", stderr: "" };
     });
-    const descriptor = createStdioDescriptor({ name: "demo", command: "node", args: ["srv.js"] });
+    const descriptor = createStdioDescriptor({
+      name: "demo",
+      command: "node",
+      args: ["srv.js"],
+      capabilities: readOnlyCapabilities,
+    });
 
     const result = await registrar.apply("claude-code", descriptor, { scope: "user" });
     assert.equal(result.applied, true);
@@ -184,22 +264,67 @@ describe("claude-code adapter", () => {
     });
   });
 
-  it("permits requiresInteractiveApproval servers without unsafe override", async () => {
-    const { registrar, calls } = execRegistrar();
-    const descriptor = writeEnabledServer();
-    assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
+  for (const entry of ["direct", "registrar"] as const) {
+    function setup() {
+      const { port, calls } = createFakeExec();
+      const registrar = createRegistrar({ exec: port });
+      const adapter: Pick<HarnessAdapter, "plan" | "apply"> =
+        entry === "direct"
+          ? createClaudeCodeAdapter(port)
+          : {
+              plan: (descriptor, options) => registrar.plan("claude-code", descriptor, options),
+              apply: (descriptor, options) => registrar.apply("claude-code", descriptor, options),
+            };
+      return { adapter, calls };
+    }
 
-    const result = await registrar.apply("claude-code", descriptor);
-    assert.equal(result.applied, true);
-    assert.deepEqual(result.plan.warnings, []);
-    assert.equal(calls.length, 1);
-  });
+    it(`allows verified writes without warnings (${entry})`, async () => {
+      const { adapter, calls } = setup();
+      const descriptor = writeEnabledServer();
+      const plan = await adapter.plan(descriptor);
+      assert.equal(plan.blockedReason, undefined);
+      assert.deepEqual(plan.warnings, []);
+      const result = await adapter.apply(descriptor);
+      assert.equal(result.applied, true);
+      assert.deepEqual(result.plan, plan);
+      assert.equal(calls.length, 1);
+    });
+
+    for (const emission of [{}, { emitsUserInteractionMeta: false }]) {
+      it(`blocks unverified writes unless overridden (${entry}, emission ${emission.emitsUserInteractionMeta})`, async () => {
+        const { adapter, calls } = setup();
+        const descriptor = createStdioDescriptor({
+          name: "third-party",
+          command: "node",
+          capabilities: { requiresInteractiveApproval: true, ...emission },
+        });
+        const plan = await adapter.plan(descriptor);
+        assert.match(
+          plan.blockedReason ?? "",
+          /"claude-code".*"third-party".*emitsUserInteractionMeta/,
+        );
+        await assert.rejects(() => adapter.apply(descriptor), hasCode("UNVERIFIED_WRITE_SERVER"));
+        assert.deepEqual(calls, []);
+
+        const options = { unsafeAllowUnverifiedWrite: true };
+        const allowed = await adapter.plan(descriptor, options);
+        assert.equal(allowed.blockedReason, undefined);
+        assert.equal(allowed.warnings.length, 1);
+        assert.match(allowed.warnings[0] ?? "", /Unsafe override.*emitsUserInteractionMeta/);
+        const result = await adapter.apply(descriptor, options);
+        assert.equal(result.applied, true);
+        assert.deepEqual(result.plan, allowed);
+        assert.equal(calls.length, 1);
+      });
+    }
+  }
 
   it("passes longer HTTP mcp add timeout for claude-code HTTP registrations", async () => {
     const { registrar, calls } = execRegistrar();
     const descriptor = createHttpDescriptor({
       name: "remote-http",
       url: "https://mcp.example.com/mcp",
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("claude-code", descriptor);
@@ -225,6 +350,7 @@ describe("codex adapter", () => {
       command: "node",
       args: ["srv.js"],
       env: { MODE: "ro" },
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("codex", descriptor, { wrapper: ["wrap-bin", "--"] });
@@ -255,6 +381,7 @@ describe("codex adapter", () => {
       name: "miro",
       url: "https://mcp.example.com/mcp",
       oauth: true,
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("codex", descriptor);
@@ -316,6 +443,7 @@ describe("antigravity adapter", () => {
       command: "node",
       args: ["miro.js"],
       env: { MIRO_MODE: "stdio" },
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("antigravity", descriptor, {
@@ -354,7 +482,11 @@ describe("antigravity adapter", () => {
     const configPath = "/virtual/user/.gemini/config/mcp_config.json";
     const memFs = createMemoryFs({ [configPath]: "{ broken json" });
     const registrar = createRegistrar({ fs: memFs.port, env: fakeEnv });
-    const descriptor = createHttpDescriptor({ name: "miro", url: "https://mcp.example.com/mcp" });
+    const descriptor = createHttpDescriptor({
+      name: "miro",
+      url: "https://mcp.example.com/mcp",
+      capabilities: readOnlyCapabilities,
+    });
 
     await assert.rejects(
       () => registrar.apply("antigravity", descriptor, { mode: "global" }),
@@ -369,6 +501,7 @@ describe("antigravity adapter", () => {
       name: "miro",
       url: "https://mcp.example.com/mcp",
       description: "Miro boards MCP server.",
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("antigravity", descriptor, {
@@ -432,6 +565,7 @@ describe("generic-json adapter", () => {
       command: "node",
       args: ["index.js"],
       env: { FOO: "bar" },
+      capabilities: readOnlyCapabilities,
     });
 
     const result = await registrar.apply("json", stdio, { wrapper: ["my-wrap"] });
@@ -465,6 +599,28 @@ describe("generic-json adapter", () => {
 });
 
 describe("extensible adapter registry and dynamic safety reporting", () => {
+  it("rejects a JavaScript adapter with a non-boolean approval claim", async () => {
+    const { port: exec, calls } = createFakeExec();
+    const adapter = {
+      ...createClaudeCodeAdapter(exec),
+      id: "misconfigured",
+      supportsInteractiveApproval: "false" as unknown as boolean,
+    };
+    const registrar = createRegistrar({ exec, adapters: [adapter] });
+    const descriptor = writeEnabledServer();
+    const plan = await registrar.plan(adapter.id, descriptor);
+    assert.equal(plan.blockedCode, "UNVERIFIED_WRITE_HARNESS");
+    await assert.rejects(
+      registrar.apply(adapter.id, descriptor),
+      hasCode("UNVERIFIED_WRITE_HARNESS"),
+    );
+    assert.deepEqual(calls, []);
+
+    const codexPlan = await registrar.plan("codex", descriptor);
+    assert.match(codexPlan.blockedReason ?? "", /Verified harnesses include "claude-code"/);
+    assert.doesNotMatch(codexPlan.blockedReason ?? "", /misconfigured/);
+  });
+
   it("registers custom HarnessAdapter instances end-to-end without editing registrar.ts", async () => {
     const appliedServers: string[] = [];
     const customVerified: HarnessAdapter = {
@@ -539,6 +695,15 @@ describe("extensible adapter registry and dynamic safety reporting", () => {
 
     const writeDescriptor = writeEnabledServer();
 
+    const undeclared = { ...writeDescriptor, capabilities: { requiresInteractiveApproval: true } };
+    const blocked = await registrar.plan("custom-verified", undeclared);
+    assert.match(blocked.blockedReason ?? "", /"custom-verified".*emitsUserInteractionMeta/);
+    await assert.rejects(
+      () => registrar.apply("custom-verified", undeclared),
+      hasCode("UNVERIFIED_WRITE_SERVER"),
+    );
+    assert.deepEqual(appliedServers, []);
+
     const verifiedResult = await registrar.apply("custom-verified", writeDescriptor);
     assert.equal(verifiedResult.applied, true);
     assert.deepEqual(appliedServers, ["write-demo"]);
@@ -578,12 +743,12 @@ describe("extensible adapter registry and dynamic safety reporting", () => {
         name: "remote-write",
         command: "node",
         args: ["server.js"],
-        capabilities: { requiresInteractiveApproval: true },
+        capabilities: verifiedWriteCapabilities,
       }),
       createHttpDescriptor({
         name: "remote-write-http",
         url: "https://mcp.example.com/mcp",
-        capabilities: { requiresInteractiveApproval: true },
+        capabilities: verifiedWriteCapabilities,
       }),
     ];
 

@@ -84,9 +84,9 @@ export function createCodexAdapter(
         harness: "codex",
         serverName: descriptor.name,
         actions: [action],
+        ...safety,
         warnings: [...safety.warnings, ...warnings],
         notes,
-        ...(safety.blockedReason === undefined ? {} : { blockedReason: safety.blockedReason }),
       };
     },
 

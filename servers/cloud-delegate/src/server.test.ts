@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { USER_INTERACTION_META_KEY } from "@melodic-software/harness-registrar";
 import { SKILLS_EXTENSION_ID } from "@melodic-software/mcp-skills";
 import { z } from "zod";
 
@@ -338,6 +339,16 @@ describe("createCloudDelegateServer", () => {
 });
 
 describe("createCloudDelegateDescriptor", () => {
+  it("declares the registrar's approval metadata independently of enabled mutations", () => {
+    assert.equal(REQUIRES_USER_INTERACTION_KEY, USER_INTERACTION_META_KEY);
+    for (const options of [{}, { allowDispatch: true }, { allowDelete: true }]) {
+      assert.equal(
+        createCloudDelegateDescriptor(options).capabilities?.emitsUserInteractionMeta,
+        true,
+      );
+    }
+  });
+
   it("enforces requiresInteractiveApproval for allowDispatch, allowDelete, env, and custom args", () => {
     assert.equal(createCloudDelegateDescriptor().capabilities?.requiresInteractiveApproval, false);
     assert.equal(

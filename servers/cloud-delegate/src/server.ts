@@ -1,6 +1,10 @@
 import { fileURLToPath } from "node:url";
 
-import { createStdioDescriptor, type ServerDescriptor } from "@melodic-software/harness-registrar";
+import {
+  createStdioDescriptor,
+  type ServerDescriptor,
+  USER_INTERACTION_META_KEY,
+} from "@melodic-software/harness-registrar";
 import type { SkillCatalog } from "@melodic-software/mcp-skills";
 import {
   createMcpServerWithSkills,
@@ -73,7 +77,7 @@ const DELETE_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
-export const REQUIRES_USER_INTERACTION_KEY = "anthropic/requiresUserInteraction";
+export const REQUIRES_USER_INTERACTION_KEY = USER_INTERACTION_META_KEY;
 
 const REQUIRES_USER_INTERACTION_META = Object.freeze({
   [REQUIRES_USER_INTERACTION_KEY]: true,
@@ -497,6 +501,7 @@ export function createCloudDelegateDescriptor(
       : "Cloud delegation MCP server for inspection, waiting, and artifacts, plus any fixed-mode start tools its config enables.",
     capabilities: {
       requiresInteractiveApproval: hasMutations,
+      emitsUserInteractionMeta: true,
       eagerContextWarning: true,
     },
   });

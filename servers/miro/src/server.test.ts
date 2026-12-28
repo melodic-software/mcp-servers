@@ -7,6 +7,7 @@ import {
   type ExecPort,
   type FsPort,
   RegistrarError,
+  USER_INTERACTION_META_KEY,
 } from "@melodic-software/harness-registrar";
 import { SKILLS_EXTENSION_ID } from "@melodic-software/mcp-skills";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -16,7 +17,6 @@ import { z } from "zod";
 import { MISSING_TOKEN_MESSAGE } from "./miro-client.ts";
 import { createMiroDescriptor, createMiroServer } from "./server.ts";
 import { soleElement } from "./test-support/assertions.ts";
-import { REQUIRES_USER_INTERACTION_KEY } from "./tools/approval.ts";
 
 const FrontmatterSchema = z
   .object({
@@ -169,14 +169,14 @@ describe("createMiroServer", () => {
 
       for (const tool of mutating) {
         assert.strictEqual(
-          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          tool._meta?.[USER_INTERACTION_META_KEY],
           true,
           `${tool.name} must require interactive user approval`,
         );
       }
       for (const tool of readOnly) {
         assert.equal(
-          tool._meta?.[REQUIRES_USER_INTERACTION_KEY],
+          tool._meta?.[USER_INTERACTION_META_KEY],
           undefined,
           `${tool.name} is read-only and must not require user interaction`,
         );
@@ -196,6 +196,7 @@ describe("createMiroDescriptor", () => {
     assert.deepEqual(descriptor.transport.args, ["-y", "@melodic-software/miro-mcp"]);
     assert.equal(descriptor.capabilities?.eagerContextWarning, true);
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
+    assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, true);
   });
 
   it("describes HTTP and stdio transports with the same metadata and ADR 0003 capabilities", () => {
@@ -203,7 +204,11 @@ describe("createMiroDescriptor", () => {
       name: "miro",
       description:
         "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
-      capabilities: { requiresInteractiveApproval: true, eagerContextWarning: true },
+      capabilities: {
+        requiresInteractiveApproval: true,
+        emitsUserInteractionMeta: true,
+        eagerContextWarning: true,
+      },
     };
     assert.deepEqual(createMiroDescriptor({ url: "https://mcp.example.com/mcp" }), {
       ...shared,

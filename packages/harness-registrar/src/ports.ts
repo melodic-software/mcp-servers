@@ -1,4 +1,4 @@
-import type { ServerDescriptor } from "./descriptor.ts";
+import type { ServerDescriptor, WriteSafetyErrorCode } from "./descriptor.ts";
 
 export type BuiltinHarnessId = "claude-code" | "codex" | "antigravity" | "json";
 
@@ -64,6 +64,7 @@ export interface RegistrationPlan {
   readonly actions: readonly PlanAction[];
   readonly warnings: readonly string[];
   readonly notes: readonly string[];
+  readonly blockedCode?: WriteSafetyErrorCode;
   readonly blockedReason?: string;
 }
 

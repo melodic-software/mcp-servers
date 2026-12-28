@@ -183,8 +183,6 @@ export function createAntigravityAdapter(
         context.getVerifiedHarnesses?.(),
       );
       const warnings = [...safety.warnings, ...collectTransportWarnings(transport)];
-      const blocked =
-        safety.blockedReason === undefined ? {} : { blockedReason: safety.blockedReason };
 
       if (mode === "global") {
         const write = await planGlobalInstall(fs, env, descriptor, transport, options.configPath);
@@ -197,9 +195,9 @@ export function createAntigravityAdapter(
           harness: "antigravity",
           serverName: descriptor.name,
           actions: [{ kind: "write-file", path: write.path, content: write.content }],
+          ...safety,
           warnings: globalWarnings,
           notes: [],
-          ...blocked,
         };
       }
 
@@ -214,11 +212,11 @@ export function createAntigravityAdapter(
         harness: "antigravity",
         serverName: descriptor.name,
         actions,
+        ...safety,
         warnings,
         notes: [
           `Toggle this plugin on or off in Antigravity Customizations / Plugins UI (directory: ${descriptor.name}).`,
         ],
-        ...blocked,
       };
     },
 
