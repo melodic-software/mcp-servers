@@ -116,7 +116,11 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
   "code": "POLICY_DENIED",
   "error": "Cannot start a draft pull request run on acme/demo-app.",
   "reasons": [
-    { "code": "RUN_LIMIT_REACHED", "message": "2 of 2 runs are active on this repository. Wait for one to finish, or work locally." }
+    {
+      "code": "RUN_LIMIT_REACHED",
+      "message": "2 of 2 runs are active on this repository. Wait for an active run to finish before starting another.",
+      "activeRunIds": [4001, 4002]
+    }
   ]
 }
 ```

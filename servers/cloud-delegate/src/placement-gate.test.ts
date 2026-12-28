@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
-import { CloudDelegateError } from "./errors.ts";
+import { CloudDelegateError, formatDiagnosticError } from "./errors.ts";
 import { createPlacementGate } from "./placement-gate.ts";
 import type { ExecPort } from "./port-types.ts";
 import { TEST_CONFIG, TEST_REPOSITORY, TEST_WORKFLOW } from "./test-support/config.ts";
@@ -190,6 +191,22 @@ describe("reading only what a decision needs", () => {
     const reached = openGate({ config, github: createFakeGitHub({ activeRuns: 2 }) });
     const [refusal] = await refusalsOf(reached.gate.authorizeBoundedRun("readonlyRun", TARGET));
     assert.equal(refusal?.code, "RUN_LIMIT_REACHED");
+  });
+
+  it("gives the refusal that the README shows", async () => {
+    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const blocks = Array.from(readme.matchAll(/```json\n(.*?)```/gs), ([, json]) => json ?? "");
+    const example = JSON.parse(blocks.find((json) => json.includes("POLICY_DENIED")) ?? "null");
+    const { port, calls } = createFakeGitHub();
+    const listRecentRuns = async () => [4001, 4002].map((id) => ({ id, status: "in_progress" }));
+    const { gate } = openGate({
+      config: { ...CONFIG, draftPrRun: { workflow: TEST_WORKFLOW, maxActivePerRepository: 2 } },
+      github: { port: { ...port, listRecentRuns }, calls },
+    });
+    const refusal = await gate
+      .authorizeBoundedRun("draftPrRun", TARGET)
+      .then(() => assert.fail("expected a refusal"), formatDiagnosticError);
+    assert.deepEqual(example, refusal);
   });
 
   it("checks only the API reserve for an enabled plain issue", async () => {
