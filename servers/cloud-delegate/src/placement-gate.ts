@@ -277,7 +277,6 @@ export function createPlacementGate(options: {
           apiReserve: config.apiReserve,
           apiBudget,
           facts: config.factsCommand === undefined ? undefined : facts,
-          openChanges: await readOpenChanges(repository, facts),
         }),
       );
     },

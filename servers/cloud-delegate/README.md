@@ -94,7 +94,7 @@ Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepo
 }
 ```
 
-- `changeLimit`: the open pull requests at which new changes stop, or `null` for no declared limit.
+- `changeLimit`: the open pull requests at which draft pull request starts stop, or `null` for no declared limit.
 - `usageAllowance`: `available`, `exhausted` or `unknown`. It matters only for repositories that are not public.
 - `changesAllowed`: `false` refuses draft pull request runs. `null` means not stated, so the cloud decides.
 
@@ -126,7 +126,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 | `NOT_INSTALLED` | The repository does not have the configured workflow | starts |
 | `RUN_LIMIT_REACHED` | `maxActivePerRepository` is reached | starts |
 | `CHANGES_NOT_ALLOWED` | The repository does not allow cloud changes | `start-draft-pr` |
-| `CHANGE_LIMIT_REACHED` | `changeLimit` is reached | `start-draft-pr`, `dispatch`, `delegate` |
+| `CHANGE_LIMIT_REACHED` | `changeLimit` is reached | `start-draft-pr` |
 | `STATE_UNKNOWN` | Something the decision needs could not be read | starts, `dispatch`, `delegate` |
 
 - For a `delegate` that names no workflow and adds no trigger label, only `NOT_ENABLED` and the API reserve apply. Pass a label that starts a workflow with `--trigger-label`, not `--label`, because only trigger labels are checked.
