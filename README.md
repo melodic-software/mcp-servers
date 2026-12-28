@@ -2,6 +2,8 @@
 
 Vendor-agnostic first-party Model Context Protocol (MCP) servers, a shared SEP-2640 skills loader, and multi-harness registration adapters.
 
+Repository terms are defined in the [glossary](GLOSSARY.md).
+
 ## Servers
 
 ### `@melodic-software/sql-server-mcp` (`servers/sql-server`)

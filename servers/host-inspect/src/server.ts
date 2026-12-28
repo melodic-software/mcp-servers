@@ -23,7 +23,13 @@ import { probeHostHygiene } from "./probes/hygiene.ts";
 import { DEFAULT_SYSTEMD_UNIT_TYPES, SYSTEMD_UNIT_TYPES } from "./probes/hygiene-scripts.ts";
 import { probeActiveProcesses } from "./probes/processes.ts";
 import { execFailed, runPowerShellProbe } from "./probes/shell-exec.ts";
-import { DEFAULT_MAX_REPOS, MAX_REPOS_LIMIT, probeGitWorkspaces } from "./probes/workspaces.ts";
+import {
+  DEFAULT_MAX_DIRTY_PATHS,
+  DEFAULT_MAX_REPOS,
+  MAX_DIRTY_PATHS,
+  MAX_REPOS_LIMIT,
+  probeGitWorkspaces,
+} from "./probes/workspaces.ts";
 
 export const SERVER_NAME = "host-inspect-mcp";
 export const SERVER_VERSION = "0.1.0";
@@ -277,13 +283,34 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
               .describe(
                 `Maximum repositories to inspect per target (default: ${DEFAULT_MAX_REPOS}).`,
               ),
+            includeDirtyPaths: z
+              .boolean()
+              .optional()
+              .describe(
+                "When true, adds repo-relative dirtyPaths (never contents) and dirtyPathsTruncated to each inspected repository (default: false).",
+              ),
+            maxDirtyPaths: z
+              .number()
+              .int()
+              .min(1)
+              .max(MAX_DIRTY_PATHS)
+              .optional()
+              .describe(
+                `Maximum dirty paths per repository when includeDirtyPaths is true (default: ${DEFAULT_MAX_DIRTY_PATHS}).`,
+              ),
           },
           outputSchema: WORKSPACE_RESULTS_OUTPUT_SCHEMA,
           annotations: READ_ONLY_ANNOTATIONS,
         },
-        ({ target, includeClean, maxRepos }) =>
+        ({ target, includeClean, maxRepos, includeDirtyPaths, maxDirtyPaths }) =>
           probeTargets(target, (item) =>
-            probeGitWorkspaces(item, { exec, includeClean, maxRepos }),
+            probeGitWorkspaces(item, {
+              exec,
+              includeClean,
+              maxRepos,
+              includeDirtyPaths,
+              maxDirtyPaths,
+            }),
           ),
       );
 

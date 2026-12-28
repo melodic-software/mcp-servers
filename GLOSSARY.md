@@ -4,10 +4,6 @@ Repository-level terms for `melodic-software/mcp-servers`, following [glossaries
 
 ## Terms
 
-### Allowlist
-
-An explicit, fail-closed list of permitted targets (repositories, workflows, hosts, environments, or databases) configured outside the repository; anything not listed is refused before execution.
-
 ### Bounded run
 
 A cloud run whose mode comes from a closed set of server-fixed non-mutating or draft constants, so neither the caller nor the configuration can supply arbitrary modes. A **read-only run** reports findings and changes nothing; when the operator explicitly opts in to a fixed report-only **verify** mode (`readonlyRun.verifyMode`), the caller may request sandboxed test execution that still returns only artifacts and makes no remote mutations. A **draft pull request run** proposes a change as a draft. The operator's workflow enforces the mode.
@@ -22,11 +18,7 @@ A specification of how a harness connects to an MCP server, whether it requires 
 
 ### Harness
 
-An AI coding tool or MCP host client (`claude-code`, `codex`, `antigravity`, or generic `json`) that launches registered MCP servers and mediates user approval.
-
-### Port
-
-An injectable boundary interface (`ExecPort`, `FsPort`, `EnvPort`, `GitHubPort`, `ConsolePort`) separating pure domain logic from process execution, filesystem I/O, environment reads, and network transports.
+An AI coding tool or MCP host client (`claude-code`, `codex`, `antigravity`, or generic `json`) that launches registered MCP servers and mediates user approval. This differs from the organization term [harness](https://github.com/melodic-software/standards/blob/main/standards/process/automation-glossary.md#harness), an agent CLI runtime that runs a Stage.
 
 ### Registration
 
@@ -38,7 +30,7 @@ An instruction-only Markdown bundle served as read-only `skill://` resources and
 
 ### Target
 
-A named destination governed by an **Allowlist** — a remote host in `host-inspect`, a repository in `cloud-delegate`, or a database environment in `sql-server`.
+A named destination governed by an explicit, fail-closed allowlist — a remote host in `host-inspect`, a repository in `cloud-delegate`, or a database environment in `sql-server`.
 
 ### Wrapper
 

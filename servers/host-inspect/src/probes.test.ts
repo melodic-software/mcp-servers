@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -767,6 +767,154 @@ describe("probeGitWorkspaces", () => {
         truncCalls.some((c) => c.args.includes("status")),
         false,
       );
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("probeGitWorkspaces dirty paths", () => {
+  const byName = (a: string, b: string) => a.localeCompare(b);
+  const PORCELAIN_HASH = "0".repeat(40);
+  const ordinary = (path: string) =>
+    `1 .M N... 100644 100644 100644 ${PORCELAIN_HASH} ${PORCELAIN_HASH} ${path}`;
+  const porcelain = [
+    "# branch.head main",
+    ordinary("src/with space.ts"),
+    `2 R. N... 100644 100644 100644 ${PORCELAIN_HASH} ${PORCELAIN_HASH} R100 new name.ts\told name.ts`,
+    `u UU N... 100644 100644 100644 100644 ${PORCELAIN_HASH} ${PORCELAIN_HASH} ${PORCELAIN_HASH} conflict file.ts`,
+    "? untracked file.txt",
+    '? "notes-\\303\\251 \\"quoted\\".txt"',
+  ].join("\n");
+  const expectedPaths = [
+    "src/with space.ts",
+    "new name.ts",
+    "conflict file.ts",
+    "untracked file.txt",
+    'notes-\u00e9 "quoted".txt',
+  ];
+
+  async function probeLocal(options: Parameters<typeof probeGitWorkspaces>[1]) {
+    const tmpRoot = mkdtempSync(join(os.tmpdir(), "host-inspect-dirty-mock-"));
+    try {
+      execFileSync("git", ["init", "-q", join(tmpRoot, "repo")]);
+      const { port, calls } = mockExec((call) =>
+        okResult(call.args.includes("status") ? porcelain : ""),
+      );
+      const result = await probeGitWorkspaces(
+        {
+          name: "local-dirty",
+          transport: "local",
+          sshCommand: "ssh",
+          os: "linux",
+          reposRoot: tmpRoot,
+          worktreeRoots: [],
+          timeoutMs: 5000,
+        },
+        { ...options, exec: port },
+      );
+      return { workspace: result.workspaces[0], calls };
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }
+
+  it("parses ordinary, rename, unmerged, untracked, spaced and quoted local paths", async () => {
+    const { workspace, calls } = await probeLocal({ includeDirtyPaths: true });
+    assert.equal(workspace?.dirtyCount, 5);
+    assert.deepEqual(workspace?.dirtyPaths, expectedPaths);
+    assert.equal(workspace?.dirtyPathsTruncated, false);
+    assert.equal(calls.filter((c) => c.args.includes("status")).length, 1);
+  });
+
+  it("truncates local dirty paths at maxDirtyPaths and clamps values below 1", async () => {
+    const capped = await probeLocal({ includeDirtyPaths: true, maxDirtyPaths: 2 });
+    assert.deepEqual(capped.workspace?.dirtyPaths, expectedPaths.slice(0, 2));
+    assert.equal(capped.workspace?.dirtyPathsTruncated, true);
+    const clamped = await probeLocal({ includeDirtyPaths: true, maxDirtyPaths: 0 });
+    assert.deepEqual(clamped.workspace?.dirtyPaths, expectedPaths.slice(0, 1));
+  });
+
+  it("adds no dirty-path keys by default", async () => {
+    const { workspace } = await probeLocal({ maxDirtyPaths: 2 });
+    assert.equal(workspace?.dirtyCount, 5);
+    assert.ok(workspace !== undefined && !("dirtyPaths" in workspace));
+    assert.ok(workspace !== undefined && !("dirtyPathsTruncated" in workspace));
+  });
+
+  it("reports the same dirty paths locally and from the generated POSIX scripts", async () => {
+    const tmpRoot = mkdtempSync(join(os.tmpdir(), "host-inspect-dirty-e2e-"));
+    const fakeGlobalCfg = join(tmpRoot, "empty.gitconfig");
+    writeFileSync(fakeGlobalCfg, "", "utf8");
+    const gitEnv = isolatedGitEnv(fakeGlobalCfg);
+    const env = {
+      ...process.env,
+      ...gitEnv,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    };
+
+    try {
+      const reposDir = join(tmpRoot, "repos");
+      const repo = join(reposDir, "dirty repo");
+      git(env, "init", "-q", "-b", "main", repo);
+      const write = (name: string, text: string) => writeFileSync(join(repo, name), text, "utf8");
+      const commit = (message: string) => {
+        git(env, "-C", repo, "add", "-A");
+        git(env, "-C", repo, "commit", "-q", "-m", message);
+      };
+      write("conflict file.txt", "base\n");
+      write("old name.txt", "rename me\n");
+      commit("base");
+      git(env, "-C", repo, "checkout", "-q", "-b", "other");
+      write("conflict file.txt", "other\n");
+      commit("other");
+      git(env, "-C", repo, "checkout", "-q", "main");
+      write("conflict file.txt", "main\n");
+      commit("main");
+      assert.throws(() =>
+        execFileSync("git", ["-C", repo, "merge", "-q", "other"], { env, stdio: "ignore" }),
+      );
+      renameSync(join(repo, "old name.txt"), join(repo, "new name.txt"));
+      git(env, "-C", repo, "add", "old name.txt", "new name.txt");
+      write("untracked notes-\u00e9.txt", "x\n");
+
+      const localExec = execWithEnv(gitEnv);
+      const sshLoopbackExec: ExecPort = {
+        execFile: (_file, args, options) =>
+          localExec.execFile("sh", ["-c", args.at(-1) ?? ""], options),
+      };
+      const base = {
+        sshCommand: "ssh",
+        os: "linux",
+        reposRoot: reposDir,
+        worktreeRoots: [],
+        timeoutMs: 5000,
+      } as const;
+
+      for (const allowCrossUserGitRepos of [false, true]) {
+        for (const maxDirtyPaths of [2, 25]) {
+          const options = { includeDirtyPaths: true, maxDirtyPaths };
+          const localRes = await probeGitWorkspaces(
+            { ...base, name: "local", transport: "local", allowCrossUserGitRepos },
+            { ...options, exec: localExec },
+          );
+          const remoteRes = await probeGitWorkspaces(
+            { ...base, name: "remote", transport: "ssh", sshHost: "loop", allowCrossUserGitRepos },
+            { ...options, exec: sshLoopbackExec },
+          );
+          const paths = ["conflict file.txt", "new name.txt", "untracked notes-\u00e9.txt"];
+          const actual = localRes.workspaces[0]?.dirtyPaths ?? [];
+          assert.deepEqual(
+            [...actual].sort(byName),
+            (maxDirtyPaths === 2 ? paths.slice(0, 2) : [...paths]).sort(byName),
+          );
+          assert.equal(localRes.workspaces[0]?.dirtyPathsTruncated, maxDirtyPaths === 2);
+          assert.deepEqual(remoteRes.workspaces, localRes.workspaces);
+        }
+      }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }

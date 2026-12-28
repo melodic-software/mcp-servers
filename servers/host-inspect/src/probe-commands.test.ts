@@ -484,3 +484,68 @@ describe("probe results", () => {
     assert.ok((calls[3]?.[6] ?? "").includes("base64 -d | sh -s -- '/srv/repos'"));
   });
 });
+
+describe("workspace dirty-path emission", () => {
+  const posixScript = (command: string) =>
+    Buffer.from(command.split(" ")[2] ?? "", "base64").toString("utf8");
+  const variants = [
+    { os: "linux", decode: posixScript, cap: (n: number) => `if(dc<=${n})` },
+    { os: "windows", decode: decodePowerShell, cap: (n: number) => `if ($dc -le ${n})` },
+  ] as const;
+
+  for (const { os, decode, cap } of variants) {
+    for (const allowCrossUserGitRepos of [false, true]) {
+      it(`emits capped ${os} dirty paths only on request (cross-user: ${allowCrossUserGitRepos})`, async () => {
+        const target = { ...sshTarget(os), allowCrossUserGitRepos };
+        const { exec, lastArg } = recordingExec();
+
+        await probeGitWorkspaces(target, { exec, maxDirtyPaths: 7 });
+        assert.ok(!decode(lastArg()).includes("===DIRTY==="));
+
+        await probeGitWorkspaces(target, { exec, includeDirtyPaths: true });
+        assert.ok(decode(lastArg()).includes("===DIRTY==="));
+        assert.ok(decode(lastArg()).includes(cap(25)));
+
+        await probeGitWorkspaces(target, { exec, includeDirtyPaths: true, maxDirtyPaths: 1000 });
+        assert.ok(decode(lastArg()).includes(cap(100)));
+        if (os === "windows") {
+          assert.ok(decode(lastArg()).includes("-c core.quotePath=true"));
+          assert.ok(
+            lastArg().length < 8191,
+            `SSH Windows command with includeDirtyPaths exceeded 8191 chars (${lastArg().length})`,
+          );
+        }
+      });
+    }
+  }
+
+  it("attaches dirty lines to their repository and re-applies the cap", async () => {
+    const stdout = [
+      "===DIRTY===\t/srv/a\t? one file.txt",
+      "===DIRTY===\t/srv/b\t? other.txt",
+      "===DIRTY===\t/srv/a\t? two.txt",
+      "===DIRTY===\t/srv/a\t? three.txt",
+      "===REPO===\t/srv/a\t0\tok\tmain\t\t0\t0\t3\t0",
+      "===REPO===\t/srv/b\t0\tok\tmain\t\t0\t0\t1\t0",
+      "===REPO===\t/srv/c\t0\texit-128\t\t\t0\t0\t0\t",
+    ].join("\n");
+    const { exec } = recordingExec({ stdout });
+
+    const result = await probeGitWorkspaces(sshTarget("linux"), {
+      exec,
+      includeDirtyPaths: true,
+      maxDirtyPaths: 2,
+    });
+    assert.deepEqual(
+      result.workspaces.map((w) => [w.path, w.dirtyPaths, w.dirtyPathsTruncated]),
+      [
+        ["/srv/a", ["one file.txt", "two.txt"], true],
+        ["/srv/b", ["other.txt"], false],
+        ["/srv/c", undefined, undefined],
+      ],
+    );
+
+    const off = await probeGitWorkspaces(sshTarget("linux"), { exec });
+    assert.ok(off.workspaces.every((w) => !("dirtyPaths" in w) && !("dirtyPathsTruncated" in w)));
+  });
+});
