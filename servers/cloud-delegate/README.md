@@ -5,10 +5,10 @@ Harness-, agent-, and model-agnostic cloud delegation capability exposed as both
 ## Design
 
 - **Single-source core (`src/core.ts`):** enforces explicit repository and workflow allowlists, loopback-only console URLs, native GitHub Sub-Issue linking, paginated workflow run job/artifact reads, unified Issue/PR/Run artifact discovery, and waiting without a caller-side loop (see [Waiting](#waiting)).
-- **Thin JSON CLI (`cloud-delegate`):** emits structured JSON to stdout, structured `{ code, error, hint, reasons }` diagnostics to stderr, distinct exit codes (`0` OK, `1` runtime/policy error, `2` usage error, `124` `--fail-on-timeout`, `130` aborted via `SIGINT`/`SIGTERM`), and `--version`.
+- **Thin JSON CLI (`cloud-delegate`):** emits structured JSON to stdout (`campaign-status` prints text unless you add `--json`), structured `{ code, error, hint, reasons }` diagnostics to stderr, distinct exit codes (`0` OK, `1` runtime/policy error, `2` usage error, `124` `--fail-on-timeout`, `130` aborted via `SIGINT`/`SIGTERM`), and `--version`.
 - **Thin MCP server (`cloud-delegate-mcp`):** wraps the same core with zero duplicated logic, fail-fast startup config validation, request cancellation forwarding, and bundles the `cloud-delegation` SEP-2640 skill via `@melodic-software/mcp-skills/sdk`.
 - **Read-only by default (ADR 0003):**
-  - Default mode exposes 6 read-only tools: `list_cloud_targets`, `describe_cloud_target`, `get_cloud_status`, `await_cloud_event`, `list_cloud_artifacts`, `fetch_cloud_artifact`.
+  - Default mode exposes 7 read-only tools: `list_cloud_targets`, `describe_cloud_target`, `get_cloud_status`, `get_campaign_status`, `await_cloud_event`, `list_cloud_artifacts`, `fetch_cloud_artifact`.
   - `start_readonly_cloud_run` and `start_draft_pr_cloud_run` appear only when the config enables them (see [Starting runs](#starting-runs)).
   - Workflow/issue mutation (`dispatch_cloud_workflow`, `delegate_cloud_issue`, `cancel_cloud_run`, and the CLI commands `dispatch`, `delegate`, `cancel`) requires explicit `--allow-dispatch` or `CLOUD_DELEGATE_DISPATCH_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DISPATCH=true` also accepted).
   - Irreversible run deletion (`delete_cloud_run` and the CLI command `delete`, which permanently destroy run logs and artifacts) is separated behind explicit `--allow-delete` or `CLOUD_DELEGATE_DELETE_ENABLED=true` (legacy alias `CLOUD_DELEGATE_ALLOW_DELETE=true` also accepted). The CLI also needs `--confirm`.
@@ -43,7 +43,8 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
   "draftPrRun": { "workflow": "on-ad-hoc-agent.yml", "capability": "custom", "maxActivePerRepository": 1 },
   "factsCommand": ["my-facts-command", "--repo"],
   "apiReserve": 500,
-  "publicStartsEnabled": false
+  "publicStartsEnabled": false,
+  "campaignExclusionLabels": ["session-owned"]
 }
 ```
 
@@ -51,6 +52,7 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
 - `allowedWorkflows` defaults to `[]` (fail-closed) when omitted or set to `[]`, gating explicit workflow dispatches (`dispatch` and `delegate --workflow`). `delegate --trigger-label` applies repository labels to the created issue. `allowedWorkflows` does not cover them, but the rules in [Refusals](#refusals) do.
 - `consoleUrl` is optional and restricted to loopback origins (`127.0.0.1`, `localhost`, `[::1]`) with no embedded credentials. When configured, workflow dispatch, run cancellation/deletion, and run artifact media route through the local console API with automatic CSRF token negotiation; otherwise operations run directly through `gh`.
 - `readonlyRun`, `draftPrRun`, `factsCommand`, `apiReserve` and `publicStartsEnabled` are described under [Starting runs](#starting-runs).
+- `campaignExclusionLabels` is described under [Campaign status](#campaign-status).
 - An unknown top-level key gives a warning on stderr. An unknown key inside `readonlyRun` or `draftPrRun` is an error.
 - The MCP server reads the config once, at startup. Restart it after a change. The CLI reads it on every call.
 - When no config file exists at the default path, the server starts cleanly with an empty allowlist (all repo-scoped calls fail closed). If an explicit `CLOUD_DELEGATE_CONFIG` or `--config` path is missing or invalid, startup fails immediately.
@@ -140,6 +142,29 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 - For `start-draft-pr`, `changeLimit` also counts the unfinished draft pull request runs that this server started. Such a run takes two places from when it opens its pull request until it ends.
 - These limits hold only within one server process. Starts from other processes and machines, including separate CLI calls, can still pass them together, in any number. The limit across them is a `concurrency` group in your workflow.
 
+## Campaign status
+
+`get_campaign_status` (`cloud-delegate campaign-status`) reads a parent issue and sorts its direct sub-issues into four groups. It only reads, so every harness can use it. The CLI prints a summary by default. Add `--json` for the same structured result as MCP.
+
+| Group | Contains |
+| --- | --- |
+| `done` | Closed issues |
+| `inFlight` | Open issues with an exclusion label, an active run, or a linked pull request that is open or cannot be read. `blockedBy` says what they still wait for |
+| `blocked` | Other open issues that wait for an open issue, belong to a dependency cycle, depend on an issue that cannot be read, or are in a repository outside the allowlist |
+| `readyToStart` | All other open issues. `openDependents` lists the open issues that wait for each one |
+
+Each group keeps the order of the parent issue. Each blocked or in-flight issue lists every reason that applies.
+
+- **Exclusion labels:** `campaignExclusionLabels` lists the labels that mean someone already works on an issue. The default is `["session-owned"]`. Your list replaces the default, and `[]` turns the check off.
+- **Cycles:** `dependencyCycles` names the members of each cycle among the sub-issues. A cycle blocks its open members even if another member is closed. A cycle that runs through an issue outside the campaign is not named, but its open issues still block.
+- **Other repositories:** the parent must be in the allowlist. An open sub-issue outside it is always `blocked` or `inFlight`. The reader uses only what the parent returns for that issue and refuses any follow-up reads there.
+- **Active runs:** the reader matches runs by a linked branch in the issue's repository, an exact title match for issue events, or an issue reference in a dispatched run's name, as in `run-name: "Implement #42"`. These matches are estimates.
+- **`unattributedRuns`:** active runs of your configured workflows that match no open sub-issue. One of them may already work on a ready issue, so check them before you start it.
+- **`unreadableSubIssueCount`:** sub-issues that GitHub counts but does not show to your account.
+- **Hidden issues:** GitHub can also leave out an issue that your account cannot see without counting it. An issue that waits for such an issue looks ready, so use an account that can read every repository in the campaign.
+
+The reader checks page totals against distinct records and compares dependency and sub-issue counts with GitHub's summaries. Missing blockers keep the issue blocked. Missing linked pull requests keep it in flight. Partial GraphQL errors, inconsistent pages and incomplete labels, dependents, branches or run lists fail the call. The reader also stops after 100 pages per connection or at [GitHub's filtered run limit](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository).
+
 ## Waiting
 
 `await_cloud_event` and `cloud-delegate await` accept pull requests and workflow runs. Issues are refused, because no source reports their changes.
@@ -163,6 +188,7 @@ cloud-delegate start-draft-pr --repo acme/demo-app --task "Fix the broken links 
 cloud-delegate dispatch --allow-dispatch --repo acme/demo-app --workflow on-ad-hoc-agent.yml --input task="Audit dependencies"
 cloud-delegate delegate --allow-dispatch --repo acme/demo-app --parent 42 --title "Audit build graph" --body-file - --trigger-label run-agent --workflow on-ad-hoc-agent.yml --issue-number-key issue-number
 cloud-delegate delegate --allow-dispatch --repo acme/demo-app --title "Draft tracker" --body "Track follow-ups" --no-issue-number-input
+cloud-delegate campaign-status --repo acme/demo-app --issue 42 --json
 cloud-delegate await --repo acme/demo-app --kind run --id 987654321 --timeout 600 --no-status --fail-on-timeout
 cloud-delegate artifacts --repo acme/demo-app --kind issue --id 42
 cloud-delegate fetch-artifact --repo acme/demo-app --kind issue --id 42 --artifact 1 --max-chars 50000

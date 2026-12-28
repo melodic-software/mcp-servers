@@ -162,6 +162,12 @@ describe("settings for starting runs", () => {
     assert.equal(parsed.apiReserve, 500);
     assert.equal(parse({ apiReserve: 0 }).apiReserve, 0);
     assert.throws(() => parse({ apiReserve: -1 }), isInvalid(/apiReserve/));
+    assert.deepEqual(parse({}).campaignExclusionLabels, ["session-owned"]);
+    assert.deepEqual(parse({ campaignExclusionLabels: [] }).campaignExclusionLabels, []);
+    assert.throws(
+      () => parse({ campaignExclusionLabels: [" "] }),
+      isInvalid(/campaignExclusionLabels/),
+    );
   });
 
   it("keeps starts on public repositories off unless the setting is true", () => {

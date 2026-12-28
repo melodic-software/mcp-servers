@@ -3,6 +3,7 @@ import { constants } from "node:http2";
 import { DEFAULT_RUN_CHECK_INTERVAL_SECONDS, MAX_COUNTED_RUNS } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import { createGhArtifactReader } from "./gh-artifact-reader.ts";
+import { createGhCampaignReader } from "./gh-campaign-reader.ts";
 import { createGhChangeWaiter } from "./gh-change-waiter.ts";
 import {
   asNumber,
@@ -356,6 +357,7 @@ export function createGhGitHubPort(options: {
     },
 
     ...createGhArtifactReader(runner),
+    ...createGhCampaignReader(runner),
     ...createGhChangeWaiter(runner, {
       runCheckIntervalSeconds:
         options.runCheckIntervalSeconds ?? DEFAULT_RUN_CHECK_INTERVAL_SECONDS,

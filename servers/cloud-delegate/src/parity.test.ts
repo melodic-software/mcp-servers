@@ -6,6 +6,12 @@ import { fileURLToPath } from "node:url";
 import { HELP_TEXT, runCli } from "./cli.ts";
 import type { ResolvedCloudDelegateConfig } from "./config.ts";
 import {
+  campaignIssue,
+  campaignSnapshot,
+  linkedIssue,
+  TEST_PARENT_NUMBER,
+} from "./test-support/campaign.ts";
+import {
   STARTED_RUN,
   TEST_CONFIG,
   TEST_CONTEXT_REPOSITORY,
@@ -225,6 +231,60 @@ describe("refusals over MCP and the CLI", () => {
   });
 });
 
+describe("campaign status over MCP and the CLI", () => {
+  const scenario: Scenario = {
+    name: "campaign status",
+    state: {
+      campaign: campaignSnapshot([
+        campaignIssue(11),
+        campaignIssue(12, { blockedBy: [linkedIssue(11)] }),
+        campaignIssue(13),
+        campaignIssue(14, { state: "CLOSED" }),
+      ]),
+      issuesWithRun: [13],
+    },
+    tool: "get_campaign_status",
+    input: { repository: TEST_REPOSITORY, issueNumber: TEST_PARENT_NUMBER },
+    argv: [
+      "campaign-status",
+      "--repo",
+      TEST_REPOSITORY,
+      "--issue",
+      String(TEST_PARENT_NUMBER),
+      "--json",
+    ],
+    expected: [],
+  };
+
+  it("gives the same answer and only reads", async () => {
+    const overMcp = await callOverMcp(scenario);
+    const overCli = await callOverCli(scenario);
+    assert.deepEqual(overCli, overMcp);
+    assert.equal(overCli.failed, false);
+    const groups = overCli.answer as unknown as Record<string, { readonly number: number }[]>;
+    assert.deepEqual(
+      ["readyToStart", "blocked", "inFlight", "done"].map((group) => groups[group]?.[0]?.number),
+      [11, 12, 13, 14],
+    );
+    assert.deepEqual(overCli.calls, [
+      `gh.campaign:${TEST_REPOSITORY}#${TEST_PARENT_NUMBER}`,
+      `gh.activeRuns:${TEST_REPOSITORY}`,
+    ]);
+  });
+
+  it("refuses a parent outside the allowlist before any read", async () => {
+    const outside: Scenario = {
+      ...scenario,
+      input: { repository: "acme/unlisted", issueNumber: 1 },
+      argv: ["campaign-status", "--repo", "acme/unlisted", "--issue", "1"],
+    };
+    const overMcp = await callOverMcp(outside);
+    assert.deepEqual(await callOverCli(outside), overMcp);
+    assert.equal(overMcp.answer.code, "ALLOWLIST_DENIED");
+    assert.deepEqual(overMcp.calls, []);
+  });
+});
+
 describe("accepted starts over MCP and the CLI", () => {
   const starts = [
     { tool: "start_readonly_cloud_run", command: "start-readonly", mode: "readonly" },
@@ -279,6 +339,8 @@ describe("cloud-delegate CLI, MCP schema, and README parity", () => {
       "--task",
       "--allow-dispatch",
       "--allow-delete",
+      "campaign-status",
+      "--json",
     ]) {
       assert.ok(HELP_TEXT.includes(flag), `HELP_TEXT missing ${flag}`);
       assert.ok(readme.includes(flag), `README.md missing ${flag}`);
