@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { inflateRawSync } from "node:zlib";
 
 import type { TargetConfig } from "./config.ts";
@@ -262,7 +262,256 @@ describe("probeActiveProcesses", () => {
   });
 });
 
+const PWSH_BINARY = "pwsh";
+
+function workspaceFixture(t: TestContext, transport: TargetConfig["transport"]) {
+  const root = mkdtempSync(join(os.tmpdir(), "host-inspect-workspaces-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const gitEnv = isolatedGitEnv(join(root, "empty.gitconfig"));
+  const env = { ...process.env, ...gitEnv };
+  const local = execWithEnv(gitEnv);
+  const exec: ExecPort =
+    transport === "ssh"
+      ? { execFile: (_file, args, opts) => local.execFile("sh", ["-c", args.at(-1) ?? ""], opts) }
+      : local;
+  const target: TargetConfig = {
+    ...LINUX_SSH_TARGET,
+    transport,
+    os: transport === "wsl-interop" ? "windows" : "linux",
+    powershellCommand: PWSH_BINARY,
+    timeoutMs: 15_000,
+    reposRoot: join(root, "repos"),
+    worktreeRoots: [],
+  };
+  function init(name: string): string {
+    const repo = join(root, name);
+    git(env, "init", "-q", "-b", "main", repo);
+    return repo;
+  }
+  function committedRepo(name: string): string {
+    const repo = init(name);
+    writeFileSync(join(repo, "tracked"), "example\n");
+    git(env, "-C", repo, "add", "tracked");
+    git(
+      env,
+      "-C",
+      repo,
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-qm",
+      "init",
+    );
+    return repo;
+  }
+  return { root, env, target, exec, init, committedRepo };
+}
+
 describe("probeGitWorkspaces", () => {
+  const pwshError = spawnSync(PWSH_BINARY, ["--version"], {
+    timeout: WINDOWS_SSH_TARGET.timeoutMs,
+  }).error;
+  for (const transport of ["local", "ssh", "wsl-interop"] as const) {
+    const skip =
+      transport === "wsl-interop" &&
+      (pwshError as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
+    for (const overflow of [false, true]) {
+      it(`${transport} reports truncated=${overflow} at maxRepos${overflow ? " + 1" : ""}`, {
+        skip,
+      }, async (t) => {
+        const { target, exec, init } = workspaceFixture(t, transport);
+        const first = init("repos/one");
+        const second = init("repos/two");
+        const worktreeRoots = [first];
+        if (overflow) worktreeRoots.push(init("extra"));
+
+        const result = await probeGitWorkspaces(
+          { ...target, worktreeRoots },
+          { exec, includeClean: true, maxRepos: 2 },
+        );
+        assert.equal(result.online, true, result.error);
+        assert.equal(result.scannedCount, 2);
+        assert.equal(result.failedCount, 0);
+        assert.deepEqual(
+          result.workspaces.map((ws) => ws.path),
+          [first, second],
+        );
+        assert.equal(result.truncated, overflow);
+        assert.equal(result.partial, overflow ? true : undefined);
+      });
+    }
+
+    for (const name of ["dup", "dup/one"]) {
+      it(`${transport} counts /dup and /${name}/ only once at the limit`, { skip }, async (t) => {
+        const { root, target, exec, init } = workspaceFixture(t, transport);
+        const repo = init(name);
+        const result = await probeGitWorkspaces(
+          { ...target, reposRoot: join(root, "dup"), worktreeRoots: [`${repo}/`] },
+          { exec, includeClean: true, maxRepos: 1 },
+        );
+        assert.equal(result.online, true, result.error);
+        assert.deepEqual(
+          result.workspaces.map((ws) => ws.path),
+          [repo],
+        );
+        assert.equal(result.truncated, false);
+        assert.equal(result.partial, undefined);
+      });
+    }
+
+    it(`${transport} detects overflow before filtering clean cross-user checkouts`, {
+      skip,
+    }, async (t) => {
+      const { target, exec, init } = workspaceFixture(t, transport);
+      init("repos/one");
+      init("repos/two");
+      const result = await probeGitWorkspaces(
+        { ...target, allowCrossUserGitRepos: true },
+        { exec, maxRepos: 1 },
+      );
+      assert.equal(result.scannedCount, 1);
+      assert.deepEqual(result.workspaces, []);
+      assert.equal(result.truncated, true);
+      assert.equal(result.partial, true);
+    });
+
+    it(`${transport} diagnoses core.bare=true only for a broken checkout`, { skip }, async (t) => {
+      const { root, env, target, exec, committedRepo } = workspaceFixture(t, transport);
+      const checkout = committedRepo("repos/checkout");
+      const origin = join(root, "repos/origin.git");
+      const corrupt = join(root, "repos/corrupt");
+      git(env, "clone", "-q", "--bare", checkout, origin);
+      git(env, "-C", origin, "worktree", "add", "-q", corrupt, "main");
+      writeFileSync(join(origin, "worktrees", "corrupt", "index"), "invalid");
+      git(env, "-C", checkout, "config", "--local", "core.bare", "true");
+
+      const result = await probeGitWorkspaces(target, { exec });
+      assert.equal(result.online, true, result.error);
+      assert.equal(result.scannedCount, 2);
+      assert.equal(result.failedCount, 2);
+      const [broken, unrelated] = result.workspaces;
+      assert.equal(unrelated?.path, corrupt);
+      assert.equal(unrelated.isWorktree, true);
+      assert.ok(unrelated.error);
+      assert.doesNotMatch(unrelated.error, /core\.bare/);
+      assert.equal(broken?.path, checkout);
+      assert.match(
+        broken.error ?? "",
+        /core\.bare=true.*if .*working tree.*git -C <repo> config --local core\.bare false/i,
+      );
+    });
+
+    it(`${transport} avoids checkout advice for bare hubs with a gitfile or .git directory`, {
+      skip,
+    }, async (t) => {
+      const { root, env, target, exec, committedRepo } = workspaceFixture(t, transport);
+      const source = committedRepo("source");
+      const pointer = join(root, "repos/pointer");
+      const direct = join(root, "repos/direct");
+      const directoryIndex = join(root, "repos/directory-index");
+      git(env, "clone", "-q", "--bare", source, join(pointer, ".bare"));
+      writeFileSync(join(pointer, ".git"), "gitdir: ./.bare\n");
+      git(env, "clone", "-q", "--bare", source, join(direct, ".git"));
+      git(env, "clone", "-q", "--bare", source, join(directoryIndex, ".git"));
+      mkdirSync(join(directoryIndex, ".git/index"));
+
+      for (const allowCrossUserGitRepos of [false, true]) {
+        const result = await probeGitWorkspaces(
+          { ...target, allowCrossUserGitRepos },
+          { exec, includeClean: true },
+        );
+        assert.equal(result.online, true, result.error);
+        assert.deepEqual(
+          result.workspaces.map((ws) => ws.path),
+          [direct, directoryIndex, pointer],
+        );
+        for (const ws of result.workspaces) {
+          assert.doesNotMatch(ws.error ?? "", /core\.bare|bare-checkout/);
+        }
+      }
+    });
+
+    for (const allowCrossUserGitRepos of [false, true]) {
+      it(`${transport} preserves the origin and diagnoses the effective bare scope (cross-user=${allowCrossUserGitRepos})`, {
+        skip,
+      }, async (t) => {
+        const { root, env, target, exec, committedRepo } = workspaceFixture(t, transport);
+        const local = committedRepo("repos/local checkout");
+        const worktree = committedRepo("repos/worktree");
+        const scopedLink = join(root, "repos/worktree-linked");
+        const hub = join(root, "hub.git");
+        const linked = join(root, "repos/linked");
+        git(env, "clone", "-q", "--bare", local, hub);
+        git(env, "-C", hub, "worktree", "add", "-q", linked, "main");
+        for (const repo of [local, worktree]) {
+          git(env, "-C", repo, "remote", "add", "origin", "https://example.test/acme/widget.git");
+        }
+        git(env, "-C", local, "config", "--local", "core.bare", "true");
+        git(env, "-C", worktree, "config", "extensions.worktreeConfig", "true");
+        git(env, "-C", worktree, "worktree", "add", "-q", "-b", "topic", scopedLink);
+        git(env, "-C", worktree, "config", "--worktree", "core.bare", "true");
+        git(env, "-C", scopedLink, "config", "--worktree", "core.bare", "true");
+
+        const result = await probeGitWorkspaces(
+          { ...target, allowCrossUserGitRepos },
+          { exec, includeClean: true },
+        );
+        assert.equal(result.online, true, result.error);
+        assert.equal(result.scannedCount, 4);
+        const [healthy, brokenLocal, brokenWorktree, brokenLink] = result.workspaces;
+        assert.equal(healthy?.path, linked);
+        assert.equal(healthy.branch, "main", healthy.error);
+        assert.equal(brokenLocal?.repoSlug, "acme/widget");
+        assert.match(brokenLocal.error ?? "", /config --local core\.bare false/);
+        assert.equal(brokenWorktree?.repoSlug, "acme/widget");
+        assert.match(brokenWorktree.error ?? "", /config --worktree core\.bare false/);
+        assert.equal(brokenLink?.path, scopedLink);
+        assert.equal(brokenLink.isWorktree, true);
+        assert.match(brokenLink.error ?? "", /config --worktree core\.bare false/);
+        assert.equal(result.failedCount, 3);
+      });
+    }
+  }
+
+  it("retains PowerShell truncation if the probe times out before the first Git row", {
+    skip: (pwshError as NodeJS.ErrnoException | undefined)?.code === "ENOENT",
+  }, async (t) => {
+    const { target, exec, init } = workspaceFixture(t, "wsl-interop");
+    init("repos/one");
+    init("repos/two");
+    const firstLineOnly: ExecPort = {
+      async execFile(file, args, options) {
+        const res = await exec.execFile(file, args, options);
+        assert.equal(res.exitCode, 0, res.stderr);
+        return {
+          ...res,
+          stdout: res.stdout.split(/\r?\n/)[0] ?? "",
+          timedOut: true,
+          exitCode: null,
+        };
+      },
+    };
+    const result = await probeGitWorkspaces(target, { exec: firstLineOnly, maxRepos: 1 });
+    assert.equal(result.truncated, true);
+    assert.equal(result.partial, true);
+    assert.equal(result.scannedCount, 0);
+  });
+
+  it("avoids guessing a config scope if a remote bare-checkout row is cut short", async () => {
+    const { port } = mockExec(() => ({
+      ...okResult(
+        "===REPO===\t/srv/repos/flat\t0\tbare-checkout\t\t\t0\t0\t0\t\tacme/widget\twork",
+      ),
+      timedOut: true,
+    }));
+    const result = await probeGitWorkspaces(LINUX_SSH_TARGET, { exec: port });
+    assert.equal(result.partial, true);
+    assert.equal(result.workspaces[0]?.repoSlug, "acme/widget");
+    assert.match(result.workspaces[0]?.error ?? "", /--show-scope --get core\.bare/);
+  });
+
   it("parses remote atomic summary lines, verifies portable POSIX script, and reports partial results on timeout", async () => {
     const { port, calls } = mockExec(() =>
       okResult(
@@ -325,6 +574,7 @@ describe("probeGitWorkspaces", () => {
     const partialRes = await probeGitWorkspaces(LINUX_SSH_TARGET, { exec: partialPort });
     assert.equal(partialRes.online, true);
     assert.equal(partialRes.partial, true);
+    assert.equal(partialRes.truncated, false);
     assert.equal(partialRes.workspaces.length, 1);
   });
 
@@ -355,7 +605,7 @@ describe("probeGitWorkspaces", () => {
     assert.ok(ps.includes("(filter\\.|lfs\\.extension\\.)"));
     assert.ok(ps.includes("-c core.fsmonitor=false"));
     assert.ok(ps.includes("for-each-ref '--format=%(worktreepath)%09%(upstream:track)'"));
-    assert.ok(ps.includes("if ($script:count -ge 25)"));
+    assert.ok(ps.includes("$maxRepos = 25"));
   });
 
   it("executes generated POSIX script end-to-end and matches local results including clean upstream repos", async () => {

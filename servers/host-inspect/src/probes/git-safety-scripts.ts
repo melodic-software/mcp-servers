@@ -349,6 +349,8 @@ function New-CrossUserGitEnv([string]$d) {
       }
       return [pscustomobject]@{
         priv = $priv
+        linked = $isWt
+        config = @($san, $wtSan)
         safeDir = ([IO.Path]::GetFullPath($d).TrimEnd('\\', '/').Replace('\\', '/'))
         objects = $objs.FullName
         index = $(if ($hasIdx) { $idxPath } else { Join-Path $priv 'index' })
