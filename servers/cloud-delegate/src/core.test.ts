@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { buildGitHubResourceUrl, CloudDelegateError, createCloudDelegator } from "./core.ts";
+import { DEFAULT_WAIT_SECONDS } from "./core-types.ts";
 import { toUnsentError } from "./errors.ts";
 import type { ConsolePort, GitHubPort } from "./port-types.ts";
 import { TEST_CONFIG, TEST_REF } from "./test-support/config.ts";
@@ -63,11 +64,19 @@ describe("createCloudDelegator", () => {
     });
     assert.equal(waited.timedOut, false);
     assert.equal(waited.observedBy, "first-read");
-    assert.equal(waited.timeoutSeconds, 300);
+    assert.equal(waited.timeoutSeconds, DEFAULT_WAIT_SECONDS);
     assert.ok(waited.elapsedMs >= 0);
     assert.ok(waited.status !== undefined && "jobs" in waited.status);
     assert.equal(waited.status.jobs[0]?.name, "agent");
     assert.deepEqual(calls, ["gh.watchRun:4001", "gh.runJobs:4001"]);
+  });
+
+  it("ends a wait without timeoutSeconds before common client tool timeouts", async () => {
+    const service = createCloudDelegator({ config: TEST_CONFIG, github: createFakeGitHub().port });
+    const waited = await service.awaitEvent({ repository: "acme/demo-app", kind: "run", id: 4001 });
+    // MCP SDK clients stop a request after 60s, Google Antigravity after 180s.
+    assert.ok(waited.timeoutSeconds < 60, `default wait is ${waited.timeoutSeconds}s`);
+    assert.equal(waited.timedOut, true);
   });
 
   it("returns the last run state without reading jobs when the wait times out", async () => {

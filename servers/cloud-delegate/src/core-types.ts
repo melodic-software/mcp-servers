@@ -28,7 +28,8 @@ export const DEFAULT_REF = "main";
 
 export const MIN_WAIT_SECONDS = 1;
 export const MAX_WAIT_SECONDS = 3_600;
-export const DEFAULT_WAIT_SECONDS = 300;
+/** Under the tool timeouts that clients apply by default, the MCP SDK's 60 seconds included. */
+export const DEFAULT_WAIT_SECONDS = 45;
 export const DEFAULT_ARTIFACT_MAX_CHARS = 50_000;
 
 export const DEFAULT_PR_EVENTS: readonly string[] = Object.freeze([
