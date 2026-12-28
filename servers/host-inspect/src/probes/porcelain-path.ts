@@ -34,7 +34,6 @@ function unquoteGitPath(path: string): string {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** Repo-relative path of a `git status --porcelain=v2` entry line; renames yield the new path. */
 export function parsePorcelainPath(line: string): string | undefined {
   const kind = line.slice(0, line.indexOf(" "));
   const fieldCount = FIELDS_BEFORE_PATH.get(kind);

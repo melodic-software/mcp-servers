@@ -14,6 +14,7 @@ import {
   parsePaginatedArray,
   splitRepo,
 } from "./gh-cli-transport.ts";
+import { headerNumber, parseIncludedResponse, RATE_LIMIT_HEADER } from "./gh-http-response.ts";
 import { toRunSummary } from "./gh-run-status.ts";
 import type { ClockPort, ExecPort, GitHubPort, RunJobSummary } from "./port-types.ts";
 import { REPOSITORY_VISIBILITY } from "./repository-facts.ts";
@@ -119,15 +120,17 @@ export function createGhGitHubPort(options: {
     },
 
     async getApiBudget() {
-      const doc = parseJsonObject(await runner.runGh(["api", "rate_limit"]), "rate limit");
-      const resources = doc.resources as Record<string, unknown> | undefined;
-      const core = resources?.core as Record<string, unknown> | undefined;
-      const remaining = asNumber(core?.remaining);
-      const resetSec = asNumber(core?.reset);
+      // https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api: headers count, rate_limit can differ.
+      const res = await runner.exec.execFile(runner.gh, ["api", "--include", "/user"], {
+        timeoutMs: runner.timeoutMs,
+      });
+      const response = parseIncludedResponse(res.stdout);
+      const remaining = response && headerNumber(response, RATE_LIMIT_HEADER.remaining);
+      const resetSec = response && headerNumber(response, RATE_LIMIT_HEADER.reset);
       if (remaining === undefined || resetSec === undefined) {
         throw new CloudDelegateError(
           "UPSTREAM_FAILED",
-          "GitHub rate limit response is missing its core remaining or reset value.",
+          "GitHub's answer has no rate limit headers.",
         );
       }
       return { remaining, resetsAt: new Date(resetSec * MS_PER_SECOND).toISOString() };

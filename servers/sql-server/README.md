@@ -82,12 +82,16 @@ node servers/sql-server/skills/setup/scripts/register.mjs register \
 
 ### Cross-harness write safety (ADR 0003)
 
-- Read-only registrations (no `--write`) and write registrations where every write-enabled
-  environment declares `local: true` set `requiresInteractiveApproval: false` and register cleanly
-  on `claude-code`, `codex`, `antigravity`, and `json`.
-- Remote `--write` registrations set `requiresInteractiveApproval: true`. They register cleanly on
-  `claude-code`, and fail closed (`UNVERIFIED_WRITE_HARNESS`) on `codex`, `antigravity`, and `json`
-  unless `--unsafe-allow-unverified-write` is explicitly supplied.
+- With the default launch, read-only registrations and writes limited to environments declaring
+  `local: true` set `requiresInteractiveApproval: false` and work on all four harnesses.
+- Remote `--write` always sets `requiresInteractiveApproval: true`. Without an explicit
+  `--unsafe-allow-unverified-write` override, `codex`, `antigravity`, and `json` refuse registration
+  (`UNVERIFIED_WRITE_HARNESS`). Claude Code requires `emitsUserInteractionMeta: true`
+  (`UNVERIFIED_WRITE_SERVER` otherwise).
+- With a custom `command` or `entryPath`, `createSqlServerDescriptor` leaves
+  `requiresInteractiveApproval` undeclared for reads and local-only writes. It also leaves
+  `emitsUserInteractionMeta` undeclared unless `approvalOptOut: true` sets it to `false`.
+  You can explicitly attest either undeclared option after verifying the custom launch.
 - Project scope (`--scope project`) is refused because `.mcp.json` lives inside the repository
   where agents can edit it.
 

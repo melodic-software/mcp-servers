@@ -9,10 +9,12 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { CLI_VERSION, HELP_TEXT, runCli, WORKSPACE_PROBE_SCHEMA_VERSION } from "./cli.ts";
 import type { ResolvedHostInspectConfig } from "./config.ts";
 import { type ExecPort, formatExecError, runSshProbe } from "./exec.ts";
+import type { GitWorkspacesResult } from "./probes/workspaces.ts";
 import { createHostInspectServer } from "./server.ts";
 
 const PACKAGE_JSON_PATH = fileURLToPath(new URL("../package.json", import.meta.url));
 const SERVER_PATH = fileURLToPath(new URL("./server.ts", import.meta.url));
+const EXPECTED_MAX_REPOS = 250;
 
 function parityConfig(): ResolvedHostInspectConfig {
   return {
@@ -83,8 +85,11 @@ describe("host-inspect CLI and MCP parity", () => {
           return { stdout: "host-inspect-ok\n", stderr: "", exitCode: 0, timedOut: false };
         }
         return {
-          stdout:
-            "===REPO===\t/srv/repos/github.com/acme/widget\t0\tok\tfeat/parity\torigin/feat/parity\t2\t1\t3\t0\n",
+          stdout: Array.from(
+            { length: EXPECTED_MAX_REPOS + 1 },
+            (_, i) =>
+              `===REPO===\t/srv/repos/github.com/acme/widget-${i}\t0\tok\tfeat/parity\torigin/feat/parity\t2\t1\t3\t0\n`,
+          ).join(""),
           stderr: "",
           exitCode: 0,
           timedOut: false,
@@ -105,9 +110,12 @@ describe("host-inspect CLI and MCP parity", () => {
       },
     });
     assert.equal(exitCode, 0);
-    const cliPayload = JSON.parse(cliStdout) as {
-      results: { target: string; durationMs: number; workspaces: unknown[] }[];
-    };
+    const cliPayload = JSON.parse(cliStdout) as { results: GitWorkspacesResult[] };
+    const [result] = cliPayload.results;
+    assert.equal(result?.scannedCount, EXPECTED_MAX_REPOS);
+    assert.equal(result.workspaces.length, EXPECTED_MAX_REPOS);
+    assert.equal(result.truncated, true);
+    assert.equal(result.partial, true);
 
     const server = createHostInspectServer({ config, exec });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -115,14 +123,23 @@ describe("host-inspect CLI and MCP parity", () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
     try {
+      const tool = (await client.listTools()).tools.find(
+        (entry) => entry.name === "host_inspect_get_git_workspaces",
+      );
+      assert.match(tool?.description ?? "", /truncated/);
+      assert.partialDeepStrictEqual(tool?.inputSchema.properties, {
+        maxRepos: { default: EXPECTED_MAX_REPOS },
+      });
+      assert.partialDeepStrictEqual(tool?.outputSchema?.properties, {
+        results: { items: { properties: { truncated: { type: "boolean" } } } },
+      });
+      assert.ok(HELP_TEXT.includes(String(EXPECTED_MAX_REPOS)));
       const mcpWs = await client.callTool({
         name: "host_inspect_get_git_workspaces",
         arguments: {},
       });
       const mcpWsText = (mcpWs.content as { type: string; text: string }[])[0]?.text ?? "";
-      const mcpPayload = JSON.parse(mcpWsText) as {
-        results: { target: string; durationMs: number; workspaces: unknown[] }[];
-      };
+      const mcpPayload = JSON.parse(mcpWsText) as { results: GitWorkspacesResult[] };
 
       const normalize = (rows: typeof cliPayload.results) =>
         rows.map((row) => ({ ...row, durationMs: 0 }));

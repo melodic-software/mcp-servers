@@ -25,7 +25,9 @@ import { probeActiveProcesses } from "./probes/processes.ts";
 import { execFailed, runPowerShellProbe } from "./probes/shell-exec.ts";
 import {
   DEFAULT_MAX_DIRTY_PATHS,
+  DEFAULT_MAX_REPOS,
   MAX_DIRTY_PATHS,
+  MAX_REPOS_LIMIT,
   probeGitWorkspaces,
 } from "./probes/workspaces.ts";
 
@@ -66,6 +68,17 @@ const LIST_TARGETS_OUTPUT_SCHEMA = {
 const PROBE_RESULTS_OUTPUT_SCHEMA = {
   configSource: z.string(),
   results: z.array(z.record(z.string(), z.unknown())),
+};
+
+const WORKSPACE_RESULTS_OUTPUT_SCHEMA = {
+  configSource: z.string(),
+  results: z.array(
+    z.looseObject({
+      target: z.string(),
+      truncated: z.boolean().describe("True when discovery found more than maxRepos repositories."),
+      partial: z.boolean().optional(),
+    }),
+  ),
 };
 
 export interface CreateHostInspectServerOptions {
@@ -249,7 +262,7 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
         "host_inspect_get_git_workspaces",
         {
           description:
-            "Returns read-only Git repository and linked worktree status (branch, dirty count, ahead/behind) under configured roots with zero network fetches.",
+            "Returns read-only Git repository and linked worktree status (branch, dirty count, ahead/behind) under configured roots with zero network fetches. Targets with more than maxRepos repositories report truncated=true and partial=true.",
           inputSchema: {
             target: z
               .string()
@@ -265,9 +278,11 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
               .number()
               .int()
               .min(1)
-              .max(500)
-              .optional()
-              .describe("Maximum repositories to inspect per target (default: 100)."),
+              .max(MAX_REPOS_LIMIT)
+              .default(DEFAULT_MAX_REPOS)
+              .describe(
+                `Maximum repositories to inspect per target (default: ${DEFAULT_MAX_REPOS}).`,
+              ),
             includeDirtyPaths: z
               .boolean()
               .optional()
@@ -284,7 +299,7 @@ export function createHostInspectServer(options: CreateHostInspectServerOptions 
                 `Maximum dirty paths per repository when includeDirtyPaths is true (default: ${DEFAULT_MAX_DIRTY_PATHS}).`,
               ),
           },
-          outputSchema: PROBE_RESULTS_OUTPUT_SCHEMA,
+          outputSchema: WORKSPACE_RESULTS_OUTPUT_SCHEMA,
           annotations: READ_ONLY_ANNOTATIONS,
         },
         ({ target, includeClean, maxRepos, includeDirtyPaths, maxDirtyPaths }) =>
@@ -348,11 +363,19 @@ export interface CreateHostInspectDescriptorOptions {
   readonly command?: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
+  readonly requiresInteractiveApproval?: boolean;
+  readonly emitsUserInteractionMeta?: boolean;
 }
 
 export function createHostInspectDescriptor(
   options: CreateHostInspectDescriptorOptions = {},
 ): ServerDescriptor {
+  const isDefaultLaunch = options.command === undefined && options.args === undefined;
+  const {
+    requiresInteractiveApproval = isDefaultLaunch ? false : undefined,
+    emitsUserInteractionMeta,
+  } = options;
+
   return createStdioDescriptor({
     name: options.name ?? "host-inspect",
     command: options.command ?? "npx",
@@ -361,7 +384,8 @@ export function createHostInspectDescriptor(
     description:
       "Read-only, pull-on-demand host health, redacted process, Git workspace, and host hygiene inspection across local, SSH, and WSL-interop targets.",
     capabilities: {
-      requiresInteractiveApproval: false,
+      ...(requiresInteractiveApproval === undefined ? {} : { requiresInteractiveApproval }),
+      ...(emitsUserInteractionMeta === undefined ? {} : { emitsUserInteractionMeta }),
       eagerContextWarning: true,
     },
   });

@@ -353,6 +353,28 @@ describe("createCloudDelegateDescriptor", () => {
     }
   });
 
+  it("honors an explicit approval requirement on the default read-only launch", () => {
+    const descriptor = createCloudDelegateDescriptor({ requiresInteractiveApproval: true });
+    assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
+  });
+
+  for (const [source, options] of [
+    ["dispatch option", { allowDispatch: true }],
+    ["delete option", { command: "custom-cmd", allowDelete: true }],
+    ["dispatch argument", { args: ["--allow-dispatch"] }],
+    [
+      "delete environment",
+      { command: "custom-cmd", env: { CLOUD_DELEGATE_DELETE_ENABLED: "true" } },
+    ],
+  ] as const) {
+    it(`rejects an approval exemption when mutations are enabled by the ${source}`, () => {
+      assert.throws(
+        () => createCloudDelegateDescriptor({ ...options, requiresInteractiveApproval: false }),
+        TypeError,
+      );
+    });
+  }
+
   for (const [key, launch] of [
     ["command", { command: "custom-cmd" }],
     ["args", { args: ["--allow-dispatch"] }],
@@ -369,6 +391,7 @@ describe("createCloudDelegateDescriptor", () => {
 
     it(`requires attestation or an unsafe override on Claude Code for custom ${key}`, async () => {
       const descriptor = createCloudDelegateDescriptor(options);
+      assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
       await assert.rejects(registrar.apply("claude-code", descriptor), {
         code: "UNVERIFIED_WRITE_SERVER",
       });
@@ -381,6 +404,9 @@ describe("createCloudDelegateDescriptor", () => {
       });
       assert.equal(attested.capabilities?.emitsUserInteractionMeta, true);
       assert.equal((await registrar.apply("claude-code", attested)).applied, true);
+      await assert.rejects(registrar.apply("codex", attested), {
+        code: "UNVERIFIED_WRITE_HARNESS",
+      });
 
       const overridden = await registrar.apply("claude-code", descriptor, {
         unsafeAllowUnverifiedWrite: true,

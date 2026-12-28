@@ -83,7 +83,25 @@ describe("probe commands", () => {
     assert.ok(script.includes("access-denied"));
   });
 
-  it("keeps every Windows SSH command below Windows cmd.exe 8191-char limit and escapes Unicode quotes", async () => {
+  it("trims repeated separators without changing POSIX and drive roots", async () => {
+    const { exec, lastArg } = recordingExec();
+    await probeGitWorkspaces(
+      { ...sshTarget("linux"), reposRoot: "/", worktreeRoots: ["/", "/dup///", "/dup"] },
+      { exec },
+    );
+    assert.ok(lastArg().endsWith("sh -s -- '/' '/dup'"));
+    await probeGitWorkspaces(
+      {
+        ...sshTarget("windows"),
+        reposRoot: "C:\\",
+        worktreeRoots: ["D:/", "X:\\dup\\\\", "X:\\dup"],
+      },
+      { exec },
+    );
+    assert.ok(decodePowerShell(lastArg()).includes("$roots = @('C:\\', 'D:/', 'X:\\dup')"));
+  });
+
+  it("keeps every Windows SSH command below Windows cmd.exe 8191-char limit and escapes Unicode quotes", async (t) => {
     const unicodeQuotes = ["'", "\u2018", "\u2019", "\u201A", "\u201B"];
     const payload = `${unicodeQuotes.join("")}; Start-Process calc; $x=`;
     const vhdxRoots = [`X:\\profile\\${unicodeQuotes.join("")}wsl`, "X:\\profile\\Docker\\wsl"];
@@ -100,8 +118,12 @@ describe("probe commands", () => {
     await probeActiveProcesses(target, { exec });
     await probeGitWorkspaces(target, { exec });
     await probeHostHygiene(target, { exec, taskAuthor: payload });
+    await probeGitWorkspaces({ ...target, allowCrossUserGitRepos: false }, { exec });
 
-    assert.equal(calls.length, 5);
+    assert.equal(calls.length, 6);
+    t.diagnostic(
+      `Windows SSH workspace command lengths: default ${calls[5]?.at(-1)?.length}, cross-user ${calls[2]?.at(-1)?.length}`,
+    );
     for (const call of calls) {
       const remoteCmd = call.at(-1) ?? "";
       assert.ok(
@@ -363,7 +385,7 @@ describe("probe results", () => {
     const workspaces = await probeGitWorkspaces(target, { exec });
     assert.equal(
       JSON.stringify({ ...workspaces, durationMs: 0 }),
-      `{"target":"remote","online":false,"durationMs":0,"error":"${error}","scannedCount":0,"failedCount":0,"workspaces":[]}`,
+      `{"target":"remote","online":false,"durationMs":0,"error":"${error}","truncated":false,"scannedCount":0,"failedCount":0,"workspaces":[]}`,
     );
   });
 
@@ -402,7 +424,7 @@ describe("probe results", () => {
     const noRoots = await probeGitWorkspaces({ ...target, reposRoot: undefined }, { exec });
     assert.equal(
       JSON.stringify({ ...noRoots, durationMs: 0 }),
-      '{"target":"remote","online":true,"durationMs":0,"scannedCount":0,"failedCount":0,"workspaces":[]}',
+      '{"target":"remote","online":true,"durationMs":0,"truncated":false,"scannedCount":0,"failedCount":0,"workspaces":[]}',
     );
   });
 

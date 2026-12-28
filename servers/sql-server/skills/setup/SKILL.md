@@ -57,11 +57,16 @@ Registration delegates to `@melodic-software/harness-registrar` and supports fou
 
 Cross-harness write safety:
 
-- Read-only registrations (without `--write`) and write registrations where every write-enabled
+- With the default launch, read-only registrations and write registrations where every write-enabled
   environment declares `local: true` register cleanly across all four harnesses.
-- Remote `--write` registrations declare `capabilities.requiresInteractiveApproval: true`. They
-  register on `claude-code`, and fail closed (`UNVERIFIED_WRITE_HARNESS`) on `codex`,
-  `antigravity`, and `json` unless the operator explicitly passes `--unsafe-allow-unverified-write`.
+- Remote `--write` always sets `requiresInteractiveApproval: true`. Unless the operator passes
+  `--unsafe-allow-unverified-write`, `claude-code` requires `emitsUserInteractionMeta: true`
+  (`UNVERIFIED_WRITE_SERVER` otherwise) and the other harnesses refuse registration
+  (`UNVERIFIED_WRITE_HARNESS`).
+- For a custom `command` or `entryPath`, `createSqlServerDescriptor` leaves
+  `requiresInteractiveApproval` and `emitsUserInteractionMeta` undeclared unless explicitly attested.
+  Remote writes still require approval, and `approvalOptOut: true` sets `emitsUserInteractionMeta`
+  to `false`. Verify the custom launch before attesting either option.
 
 Secret manager wrappers:
 
