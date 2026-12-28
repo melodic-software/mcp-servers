@@ -71,11 +71,10 @@ describe("createCloudDelegator", () => {
     assert.deepEqual(calls, ["gh.watchRun:4001", "gh.runJobs:4001"]);
   });
 
-  it("ends a wait without timeoutSeconds before common client tool timeouts", async () => {
+  it("ends a wait without timeoutSeconds before Google Antigravity stops the call at 180 seconds", async () => {
     const service = createCloudDelegator({ config: TEST_CONFIG, github: createFakeGitHub().port });
     const waited = await service.awaitEvent({ repository: "acme/demo-app", kind: "run", id: 4001 });
-    // MCP SDK clients stop a request after 60s, Google Antigravity after 180s.
-    assert.ok(waited.timeoutSeconds < 60, `default wait is ${waited.timeoutSeconds}s`);
+    assert.ok(waited.timeoutSeconds < 180, `default wait is ${waited.timeoutSeconds}s`);
     assert.equal(waited.timedOut, true);
   });
 

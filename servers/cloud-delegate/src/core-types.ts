@@ -28,8 +28,8 @@ export const DEFAULT_REF = "main";
 
 export const MIN_WAIT_SECONDS = 1;
 export const MAX_WAIT_SECONDS = 3_600;
-/** Under the tool timeouts that clients apply by default, the MCP SDK's 60 seconds included. */
-export const DEFAULT_WAIT_SECONDS = 45;
+/** Google Antigravity stops every tool call after 180 seconds and has no setting for it. */
+export const DEFAULT_WAIT_SECONDS = 150;
 export const DEFAULT_ARTIFACT_MAX_CHARS = 50_000;
 
 export const DEFAULT_PR_EVENTS: readonly string[] = Object.freeze([
