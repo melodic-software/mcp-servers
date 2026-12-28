@@ -323,6 +323,27 @@ describe("createHostInspectServer", () => {
     }
   });
 
+  it("bounds maxDirtyPaths and threads includeDirtyPaths to the workspace probe", async () => {
+    const { client, close } = await connectTestServer();
+    try {
+      const call = (args: Record<string, unknown>) =>
+        client.callTool({
+          name: "host_inspect_get_git_workspaces",
+          arguments: { target: "box-online", ...args },
+        });
+      for (const maxDirtyPaths of [0, 101, 1.5]) {
+        const result = await call({ includeDirtyPaths: true, maxDirtyPaths });
+        assert.equal(result.isError, true, `expected rejection of ${maxDirtyPaths}`);
+      }
+      const json = parseToolJson(await call({ includeDirtyPaths: true, maxDirtyPaths: 100 })) as {
+        results: Array<{ workspaces: Array<{ dirtyPaths?: string[] }> }>;
+      };
+      assert.ok(Array.isArray(json.results[0]?.workspaces[0]?.dirtyPaths));
+    } finally {
+      await close();
+    }
+  });
+
   it("returns an actionable error for unknown target names", async () => {
     const { client, close } = await connectTestServer();
     try {

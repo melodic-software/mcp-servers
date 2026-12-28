@@ -21,6 +21,7 @@ import {
   buildPosixCrossUserGuardSnippet,
   buildWindowsCrossUserGuardSnippet,
 } from "./git-safety-scripts.ts";
+import { parsePorcelainPath } from "./porcelain-path.ts";
 import {
   buildPosixConfigListSlugAwk,
   buildPosixIniSlugAwk,
@@ -43,6 +44,8 @@ interface GitWorkspaceSummary {
   readonly ahead: number;
   readonly behind: number;
   readonly dirtyCount: number;
+  readonly dirtyPaths?: readonly string[] | undefined;
+  readonly dirtyPathsTruncated?: boolean | undefined;
   readonly goneBranchCount?: number | undefined;
   readonly isDetached: boolean;
   readonly isWorktree: boolean;
@@ -66,7 +69,13 @@ export interface ProbeWorkspacesOptions {
   readonly exec?: ExecPort | undefined;
   readonly includeClean?: boolean | undefined;
   readonly maxRepos?: number | undefined;
+  readonly includeDirtyPaths?: boolean | undefined;
+  readonly maxDirtyPaths?: number | undefined;
 }
+
+export const DEFAULT_MAX_DIRTY_PATHS = 25;
+export const MAX_DIRTY_PATHS = 100;
+const DIRTY_LINE_PREFIX = "===DIRTY===\t";
 
 const DEFAULT_BRANCHES = new Set(["main", "master"]);
 const FILTER_SKIP_REASON =
@@ -100,6 +109,7 @@ function applyPorcelainLine(
     ahead: number;
     behind: number;
     dirtyCount: number;
+    readonly dirtyLines: string[];
   },
 ): void {
   if (line.startsWith("# branch.head ")) {
@@ -117,14 +127,30 @@ function applyPorcelainLine(
   }
   if (!line.startsWith("#") && line.trim() !== "") {
     state.dirtyCount += 1;
+    state.dirtyLines.push(line);
   }
+}
+
+// `limit` is undefined when dirty paths were not requested: no keys are added.
+function dirtyPathFields(
+  dirtyLines: readonly string[],
+  dirtyCount: number,
+  limit: number | undefined,
+): Pick<GitWorkspaceSummary, "dirtyPaths" | "dirtyPathsTruncated"> {
+  if (limit === undefined) return {};
+  const dirtyPaths = dirtyLines.slice(0, limit).flatMap((line) => parsePorcelainPath(line) ?? []);
+  return { dirtyPaths, dirtyPathsTruncated: dirtyCount > dirtyPaths.length };
 }
 
 function parsePorcelainBlock(
   repoPath: string,
   isWorktree: boolean,
   lines: readonly string[],
-  meta?: { readonly goneBranchCount?: number | undefined; readonly repoSlug?: string | undefined },
+  meta?: {
+    readonly goneBranchCount?: number | undefined;
+    readonly repoSlug?: string | undefined;
+    readonly dirtyPathLimit?: number | undefined;
+  },
 ): GitWorkspaceSummary {
   const state: {
     branch: string;
@@ -132,7 +158,8 @@ function parsePorcelainBlock(
     ahead: number;
     behind: number;
     dirtyCount: number;
-  } = { branch: "(unknown)", ahead: 0, behind: 0, dirtyCount: 0 };
+    readonly dirtyLines: string[];
+  } = { branch: "(unknown)", ahead: 0, behind: 0, dirtyCount: 0, dirtyLines: [] };
 
   for (const line of lines) {
     applyPorcelainLine(line, state);
@@ -146,6 +173,7 @@ function parsePorcelainBlock(
     ahead: state.ahead,
     behind: state.behind,
     dirtyCount: state.dirtyCount,
+    ...dirtyPathFields(state.dirtyLines, state.dirtyCount, meta?.dirtyPathLimit),
     ...(meta?.goneBranchCount === undefined ? {} : { goneBranchCount: meta.goneBranchCount }),
     isDetached: state.branch === "(detached)",
     isWorktree,
@@ -189,6 +217,8 @@ function parseOkSummary(
   parts: readonly string[],
   repoPath: string,
   isWorktree: boolean,
+  dirtyLines: readonly string[],
+  dirtyPathLimit: number | undefined,
 ): GitWorkspaceSummary {
   const branch = parts[4] || "(unknown)";
   const upstream = parts[5] || undefined;
@@ -208,13 +238,18 @@ function parseOkSummary(
     ahead,
     behind,
     dirtyCount,
+    ...dirtyPathFields(dirtyLines, dirtyCount, dirtyPathLimit),
     ...(goneBranchCount === undefined ? {} : { goneBranchCount }),
     isDetached: branch === "(detached)",
     isWorktree,
   };
 }
 
-function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
+function parseSummaryLine(
+  line: string,
+  dirtyLinesByRepo: ReadonlyMap<string, readonly string[]>,
+  dirtyPathLimit: number | undefined,
+): GitWorkspaceSummary | undefined {
   const parts = line.split("\t");
   if (parts.length < 10 || parts[0] !== "===REPO===") return undefined;
   const repoPath = parts[1] ?? "";
@@ -236,22 +271,42 @@ function parseSummaryLine(line: string): GitWorkspaceSummary | undefined {
   if (statusKind !== "ok") {
     return makeErrorSummary({ path: repoPath, isWorktree }, `git probe failed (${statusKind})`);
   }
-  return parseOkSummary(parts, repoPath, isWorktree);
+  const dirtyLines = dirtyLinesByRepo.get(repoPath) ?? [];
+  return parseOkSummary(parts, repoPath, isWorktree, dirtyLines, dirtyPathLimit);
 }
 
-function parseRemoteOutput(stdout: string): {
+// Each line is `===DIRTY===<TAB>repo<TAB>porcelain line`; renames carry a further TAB.
+function collectDirtyLine(line: string, dirtyLinesByRepo: Map<string, string[]>): void {
+  const rest = line.slice(DIRTY_LINE_PREFIX.length);
+  const tab = rest.indexOf("\t");
+  if (tab === -1) return;
+  const repoPath = rest.slice(0, tab);
+  const lines = dirtyLinesByRepo.get(repoPath) ?? [];
+  lines.push(rest.slice(tab + 1));
+  dirtyLinesByRepo.set(repoPath, lines);
+}
+
+function parseRemoteOutput(
+  stdout: string,
+  dirtyPathLimit: number | undefined,
+): {
   readonly workspaces: GitWorkspaceSummary[];
   readonly unavailableRoots: string[];
 } {
   const workspaces: GitWorkspaceSummary[] = [];
   const unavailableRoots: string[] = [];
+  const dirtyLinesByRepo = new Map<string, string[]>();
   for (const line of stdout.split(/\r?\n/)) {
+    if (line.startsWith(DIRTY_LINE_PREFIX)) {
+      collectDirtyLine(line, dirtyLinesByRepo);
+      continue;
+    }
     if (line.startsWith("===UNAVAILABLE===\t")) {
       const root = line.slice("===UNAVAILABLE===\t".length).trim();
       if (root !== "") unavailableRoots.push(root);
       continue;
     }
-    const summary = parseSummaryLine(line);
+    const summary = parseSummaryLine(line, dirtyLinesByRepo, dirtyPathLimit);
     if (summary !== undefined) {
       workspaces.push(summary);
     }
@@ -259,7 +314,21 @@ function parseRemoteOutput(stdout: string): {
   return { workspaces, unavailableRoots };
 }
 
-function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): string {
+// fflush keeps each line a single pipe write so parallel repo probes cannot interleave mid-line.
+function buildPosixStatusSummaryAwk(dirtyPathLimit: number | undefined): string {
+  const countDirty =
+    dirtyPathLimit === undefined
+      ? 'if($0!="") dc++'
+      : `if($0!=""){dc++; if(dc<=${dirtyPathLimit}){printf "===DIRTY===\\t%s\\t%s\\n", p, $0; fflush()}}`;
+  return `awk -v p="$d" -v w="$wt" -v g="$gone" -v sl="$slug" 'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{${countDirty}} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\t%s\\n", p, w, b, u, a, bh, dc, g, sl}'`;
+}
+
+function buildPosixWorkspaceScript(
+  maxRepos: number,
+  allowCrossUser: boolean,
+  dirtyPathLimit: number | undefined,
+): string {
+  const summarize = `printf "%s\\n" "$out" | ${buildPosixStatusSummaryAwk(dirtyPathLimit)}`;
   const innerProbe = allowCrossUser
     ? [
         'd="$1"',
@@ -299,7 +368,7 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         "else",
         `  slug="$(LC_ALL=C awk '${buildPosixIniSlugAwk()}' "$priv/config" 2>/dev/null)"`,
         "fi",
-        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" -v sl="$slug" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\t%s\\n", p, w, b, u, a, bh, dc, g, sl}\'',
+        summarize,
       ].join("\n")
     : [
         'd="$1"',
@@ -335,7 +404,7 @@ function buildPosixWorkspaceScript(maxRepos: number, allowCrossUser: boolean): s
         '    gone="$(printf "%s\\n" "$refs" | awk -F \'\\t\' \'$1=="" && $2=="[gone]" {c++} END {print c+0}\')"',
         "  fi",
         "fi",
-        'printf "%s\\n" "$out" | awk -v p="$d" -v w="$wt" -v g="$gone" -v sl="$slug" \'BEGIN{b="(unknown)";u="";a=0;bh=0;dc=0} /^# branch\\.head /{b=substr($0,15); next} /^# branch\\.upstream /{u=substr($0,19); next} /^# branch\\.ab /{s=$0; gsub(/[^0-9 -]/,"",s); split(s,f," "); a=f[1]+0; bh=(f[2]<0?-f[2]:f[2])+0; next} /^#/{next} /^[^#]/{if($0!="") dc++} END{printf "===REPO===\\t%s\\t%s\\tok\\t%s\\t%s\\t%d\\t%d\\t%d\\t%s\\t%s\\n", p, w, b, u, a, bh, dc, g, sl}\'',
+        summarize,
       ].join("\n");
 
   const skipPattern = [...SKIP_DIRS]
@@ -405,16 +474,25 @@ function buildPosixWorkspaceCommand(
   maxRepos: number,
   osName: TargetConfig["os"],
   allowCrossUser: boolean,
+  dirtyPathLimit: number | undefined,
 ): string {
-  const b64 = Buffer.from(buildPosixWorkspaceScript(maxRepos, allowCrossUser), "utf8").toString(
-    "base64",
-  );
+  const script = buildPosixWorkspaceScript(maxRepos, allowCrossUser, dirtyPathLimit);
+  const b64 = Buffer.from(script, "utf8").toString("base64");
   const decodeFlag = osName === "darwin" ? "-D" : "-d";
   const quotedRoots = roots.map(shellSingleQuote).join(" ");
   return `printf %s ${b64} | base64 ${decodeFlag} | sh -s -- ${quotedRoots}`;
 }
 
-function buildWindowsWorkspaceInspectFn(allowCrossUser: boolean): string {
+function buildWindowsDirtyCountStatement(dirtyPathLimit: number | undefined): string {
+  if (dirtyPathLimit === undefined) return "$dc++";
+  return `$dc++; if ($dc -le ${dirtyPathLimit}) { Write-Output ("===DIRTY===\`t" + $d + "\`t" + $ln) }`;
+}
+
+function buildWindowsWorkspaceInspectFn(
+  allowCrossUser: boolean,
+  dirtyPathLimit: number | undefined,
+): string {
+  const countDirty = buildWindowsDirtyCountStatement(dirtyPathLimit);
   if (!allowCrossUser) {
     return `
 function Inspect-Repo([string]$d, [string]$wt) {
@@ -447,7 +525,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
     if ($ln.StartsWith('# branch.head ')) { $b = $ln.Substring(14).Trim() }
     elseif ($ln.StartsWith('# branch.upstream ')) { $u = $ln.Substring(18).Trim() }
     elseif ($ln -match '^# branch\\.ab \\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
-    elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { $dc++ }
+    elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { ${countDirty} }
   }
   $gone = ''
   if ($wt -eq '0') {
@@ -495,7 +573,7 @@ function Inspect-Repo([string]$d, [string]$wt) {
       if ($ln.StartsWith('# branch.head ')) { $b = $ln.Substring(14).Trim() }
       elseif ($ln.StartsWith('# branch.upstream ')) { $u = $ln.Substring(18).Trim() }
       elseif ($ln -match '^# branch\\.ab \\+(\\d+)\\s+-(\\d+)') { $a = [int]$Matches[1]; $bh = [int]$Matches[2] }
-      elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { $dc++ }
+      elseif (-not $ln.StartsWith('#') -and $ln.Trim() -ne '') { ${countDirty} }
     }
     $gone = ''
     if ($wt -eq '0') {
@@ -526,6 +604,7 @@ function buildWindowsWorkspaceScript(
   roots: readonly string[],
   maxRepos: number,
   allowCrossUser: boolean,
+  dirtyPathLimit: number | undefined,
 ): string {
   const literalList = roots.map(quotePowerShellLiteral).join(", ");
   const skipList = [...SKIP_DIRS].map(quotePowerShellLiteral).join(",");
@@ -558,7 +637,7 @@ function buildWindowsWorkspaceScript(
         "",
       ].join("\n")
     : "";
-  const inspectFn = buildWindowsWorkspaceInspectFn(allowCrossUser);
+  const inspectFn = buildWindowsWorkspaceInspectFn(allowCrossUser, dirtyPathLimit);
   const slugHelper = buildWindowsOriginSlugPsHelper();
   return `
 $ProgressPreference = 'SilentlyContinue'
@@ -620,6 +699,7 @@ async function inspectLocalCrossUserRepo(
   item: RepoLocation,
   exec: ExecPort,
   timeoutMs: number,
+  dirtyPathLimit: number | undefined,
   trustedDefaults?: TrustedGitLineEndingDefaults,
 ): Promise<GitWorkspaceSummary> {
   const safety = await checkLocalCrossUserRepoSafety(item.path);
@@ -668,6 +748,7 @@ async function inspectLocalCrossUserRepo(
       return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/), {
         goneBranchCount,
         repoSlug,
+        dirtyPathLimit,
       });
     },
     { exec, trustedDefaults },
@@ -680,10 +761,11 @@ async function inspectLocalRepo(
   exec: ExecPort,
   timeoutMs: number,
   allowCrossUser: boolean,
+  dirtyPathLimit: number | undefined,
   trustedDefaults?: TrustedGitLineEndingDefaults,
 ): Promise<GitWorkspaceSummary> {
   if (allowCrossUser) {
-    return await inspectLocalCrossUserRepo(item, exec, timeoutMs, trustedDefaults);
+    return await inspectLocalCrossUserRepo(item, exec, timeoutMs, dirtyPathLimit, trustedDefaults);
   }
 
   const cfgCheck = await checkLocalRepoConfig(item.path, exec, timeoutMs);
@@ -721,6 +803,7 @@ async function inspectLocalRepo(
   return parsePorcelainBlock(item.path, item.isWorktree, res.stdout.split(/\r?\n/), {
     goneBranchCount,
     repoSlug: cfgCheck.repoSlug,
+    dirtyPathLimit,
   });
 }
 
@@ -755,7 +838,12 @@ async function probeLocalWorkspaces(
   target: TargetConfig,
   roots: readonly string[],
   maxRepos: number,
-  options: { readonly exec: ExecPort; readonly includeClean: boolean; readonly startedAt: number },
+  options: {
+    readonly exec: ExecPort;
+    readonly includeClean: boolean;
+    readonly startedAt: number;
+    readonly dirtyPathLimit: number | undefined;
+  },
 ): Promise<GitWorkspacesResult> {
   const state: DiscoveryState = { seen: new Set(), out: [], limit: maxRepos };
   const unavailableRoots: string[] = [];
@@ -785,6 +873,7 @@ async function probeLocalWorkspaces(
             options.exec,
             perRepoTimeout,
             allowCrossUser,
+            options.dirtyPathLimit,
             trustedDefaults,
           ),
         );
@@ -808,6 +897,11 @@ export async function probeGitWorkspaces(
   const roots = collectRoots(target);
   const maxRepos = Math.max(1, Math.min(500, options.maxRepos ?? 100));
   const includeClean = options.includeClean ?? false;
+  const maxDirtyPaths = Math.max(
+    1,
+    Math.min(MAX_DIRTY_PATHS, options.maxDirtyPaths ?? DEFAULT_MAX_DIRTY_PATHS),
+  );
+  const dirtyPathLimit = options.includeDirtyPaths ? maxDirtyPaths : undefined;
 
   if (roots.length === 0) {
     return finalizeWorkspaceResult(target, [], [], {
@@ -821,6 +915,7 @@ export async function probeGitWorkspaces(
       exec,
       includeClean,
       startedAt,
+      dirtyPathLimit,
     });
   }
 
@@ -830,16 +925,16 @@ export async function probeGitWorkspaces(
       ? await runPowerShellProbe(
           exec,
           target,
-          buildWindowsWorkspaceScript(roots, maxRepos, allowCrossUser),
+          buildWindowsWorkspaceScript(roots, maxRepos, allowCrossUser, dirtyPathLimit),
         )
       : await runRemotePosixProbe(
           exec,
           target,
-          buildPosixWorkspaceCommand(roots, maxRepos, target.os, allowCrossUser),
+          buildPosixWorkspaceCommand(roots, maxRepos, target.os, allowCrossUser, dirtyPathLimit),
         );
 
   const durationMs = Date.now() - startedAt;
-  const parsed = parseRemoteOutput(res.stdout);
+  const parsed = parseRemoteOutput(res.stdout, dirtyPathLimit);
 
   const failed = execFailed(res);
   const canReturnPartial =
