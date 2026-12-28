@@ -49,9 +49,10 @@ or file output before applying.
 
 Miro writes and deletions require per-call approval under
 [ADR 0003](../../docs/adr/0003-fail-closed-remote-writes-without-verified-harness-approval.md).
-Claude Code enforces approval. Register with the `createMiroDescriptor()` output,
-which declares `emitsUserInteractionMeta: true`, or attest that each protected
-tool emits the metadata with `--emits-user-interaction-meta`. Registration on
+Claude Code enforces approval. The default `createMiroDescriptor()` launch
+declares `emitsUserInteractionMeta: true`. For a custom `url`, `command`, or
+`args`, set that option or pass `--emits-user-interaction-meta` only after
+verifying that every protected tool emits the metadata. Registration on
 `codex`, `antigravity`, and `json` fails closed unless you explicitly pass
 `--unsafe-allow-unverified-write`.
 

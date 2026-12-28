@@ -81,6 +81,7 @@ export {
 export {
   assertInteractiveApprovalSafety,
   evaluateInteractiveApprovalSafety,
+  isVerifiedHarness,
   type SafetyEvaluation,
 } from "./safety.ts";
 export { composeWrapper } from "./wrapper.ts";

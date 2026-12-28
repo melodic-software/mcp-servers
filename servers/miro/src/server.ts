@@ -74,18 +74,22 @@ export interface CreateMiroDescriptorOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly url?: string;
   readonly oauth?: boolean;
+  readonly emitsUserInteractionMeta?: boolean;
 }
 
 /**
  * Creates a `@melodic-software/harness-registrar` descriptor for this Miro MCP server.
  */
 export function createMiroDescriptor(options: CreateMiroDescriptorOptions = {}): ServerDescriptor {
+  const isDefaultLaunch =
+    options.url === undefined && options.command === undefined && options.args === undefined;
+  const { emitsUserInteractionMeta = isDefaultLaunch ? true : undefined } = options;
   const common = {
     name: options.name ?? "miro",
     description: "Miro MCP server for boards, sticky notes, shapes, frames, connectors, and tags.",
     capabilities: {
       requiresInteractiveApproval: true,
-      emitsUserInteractionMeta: true,
+      ...(emitsUserInteractionMeta === undefined ? {} : { emitsUserInteractionMeta }),
       eagerContextWarning: true,
     },
   };

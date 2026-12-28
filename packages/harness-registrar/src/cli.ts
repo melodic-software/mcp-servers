@@ -24,6 +24,7 @@ import { createRegistrar, type Registrar } from "./registrar.ts";
 import {
   isExplicitlyFalse,
   isExplicitlyTrue,
+  isVerifiedHarness,
   UNSAFE_WRITE_OPTION,
   USER_INTERACTION_META,
 } from "./safety.ts";
@@ -397,9 +398,9 @@ function writeNotices(plan: RegistrationPlan, io: CliIo): void {
 
 function callerClaimWarnings(
   { descriptor, readOnlyClaimedByCaller, metaClaimedByCaller }: BuiltCliDescriptor,
-  supportsInteractiveApproval: boolean,
+  verified: boolean,
 ): readonly string[] {
-  if (!supportsInteractiveApproval) {
+  if (!verified) {
     return readOnlyClaimedByCaller ? [UNVERIFIED_READ_ONLY_CLAIM_WARNING] : [];
   }
   if (
@@ -420,8 +421,8 @@ async function executeRegisterPlan(
   },
 ): Promise<number> {
   const { registrar, harness, descriptor, options, io } = params;
-  const { supportsInteractiveApproval } = registrar.getAdapter(harness);
-  const extraWarnings = callerClaimWarnings(params, supportsInteractiveApproval);
+  const verified = isVerifiedHarness(registrar.getAdapter(harness));
+  const extraWarnings = callerClaimWarnings(params, verified);
 
   if (options.dryRun) {
     const plan = await registrar.plan(harness, descriptor, options);

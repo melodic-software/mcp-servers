@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
+import { createGenericJsonAdapter } from "./adapters/generic-json.ts";
 import { runCli } from "./cli.ts";
 import type { EnvPort, ExecPort, FsPort, HarnessAdapter } from "./ports.ts";
 import { createRegistrar } from "./registrar.ts";
@@ -871,6 +872,20 @@ describe("mcp-register CLI", () => {
       1,
     );
     assert.match(unknownPreset.getStderr(), /Unknown option '--preset'/);
+  });
+
+  it("warns on --read-only when a JavaScript adapter claims approval with a string", async () => {
+    const adapter = {
+      ...createGenericJsonAdapter(),
+      supportsInteractiveApproval: "false" as unknown as boolean,
+    };
+    const ctx = makeIo({ adapters: [adapter] });
+    const code = await runCli(
+      ["register", "--harness", adapter.id, "--name", "demo", "--read-only", "--", "node"],
+      ctx.io,
+    );
+    assert.equal(code, 0, ctx.getStderr());
+    assert.match(ctx.getStderr(), /WARNING: Unverified read-only claim/);
   });
 
   it("supports custom registered adapters via CLI --harness", async () => {

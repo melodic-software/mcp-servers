@@ -1,6 +1,6 @@
 # Require server metadata and verified harness approval for remote writes
 
-Unattended writes risk data loss, and MCP servers cannot verify that hosts prompted a person. Unless explicitly overridden, registration requires the server to declare that each protected tool emits `_meta["anthropic/requiresUserInteraction"]: true` and the harness to enforce per-call approval. Only [Claude Code](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool) qualifies. Even there, undeclared third-party or custom writes fail closed unless the caller attests emission or explicitly accepts the risk.
+Unattended writes risk data loss, and servers cannot verify user prompts. Unless explicitly overridden, registration requires the server to declare that each protected tool emits `_meta["anthropic/requiresUserInteraction"]: true` and the harness to enforce per-call approval. Only [Claude Code](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool) qualifies. Custom and third-party writes require separate attestation.
 
 ## Starting a run in a fixed mode
 
@@ -19,6 +19,7 @@ Starts send the entire task remotely without review. Prompt injection can expose
 ## Considered options
 
 - Documentation warnings leave writes unguarded.
+- Codex (`default_tools_approval_mode`) and Antigravity remain unverified for mandatory per-call approval that repository settings cannot bypass (#86).
 - [MCP](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#capabilities) forbids connection-dependent `tools/list`. Hiding tools cannot enforce authorization.
 - Self-reported `clientInfo.name` cannot authenticate harnesses.
 - For MCP 2026-07-28 Elicitation, Claude Code’s [`Elicitation` hook](https://code.claude.com/docs/en/hooks#elicitation) can return `accept` in form or URL mode without a dialog. Servers must independently verify human approval out of band.

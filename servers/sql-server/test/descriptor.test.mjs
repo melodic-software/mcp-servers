@@ -42,6 +42,8 @@ describe("createSqlServerDescriptor", () => {
 
   it("sets requiresInteractiveApproval true for remote --write and false for localWriteOnly", () => {
     const remote = createSqlServerDescriptor({
+      command: process.execPath,
+      entryPath: DEFAULT_ENTRY_PATH,
       configPath: "/etc/sql-server/config.json",
       environments: ["prod"],
       writeEnabled: true,
@@ -64,6 +66,30 @@ describe("createSqlServerDescriptor", () => {
     assert.ok(local.transport.args.includes("--write"));
     assert.ok(local.transport.args.includes("--no-approval"));
   });
+
+  for (const [key, launch] of [
+    ["command", { command: "custom-cmd" }],
+    ["entryPath", { entryPath: "/custom/main.mjs" }],
+  ]) {
+    it(`refuses remote writes on Claude Code for a custom ${key}`, async () => {
+      const options = {
+        ...launch,
+        configPath: "/etc/sql-server/config.json",
+        environments: ["prod"],
+        writeEnabled: true,
+      };
+      const descriptor = createSqlServerDescriptor(options);
+      const registrar = createRegistrar({
+        exec: { exec: async () => ({ exitCode: 0, stdout: "", stderr: "" }) },
+      });
+      await assert.rejects(registrar.apply("claude-code", descriptor), {
+        code: "UNVERIFIED_WRITE_SERVER",
+      });
+      assert.equal(Object.hasOwn(descriptor.capabilities, "emitsUserInteractionMeta"), false);
+      const optedOut = createSqlServerDescriptor({ ...options, approvalOptOut: true });
+      assert.equal(optedOut.capabilities.emitsUserInteractionMeta, false);
+    });
+  }
 
   it("tracks approval metadata emission independently of the remote write requirement", () => {
     assert.equal(REQUIRES_USER_INTERACTION, USER_INTERACTION_META_KEY);

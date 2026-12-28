@@ -70,6 +70,7 @@ export function createSqlServerDescriptor(options) {
   ];
 
   const resolvedEnv = env ?? forwardedEnvMap(envNames);
+  const isDefaultLaunch = command === process.execPath && entryPath === DEFAULT_ENTRY_PATH;
 
   return createStdioDescriptor({
     name,
@@ -79,7 +80,7 @@ export function createSqlServerDescriptor(options) {
     description: "SQL Server MCP server with read-only principal boundaries and gated writes.",
     capabilities: {
       requiresInteractiveApproval: writeEnabled && !localWriteOnly,
-      emitsUserInteractionMeta: !approvalOptOut,
+      ...(isDefaultLaunch || approvalOptOut ? { emitsUserInteractionMeta: !approvalOptOut } : {}),
       eagerContextWarning: true,
     },
   });
