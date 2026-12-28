@@ -1,6 +1,7 @@
 import { join, posix as posixPath, win32 as win32Path } from "node:path";
 
 import {
+  isPlainRecord,
   RegistrarError,
   type ServerDescriptor,
   validateDescriptor,
@@ -55,10 +56,6 @@ export interface ClaudeLoadedSettingsScope {
   readonly root?: string;
   readonly settings?: Readonly<Record<string, unknown>>;
   readonly unreadable?: string;
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function resolveHomeDir(

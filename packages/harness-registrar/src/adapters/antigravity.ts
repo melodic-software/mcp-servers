@@ -1,6 +1,7 @@
 import { join } from "node:path";
 
 import {
+  isPlainRecord,
   RegistrarError,
   type ServerTransport,
   validateDescriptor,
@@ -57,10 +58,6 @@ function toMcpServerEntry(transport: ServerTransport): Record<string, unknown> {
   return {
     url: transport.url,
   };
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 interface McpConfigDocument {

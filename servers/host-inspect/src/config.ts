@@ -29,6 +29,15 @@ export interface TargetConfig {
   readonly timeoutMs: number;
 }
 
+export function targetIdentity(target: TargetConfig) {
+  return {
+    target: target.name,
+    ...(target.label === undefined ? {} : { label: target.label }),
+    transport: target.transport,
+    os: target.os,
+  };
+}
+
 export interface ResolvedHostInspectConfig {
   readonly source: "file" | "implicit-local";
   readonly configPath?: string | undefined;

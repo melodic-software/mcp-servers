@@ -1,4 +1,4 @@
-import { detectLocalOs, type TargetConfig, type TargetOs } from "../config.ts";
+import { detectLocalOs, type TargetConfig, type TargetOs, targetIdentity } from "../config.ts";
 import { type ExecPort, formatExecError, nodeExecPort, runRemotePosixProbe } from "../exec.ts";
 import {
   checkLocalRepoConfig,
@@ -117,24 +117,13 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-function hygieneIdentity(
-  target: TargetConfig,
-): Pick<HostHygieneResult, "target" | "label" | "transport" | "os"> {
-  return {
-    target: target.name,
-    ...(target.label === undefined ? {} : { label: target.label }),
-    transport: target.transport,
-    os: target.os,
-  };
-}
-
 function offlineHygiene(
   target: TargetConfig,
   durationMs: number,
   error: string,
 ): HostHygieneResult {
   return {
-    ...hygieneIdentity(target),
+    ...targetIdentity(target),
     online: false,
     durationMs,
     error,
@@ -291,7 +280,7 @@ function parseWindowsHygiene(
       : (JSON.parse(goneStdout.trim()) as RawWindowsGoneBranches);
   const goneBranches = parseWindowsGone(rawGone);
   return {
-    ...hygieneIdentity(target),
+    ...targetIdentity(target),
     online: true,
     durationMs,
     vhdx: parseWindowsVhdx(parsed.vhdx),
@@ -462,7 +451,7 @@ function parsePosixHygiene(
   const goneBranches = finalizeGoneBranches(target.reposRoot, gone);
 
   return {
-    ...hygieneIdentity(target),
+    ...targetIdentity(target),
     online: true,
     durationMs,
     ...(systemdUser === undefined ? {} : { systemdUser }),
@@ -699,7 +688,7 @@ async function probeLocalPosixHygiene(
         }),
   ]);
   return {
-    ...hygieneIdentity(target),
+    ...targetIdentity(target),
     online: true,
     durationMs: Date.now() - startedAt,
     ...(systemdUser === undefined ? {} : { systemdUser }),

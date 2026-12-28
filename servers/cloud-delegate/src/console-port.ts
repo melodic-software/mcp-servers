@@ -2,15 +2,8 @@ import { constants } from "node:http2";
 
 import { DEFAULT_CONSOLE_PROBE_TIMEOUT_MS, DEFAULT_TIMEOUT_MS } from "./config.ts";
 import { CloudDelegateError, toUnsentError } from "./errors.ts";
+import { asNumber, asString } from "./gh-cli-transport.ts";
 import type { ConsolePort, FetchPort } from "./port-types.ts";
-
-function asString(value: unknown, fallback = ""): string {
-  return typeof value === "string" ? value : fallback;
-}
-
-function asNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
 
 function isClientError(status: number): boolean {
   return (

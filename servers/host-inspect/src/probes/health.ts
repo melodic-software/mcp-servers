@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import os from "node:os";
 import { join } from "node:path";
 
-import type { TargetConfig, TargetOs } from "../config.ts";
+import { type TargetConfig, type TargetOs, targetIdentity } from "../config.ts";
 import {
   type ExecPort,
   type ExecResult,
@@ -121,20 +121,9 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-function hostIdentity(
-  target: TargetConfig,
-): Pick<HostHealthResult, "target" | "label" | "transport" | "os"> {
-  return {
-    target: target.name,
-    ...(target.label === undefined ? {} : { label: target.label }),
-    transport: target.transport,
-    os: target.os,
-  };
-}
-
 function offlineHealth(target: TargetConfig, durationMs: number, error: string): HostHealthResult {
   return {
-    ...hostIdentity(target),
+    ...targetIdentity(target),
     online: false,
     durationMs,
     error,
@@ -213,7 +202,7 @@ function parsePosixHealth(
   const cpuCount = Number(kv.get("CPUS"));
 
   return {
-    ...hostIdentity(target),
+    ...targetIdentity(target),
     online: true,
     durationMs,
     hostname: kv.get("HOSTNAME") || undefined,
@@ -272,7 +261,7 @@ function parseWindowsHealth(
   const kernel = [parsed.osCaption, parsed.osVersion].filter(Boolean).join(" ") || undefined;
 
   return {
-    ...hostIdentity(target),
+    ...targetIdentity(target),
     online: true,
     durationMs,
     hostname: parsed.hostname,
@@ -371,7 +360,7 @@ async function probeLocalHealth(
   const durationMs = Date.now() - startedAt;
 
   return {
-    ...hostIdentity(target),
+    ...targetIdentity(target),
     online: true,
     durationMs,
     hostname: os.hostname(),
