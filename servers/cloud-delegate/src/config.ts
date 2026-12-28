@@ -22,6 +22,7 @@ const MAX_RUN_CHECK_INTERVAL_SECONDS = 300;
 const DEFAULT_API_RESERVE = 500;
 const DEFAULT_PUBLIC_STARTS_ENABLED = false;
 const DEFAULT_MAX_ACTIVE_RUNS = 1;
+const DEFAULT_CAMPAIGN_EXCLUSION_LABELS = ["session-owned"];
 export const MAX_COUNTED_RUNS = 30;
 export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([]);
 
@@ -62,6 +63,12 @@ const VALID_CAPABILITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
+export const RepositoryNameSchema = z
+  .string()
+  .regex(VALID_REPO, "Repository must be in owner/name format.")
+  .refine((repo) => !repo.includes(".."), "Repository must not contain '..'.");
+export const CampaignIssueNumberSchema = z.int32().positive();
+
 const WorkflowFilenameSchema = z
   .string()
   .regex(VALID_WORKFLOW, "Workflow must be a .yml or .yaml filename.");
@@ -93,6 +100,7 @@ export interface ResolvedCloudDelegateConfig {
   readonly factsCommand?: readonly string[] | undefined;
   readonly apiReserve: number;
   readonly publicStartsEnabled: boolean;
+  readonly campaignExclusionLabels: readonly string[];
 }
 
 export interface ConfigFsPort {
@@ -138,12 +146,7 @@ function validateLoopbackConsoleUrl(rawUrl: string): string {
 
 const RawConfigSchema = z.object({
   repositories: z
-    .array(
-      z
-        .string()
-        .regex(VALID_REPO, "Repository must be in owner/name format.")
-        .refine((repo) => !repo.includes(".."), "Repository must not contain '..'."),
-    )
+    .array(RepositoryNameSchema)
     .min(1, "At least one allowlisted repository is required."),
   allowedWorkflows: z.array(WorkflowFilenameSchema).optional(),
   consoleUrl: z.string().min(1).optional(),
@@ -168,6 +171,9 @@ const RawConfigSchema = z.object({
     .optional(),
   apiReserve: z.number().int().min(0).default(DEFAULT_API_RESERVE),
   publicStartsEnabled: z.boolean().default(DEFAULT_PUBLIC_STARTS_ENABLED),
+  campaignExclusionLabels: z
+    .array(z.string().trim().min(1))
+    .default(DEFAULT_CAMPAIGN_EXCLUSION_LABELS),
 });
 
 export type WarningPort = (message: string) => void;
@@ -244,6 +250,7 @@ export function parseCloudDelegateConfig(
     factsCommand: parsed.data.factsCommand,
     apiReserve: parsed.data.apiReserve,
     publicStartsEnabled: parsed.data.publicStartsEnabled,
+    campaignExclusionLabels: parsed.data.campaignExclusionLabels,
   };
 }
 
@@ -264,19 +271,33 @@ function dedupeCaseInsensitive(values: readonly string[], label: string): string
   return out;
 }
 
+function findAllowedRepository(
+  config: ResolvedCloudDelegateConfig,
+  repository: string,
+): string | undefined {
+  return config.repositories.find((r) => r.toLowerCase() === repository.toLowerCase());
+}
+
+export function isRepositoryAllowed(
+  config: ResolvedCloudDelegateConfig,
+  repository: string,
+): boolean {
+  return findAllowedRepository(config, repository) !== undefined;
+}
+
 export function assertRepositoryAllowed(
   config: ResolvedCloudDelegateConfig,
   repository: string,
 ): string {
   const trimmed = repository.trim();
-  if (!VALID_REPO.test(trimmed) || trimmed.includes("..")) {
+  if (!RepositoryNameSchema.safeParse(trimmed).success) {
     throw new CloudDelegateError(
       "USAGE",
       `Invalid repository "${repository}": expected owner/name.`,
       "Pass a repository in owner/name format, e.g. acme/demo-app.",
     );
   }
-  const match = config.repositories.find((r) => r.toLowerCase() === trimmed.toLowerCase());
+  const match = findAllowedRepository(config, trimmed);
   if (match === undefined) {
     const location =
       config.configPath ?? "~/.config/cloud-delegate/config.json (or $CLOUD_DELEGATE_CONFIG)";
@@ -381,6 +402,7 @@ export async function loadCloudDelegateConfig(
       runCheckIntervalSeconds: DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
       apiReserve: DEFAULT_API_RESERVE,
       publicStartsEnabled: DEFAULT_PUBLIC_STARTS_ENABLED,
+      campaignExclusionLabels: DEFAULT_CAMPAIGN_EXCLUSION_LABELS,
     };
   }
 

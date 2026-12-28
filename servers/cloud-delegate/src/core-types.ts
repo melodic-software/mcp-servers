@@ -1,3 +1,4 @@
+import type { CampaignStatus } from "./campaign-status.ts";
 import type { ResolvedCloudDelegateConfig, WarningPort } from "./config.ts";
 import type { BoundedRunKind } from "./dispatch-context.ts";
 import { PR_CHECK_SUITE_EVENT } from "./gh-change-waiter.ts";
@@ -95,6 +96,11 @@ export type CloudStatusResult =
   | { readonly repository: string; readonly kind: "pr"; readonly status: PrStatusSummary }
   | { readonly repository: string; readonly kind: "run"; readonly status: RunStatusSummary };
 
+export interface GetCampaignStatusInput {
+  readonly repository: string;
+  readonly issueNumber: number;
+}
+
 export interface AwaitCloudEventInput {
   readonly repository: string;
   readonly kind: AwaitableTargetKind;
@@ -173,6 +179,8 @@ export interface CloudDelegator {
   dispatchWorkflow(input: DispatchCloudWorkflowInput): Promise<DispatchWorkflowResult>;
   delegateIssue(input: DelegateCloudIssueInput): Promise<DelegateCloudIssueResult>;
   getStatus(input: GetCloudStatusInput): Promise<CloudStatusResult>;
+  /** Reads only. */
+  getCampaignStatus(input: GetCampaignStatusInput): Promise<CampaignStatus>;
   awaitEvent(input: AwaitCloudEventInput): Promise<AwaitCloudEventResult>;
   listArtifacts(input: ListCloudArtifactsInput): Promise<readonly ArtifactSummary[]>;
   fetchArtifact(input: FetchCloudArtifactInput): Promise<FetchCloudArtifactResult>;

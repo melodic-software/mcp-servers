@@ -5,19 +5,22 @@ description: Delegate non-interactive repository discovery, research, scans, and
 
 # Cloud delegation
 
-Use the MCP tools or the `cloud-delegate` CLI for large scans, audits, research,
-batch triage, prototypes and well-scoped implementation. Keep interactive edits, UI debugging,
-local GPU or IDE work and sensitive confirmations local.
+Use MCP or the `cloud-delegate` CLI for scans, audits, research, batch triage,
+prototypes and scoped changes. Keep interactive edits, UI debugging, GPU or IDE
+work and sensitive confirmations local.
 
 ## Choose the smallest run
 
-1. Call `list_cloud_targets` first. Check the repository and workflow allowlists
-   and whether dispatch is enabled. Use `describe_cloud_target` to check readiness.
-2. Give the agent a self-contained brief. Put longer details in the issue or an
+1. Call `list_cloud_targets` first. Check repository and workflow allowlists
+   and dispatch permissions. Check readiness with `describe_cloud_target`.
+2. For a parent issue, call `get_campaign_status` (`cloud-delegate campaign-status`).
+   Report `dependencyCycles`. Check `unattributedRuns` for overlapping work,
+   then start only `readyToStart` issues nobody is working on.
+3. Give the agent a self-contained brief. Put longer details in the issue or an
    artifact. For research or review, choose `start_readonly_cloud_run`. For a
    change, specify file boundaries and acceptance criteria before calling
    `start_draft_pr_cloud_run`.
-3. For a tracked child issue or a different workflow, use `delegate_cloud_issue`
+4. For a tracked child issue or a different workflow, use `delegate_cloud_issue`
    or `dispatch_cloud_workflow` only when enabled. Use `--allow-dispatch` on
    the CLI and `--prefetch-url` for HTTPS documentation.
 

@@ -1,4 +1,5 @@
-import type { GitHubPort } from "../port-types.ts";
+import type { CampaignSnapshot, GitHubPort } from "../port-types.ts";
+import { activeRun, campaignSnapshot } from "./campaign.ts";
 import { TEST_RUN_ID } from "./config.ts";
 
 type RepositoryMetadata = Awaited<ReturnType<GitHubPort["getRepositoryMetadata"]>>;
@@ -13,6 +14,9 @@ export function createFakeGitHub(
     readonly remainingApiCalls?: number;
     readonly activeRuns?: number | undefined;
     readonly openPullRequests?: number;
+    readonly campaign?: CampaignSnapshot;
+    /** Issues that an active run works on. */
+    readonly issuesWithRun?: readonly number[];
   } = {},
 ): {
   readonly port: GitHubPort;
@@ -74,6 +78,18 @@ export function createFakeGitHub(
         labelsTruncated: false,
         subIssues: [],
         subIssuesTruncated: false,
+      };
+    },
+    async readCampaign(req) {
+      calls.push(`gh.campaign:${req.repository}#${req.number}`);
+      return state.campaign ?? campaignSnapshot([]);
+    },
+    async findActiveRuns(req) {
+      calls.push(`gh.activeRuns:${req.repository}`);
+      const numbers = state.issuesWithRun ?? [];
+      return {
+        byIssue: new Map(numbers.map((number) => [number, [activeRun(TEST_RUN_ID)]])),
+        unattributed: [],
       };
     },
     async getRunStatus(req) {

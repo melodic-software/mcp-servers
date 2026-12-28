@@ -54,7 +54,7 @@ async function connectServer(opts: Partial<CreateCloudDelegateServerOptions>) {
 }
 
 describe("createCloudDelegateServer", () => {
-  it("exposes only 6 read-only tools by default and bundles SEP-2640 skill", async () => {
+  it("exposes only 7 read-only tools by default and bundles SEP-2640 skill", async () => {
     const { client, logs, close } = await connectServer({});
     try {
       assert.deepEqual(logs, []);
@@ -68,6 +68,7 @@ describe("createCloudDelegateServer", () => {
           "await_cloud_event",
           "describe_cloud_target",
           "fetch_cloud_artifact",
+          "get_campaign_status",
           "get_cloud_status",
           "list_cloud_artifacts",
           "list_cloud_targets",
@@ -91,11 +92,11 @@ describe("createCloudDelegateServer", () => {
     }
   });
 
-  it("separates allowDispatch (9 tools) from destructive allowDelete (10 tools)", async () => {
+  it("separates allowDispatch (10 tools) from destructive allowDelete (11 tools)", async () => {
     const dispatchOnly = await connectServer({ allowDispatch: true });
     try {
       const listed = await dispatchOnly.client.listTools();
-      assert.equal(listed.tools.length, 9);
+      assert.equal(listed.tools.length, 10);
       assert.ok(listed.tools.some((t) => t.name === "dispatch_cloud_workflow"));
       assert.ok(listed.tools.some((t) => t.name === "delegate_cloud_issue"));
       assert.ok(listed.tools.some((t) => t.name === "cancel_cloud_run"));
@@ -110,7 +111,7 @@ describe("createCloudDelegateServer", () => {
     const withDelete = await connectServer({ allowDispatch: true, allowDelete: true });
     try {
       const listed = await withDelete.client.listTools();
-      assert.equal(listed.tools.length, 10);
+      assert.equal(listed.tools.length, 11);
       const delTool = listed.tools.find((t) => t.name === "delete_cloud_run");
       assert.ok(delTool !== undefined);
       assert.match(delTool.description ?? "", /IRREVERSIBLE/);
@@ -132,7 +133,7 @@ describe("createCloudDelegateServer", () => {
         mutating.map((tool) => tool.name).sort((a, b) => a.localeCompare(b)),
         ["cancel_cloud_run", "delegate_cloud_issue", "delete_cloud_run", "dispatch_cloud_workflow"],
       );
-      assert.equal(readOnly.length, 6);
+      assert.equal(readOnly.length, 7);
 
       for (const tool of mutating) {
         assert.strictEqual(

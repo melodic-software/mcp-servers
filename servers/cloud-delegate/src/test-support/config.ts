@@ -19,5 +19,6 @@ export const TEST_CONFIG: ResolvedCloudDelegateConfig = {
   ghCommand: "gh",
   defaultTimeoutMs: 30_000,
   apiReserve: 0,
+  campaignExclusionLabels: ["session-owned"],
   publicStartsEnabled: true,
 };

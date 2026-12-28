@@ -3,6 +3,12 @@ import { describe, it } from "node:test";
 
 import { CLI_VERSION, runCli } from "./cli.ts";
 import type { GitHubPort } from "./port-types.ts";
+import {
+  campaignIssue,
+  campaignSnapshot,
+  linkedIssue,
+  TEST_PARENT_NUMBER,
+} from "./test-support/campaign.ts";
 import { TEST_CONFIG, TEST_REPOSITORY, TEST_WORKFLOW } from "./test-support/config.ts";
 import { createFakeGitHub } from "./test-support/github-port.ts";
 
@@ -337,4 +343,98 @@ describe("cloud-delegate CLI", () => {
     assert.equal(capturedInputs[0]?.context_repo_ids, "501");
     assert.equal(capturedInputs[0]?.prefetch_urls, "https://docs.github.com/en/actions");
   });
+});
+
+describe("campaign-status", () => {
+  async function runCampaign(
+    argv: readonly string[],
+    state: Parameters<typeof createFakeGitHub>[0] = {},
+  ) {
+    const written = { stdout: "", stderr: "" };
+    const exitCode = await runCli(["campaign-status", ...argv], {
+      config: TEST_CONFIG,
+      github: createFakeGitHub(state).port,
+      io: {
+        stdout: (text) => {
+          written.stdout += text;
+        },
+        stderr: (text) => {
+          written.stderr += text;
+        },
+      },
+    });
+    return { exitCode, ...written };
+  }
+  const TARGET = ["--repo", TEST_REPOSITORY, "--issue", String(TEST_PARENT_NUMBER)];
+
+  it("prints a readable summary with every reason by default", async () => {
+    const { exitCode, stdout } = await runCampaign(TARGET, {
+      issuesWithRun: [13],
+      campaign: campaignSnapshot(
+        [
+          campaignIssue(11),
+          campaignIssue(12, { blockedBy: [linkedIssue(11), linkedIssue(12)] }),
+          campaignIssue(13, { labels: ["session-owned"], unreadableBlockerCount: 1 }),
+          campaignIssue(14, { state: "CLOSED" }),
+        ],
+        { unreadableSubIssueCount: 2 },
+      ),
+    });
+    assert.equal(exitCode, 0);
+    assert.equal(
+      stdout,
+      `acme/demo-app#10 Campaign (OPEN)
+
+Ready to start (1)
+  acme/demo-app#11 Task 11
+
+Blocked (1)
+  acme/demo-app#12 Task 12
+    waits for acme/demo-app#11, acme/demo-app#12
+    dependency cycle: acme/demo-app#12
+
+In flight (1)
+  acme/demo-app#13 Task 13
+    active run https://github.com/acme/demo-app/actions/runs/4001
+    label session-owned
+    waits for 1 issue that cannot be read
+
+Done (1)
+  acme/demo-app#14 Task 14
+
+Warnings
+  2 sub-issues cannot be read
+`,
+    );
+  });
+
+  it("keeps terminal control characters in a title out of the summary", async () => {
+    const { stdout } = await runCampaign(TARGET, {
+      campaign: campaignSnapshot([
+        campaignIssue(11, { title: "Fix\u001b[2J\nBlocked \u202e(9)\u2028end" }),
+      ]),
+    });
+    assert.ok(stdout.includes("acme/demo-app#11 Fix [2J Blocked  (9) end\n"));
+  });
+
+  it("prints JSON with --json", async () => {
+    const { stdout } = await runCampaign([...TARGET, "--json"]);
+    assert.deepEqual(JSON.parse(stdout).readyToStart, []);
+  });
+
+  for (const [name, argv, message] of [
+    ["a missing issue", ["--repo", TEST_REPOSITORY], /required option --issue/],
+    ["a non-numeric issue", ["--repo", TEST_REPOSITORY, "--issue", "ten"], /positive integer/],
+    ["an issue beyond GraphQL Int", ["--repo", TEST_REPOSITORY, "--issue", "2147483648"], /issue/i],
+    ["a malformed issue", ["--repo", TEST_REPOSITORY, "--issue", "1.5"], /positive integer/],
+    ["an invalid repository", ["--repo", "acme/../demo-app", "--issue", "1"], /owner\/name/],
+    ["an opt-in flag it does not need", [...TARGET, "--allow-dispatch"], /Unknown flag/],
+  ] as const) {
+    it(`refuses ${name} as a usage error`, async () => {
+      const { exitCode, stderr } = await runCampaign(argv);
+      assert.equal(exitCode, 2);
+      assert.equal(JSON.parse(stderr).code, "USAGE");
+      assert.match(JSON.parse(stderr).error, message);
+    });
+  }
 });
