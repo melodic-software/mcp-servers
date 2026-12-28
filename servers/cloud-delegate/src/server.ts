@@ -554,6 +554,8 @@ export type { CampaignStatus } from "./campaign-status.ts";
 export {
   ALLOW_DELETE_ENV_VAR,
   ALLOW_DISPATCH_ENV_VAR,
+  ALLOWED_VERIFY_MODES,
+  type AllowedVerifyMode,
   CONFIG_ENV_VAR,
   CONSOLE_WRITE_ROUTING,
   type ConsoleWriteRouting,
@@ -562,7 +564,6 @@ export {
   DEFAULT_CONSOLE_WRITE_ROUTING,
   DEFAULT_GH_COMMAND,
   DEFAULT_TIMEOUT_MS,
-  DEFAULT_VERIFY_MODE,
   DELETE_ENABLED_ENV_VAR,
   DISPATCH_ENABLED_ENV_VAR,
   isDeleteEnabledFromEnv,

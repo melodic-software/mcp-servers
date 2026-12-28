@@ -62,16 +62,16 @@ Set `CLOUD_DELEGATE_CONFIG=/var/configs/cloud-delegate.json` (or place a file at
 
 ## Starting runs
 
-Two tools start a cloud agent in one fixed mode. The mode is a constant in the code: no input and no setting changes it.
+Two tools start a cloud agent using a closed set of server-fixed modes. Neither callers nor configuration can supply arbitrary mode names.
 
 | Tool | CLI | Mode sent | Setting that enables it |
 | --- | --- | --- | --- |
-| `start_readonly_cloud_run` | `start-readonly` | `readonly` | `readonlyRun` |
+| `start_readonly_cloud_run` | `start-readonly` | `readonly` (or `readonlyRun.verifyMode` when `runTests` / `--run-tests` is true) | `readonlyRun` (plus explicit `readonlyRun.verifyMode` for `runTests`) |
 | `start_draft_pr_cloud_run` | `start-draft-pr` | `draft-pr` | `draftPrRun` |
 
-Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. `start_readonly_cloud_run` (`start-readonly`) also accepts optional `runTests` (`--run-tests`) to dispatch `readonlyRun.verifyMode` (default `"verify"`) for report-only test runs inside the sandbox without opening a pull request. Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again. If no clear answer comes back, for example after a timeout, the call fails and says that the run may have started. Look for it on GitHub before you start it again.
+Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepos`. `start_readonly_cloud_run` (`start-readonly`) also accepts optional `runTests` (`--run-tests`), which is refused with `NOT_ENABLED` unless the operator explicitly sets `readonlyRun.verifyMode` to an allowlisted report-only mode (`"verify"` or `"readonly-verify"`). Every context repository must have the same owner and be listed in `repositories`, because no person approves each start. `dispatch` and `delegate` do not need it listed. A start returns `repository`, `runId` and `url`. If GitHub gives no run ID, it returns a `note` instead: the run did start, so do not start it again. If no clear answer comes back, for example after a timeout, the call fails and says that the run may have started. Look for it on GitHub before you start it again.
 
-**Your workflow is the real limit.** These tools only pass a mode to the workflow you name. Confirm that it accepts the inputs `task_instructions` and `mode`, and that it limits a `readonly` run to reading and a `draft-pr` run to opening a draft. The checks here prevent mistakes. They do not stop a determined caller, who can edit the config, add an opt-in flag or call `gh` directly.
+**Your workflow is the real limit.** These tools only pass a mode to the workflow you name. Confirm that it accepts the inputs `task_instructions` and `mode`, that it limits a `readonly` run to reading, that any enabled `verify` / `readonly-verify` run runs strictly inside a read-only report-only sandbox (cannot push branches, open pull requests, or mutate issues), and that it limits a `draft-pr` run to opening a draft. The checks here prevent mistakes. They do not stop a determined caller, who can edit the config, add an opt-in flag or call `gh` directly.
 
 **A start sends text out of your machine.** The whole `task` goes to GitHub as a workflow input. The run can repeat it in its logs, artifacts and pull request. On a public repository, assume that anyone can read all of that. An agent misled by hidden instructions can put local text, such as file contents or secrets, into a task, and no person sees it first. So these tools refuse public repositories unless you set `publicStartsEnabled` to `true`. The setting does not check what a task contains: turn it on only if you accept that risk. `dispatch`, where a person approves each call, works on public repositories either way.
 
@@ -80,9 +80,9 @@ Both take `repository`, `task` (1 to 4,000 characters) and optional `contextRepo
 | `readonlyRun`, `draftPrRun` | absent: tool off | How to start each kind of run |
 | `.workflow` | required | The workflow file on the target's `main` branch. It does not need to be in `allowedWorkflows` |
 | `.capability` | absent: not sent | Sent as the workflow input `capability`, for a workflow that needs one |
-| `.maxActivePerRepository` | 1 (up to 30) | Active runs of that workflow (counted per `[mode=<mode>]` tag when present, or conservatively for untagged runs) at which a new start is refused |
-| `readonlyRun.verifyMode` | `"verify"` | Mode dispatched when `runTests` (`--run-tests`) is true; pull-request modes (`pr`, `draft-pr`) are refused |
-| `maxActiveTotal` | absent: no org-wide cap | Optional ceiling (1–100) on active bounded-workflow runs across all allowlisted repositories |
+| `.maxActivePerRepository` | 1 (up to 30) | Active runs of that workflow at which a new start is refused. A run is excluded from a kind's count only when its title carries a recognized `[mode=<mode>]` tag of the other kind (place `[mode=<mode>]` before any caller text in `run-name`); untagged and unknown-mode runs count conservatively |
+| `readonlyRun.verifyMode` | absent (`runTests` refused) | Explicit opt-in closed allowlist (`"verify"` or `"readonly-verify"`) dispatched when `runTests` (`--run-tests`) is true |
+| `maxActiveTotal` | absent: no org-wide cap | Optional ceiling (1–100) on active bounded-workflow runs across all allowlisted repositories. Each `describe` or start checks every allowlisted repository × distinct bounded workflow (up to 6 concurrent REST calls), so size `apiReserve` accordingly |
 | `factsCommand` | absent | A command that prints facts about a repository. The repository is added as its last argument, and no shell is used |
 | `apiReserve` | 500 | GitHub REST calls to keep free. `0` turns the check off |
 | `publicStartsEnabled` | `false` | Whether both start tools may start runs on public repositories |
@@ -142,7 +142,7 @@ A refused call starts and creates nothing. It returns `POLICY_DENIED` with every
 - A `STATE_UNKNOWN` message gives only a generic cause. The MCP server writes the raw cause to its own stderr. The CLI does not, because its stderr goes to the caller: run `factsCommand` or `gh` yourself to see it.
 - The workflow inputs `context_repos`, `context_repo_ids` and `prefetch_urls` cannot be set through `--input`. Use `--context-repo` and `--prefetch-url`.
 - `delegate` refuses `--ref`, `--input`, `--context-repo`, `--prefetch-url` and `--issue-number-key` without `--workflow`, because nothing would receive them.
-- The run count covers the newest 30 runs of the workflow, in any mode.
+- The run count inspects the newest 30 runs of the workflow (failing closed with `STATE_UNKNOWN` if all 30 are active below the configured limit). Per-repository limits exclude a listed run only when its `[mode=<mode>]` tag names a recognized mode of the other kind (runs started by this process always use their recorded kind); untagged runs and runs with other modes (such as `[mode=pr]`) count conservatively toward both per-repository limits and `maxActiveTotal`. Workflows using per-mode counting must put `[mode=<mode>]` in `run-name` ahead of any caller-supplied text.
 - One MCP server makes the starts on a repository one at a time. It also counts a run it started until GitHub lists it, for up to two minutes: GitHub does not say how late its list can be, and a run that never appears must not hold its place for long. A start without a clear answer counts for the same two minutes. One that GitHub refused, or that was never sent, does not count.
 - For `start-draft-pr`, `changeLimit` also counts the unfinished draft pull request runs that this server started. Such a run takes two places from when it opens its pull request until it ends.
 - These limits hold only within one server process. Starts from other processes and machines, including separate CLI calls, can still pass them together, in any number. The limit across them is a `concurrency` group in your workflow.

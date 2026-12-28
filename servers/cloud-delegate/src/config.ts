@@ -27,8 +27,8 @@ export type ConsoleWriteRouting =
   (typeof CONSOLE_WRITE_ROUTING)[keyof typeof CONSOLE_WRITE_ROUTING];
 export const DEFAULT_CONSOLE_WRITE_ROUTING: ConsoleWriteRouting =
   CONSOLE_WRITE_ROUTING.directGitHub;
-export const DEFAULT_VERIFY_MODE = "verify";
-const FORBIDDEN_VERIFY_MODES = new Set(["pr", "draft-pr"]);
+export const ALLOWED_VERIFY_MODES = Object.freeze(["verify", "readonly-verify"] as const);
+export type AllowedVerifyMode = (typeof ALLOWED_VERIFY_MODES)[number];
 export const DEFAULT_RUN_CHECK_INTERVAL_SECONDS = 30;
 const MIN_RUN_CHECK_INTERVAL_SECONDS = 5;
 const MAX_RUN_CHECK_INTERVAL_SECONDS = 300;
@@ -75,7 +75,6 @@ export const VALID_REPO =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/(?:\.[A-Za-z0-9_-][A-Za-z0-9._-]{0,98}|[A-Za-z0-9][A-Za-z0-9._-]{0,99})$/;
 const VALID_WORKFLOW = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(?:yml|yaml)$/i;
 const VALID_CAPABILITY = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const VALID_VERIFY_MODE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const UNSAFE_CMD_CHARS = /[\0\r\n]/;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
@@ -101,14 +100,7 @@ const BoundedRunSchema = z.strictObject({
 });
 
 const ReadonlyRunSchema = BoundedRunSchema.extend({
-  verifyMode: z
-    .string()
-    .regex(VALID_VERIFY_MODE, "Verify mode must be a plain name.")
-    .refine(
-      (mode) => !FORBIDDEN_VERIFY_MODES.has(mode.toLowerCase()),
-      "Verify mode must not select a pull-request mode.",
-    )
-    .optional(),
+  verifyMode: z.enum(ALLOWED_VERIFY_MODES).optional(),
 }).strict();
 
 export type BoundedRunSettings = Readonly<z.infer<typeof BoundedRunSchema>>;

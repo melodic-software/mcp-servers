@@ -366,10 +366,12 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
         assertRepositoryAllowed(config, contextRepository);
       }
       const queueKey = config.maxActiveTotal === undefined ? repository : ORG_START_QUEUE_KEY;
+      const runTests = kind === "readonlyRun" && Boolean(input.runTests);
       const runId = await runInTurn(queueKey, async () => {
         const { workflow, capability, verifyMode } = await gate.authorizeBoundedRun(kind, {
           repository,
           usesContextRepositories: context.contextRepositories.length > 0,
+          runTests,
         });
         const inputs = await resolveContextDispatchInputs(context, github);
         return dispatchBoundedRun(kind, {
@@ -380,8 +382,7 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
             kind,
             capability,
             inputs,
-            runTests: kind === "readonlyRun" ? input.runTests : undefined,
-            verifyMode,
+            verifyMode: runTests ? verifyMode : undefined,
           }),
         });
       });

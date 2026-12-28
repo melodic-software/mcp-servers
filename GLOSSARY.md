@@ -10,7 +10,7 @@ An explicit, fail-closed list of permitted targets (repositories, workflows, hos
 
 ### Bounded run
 
-A cloud run whose mode the server fixes, so neither the caller nor the configuration can change it. A **read-only run** reports findings and changes nothing. A **draft pull request run** proposes a change as a draft. The operator's workflow enforces the mode.
+A cloud run whose mode comes from a closed set of server-fixed non-mutating or draft constants, so neither the caller nor the configuration can supply arbitrary modes. A **read-only run** reports findings and changes nothing; when the operator explicitly opts in to a fixed report-only **verify** mode (`readonlyRun.verifyMode`), the caller may request sandboxed test execution that still returns only artifacts and makes no remote mutations. A **draft pull request run** proposes a change as a draft. The operator's workflow enforces the mode.
 
 ### Campaign
 

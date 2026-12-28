@@ -1,4 +1,5 @@
 import {
+  type AllowedVerifyMode,
   type BoundedRunSettings,
   MAX_COUNTED_RUNS,
   type ReadonlyRunSettings,
@@ -36,6 +37,7 @@ const ACTION_PHRASE: Readonly<Record<GatedAction, string>> = Object.freeze({
 interface RunTarget {
   readonly repository: string;
   readonly usesContextRepositories: boolean;
+  readonly runTests?: boolean | undefined;
 }
 
 interface PlacementVerdict {
@@ -49,7 +51,7 @@ export interface CloudTargetDescription extends Readonly<Record<BoundedRunKind, 
 }
 
 type AuthorizedBoundedRunSettings = BoundedRunSettings & {
-  readonly verifyMode?: string | undefined;
+  readonly verifyMode?: AllowedVerifyMode | undefined;
 };
 
 export interface PlacementGate {
@@ -67,6 +69,27 @@ export interface PlacementGate {
 }
 
 const READ_FAILURE = "The read failed.";
+const MAX_ORG_RUN_READ_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<readonly R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await worker(items[index] as T);
+      }
+    }),
+  );
+  return results;
+}
 
 function describeWithCause(error: unknown): string {
   const { error: message } = formatDiagnosticError(error);
@@ -270,11 +293,13 @@ export function createPlacementGate(options: {
         const pairs = config.repositories.flatMap((repo) =>
           workflows.map((workflow) => ({ repository: repo, workflow })),
         );
-        const results = await Promise.all(
-          pairs.map(async (location) => ({
+        const results = await mapWithConcurrency(
+          pairs,
+          MAX_ORG_RUN_READ_CONCURRENCY,
+          async (location) => ({
             location,
             reading: await recentRunsFor(location.repository, location.workflow),
-          })),
+          }),
         );
         return summarizeOrgActiveRuns(results, startedRuns, config.maxActiveTotal ?? 0);
       })();
@@ -310,11 +335,14 @@ export function createPlacementGate(options: {
     if (listed === undefined) {
       return { activeRuns: { known: true, value: undefined }, activeRunIds: [], startedDrafts: 0 };
     }
-    const verifyMode = "verifyMode" in settings ? settings.verifyMode : undefined;
     const started = startedRuns.countUnfinished(location, listed);
     const allActiveListed = listed.filter((run) => !isRunCompleted(run));
     const activeListed = allActiveListed.filter((run) =>
-      matchesBoundedRunMode({ kind, title: run.title, verifyMode }),
+      matchesBoundedRunMode({
+        kind,
+        title: run.title,
+        recordedKind: run.id === undefined ? undefined : started.recordedKindByRunId.get(run.id),
+      }),
     );
     const count = activeListed.length + started.unlistedForKind[kind];
     if (allActiveListed.length >= MAX_COUNTED_RUNS && count < settings.maxActivePerRepository) {
@@ -419,9 +447,16 @@ export function createPlacementGate(options: {
       };
     },
 
-    async authorizeBoundedRun(kind, { repository, usesContextRepositories }) {
+    async authorizeBoundedRun(kind, { repository, usesContextRepositories, runTests }) {
       const settings = config[kind];
       if (settings === undefined) {
+        throw createDenial(kind, repository, [NOT_ENABLED_REFUSAL]);
+      }
+      if (
+        kind === "readonlyRun" &&
+        runTests &&
+        !("verifyMode" in settings && settings.verifyMode !== undefined)
+      ) {
         throw createDenial(kind, repository, [NOT_ENABLED_REFUSAL]);
       }
       const readings = startReading(repository);

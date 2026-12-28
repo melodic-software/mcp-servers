@@ -43,6 +43,12 @@ export function createStartedRuns(clock: Pick<ClockPort, "now">) {
       const unlistedRuns = unfinished.filter((started) => findListed(started) === undefined);
       const collectIds = (runs: readonly StartedRun[]): readonly number[] =>
         runs.flatMap((started) => (started.runId === undefined ? [] : [started.runId]));
+      const recordedKindByRunId = new Map<number, BoundedRunKind>();
+      for (const started of unfinished) {
+        if (started.runId !== undefined) {
+          recordedKindByRunId.set(started.runId, started.kind);
+        }
+      }
       const unlistedReadonly = unlistedRuns.filter(({ kind }) => kind === "readonlyRun");
       const unlistedDraft = unlistedRuns.filter(({ kind }) => kind === "draftPrRun");
       return {
@@ -56,6 +62,7 @@ export function createStartedRuns(clock: Pick<ClockPort, "now">) {
           readonlyRun: collectIds(unlistedReadonly),
           draftPrRun: collectIds(unlistedDraft),
         },
+        recordedKindByRunId,
         drafts: unfinished.filter(({ kind }) => kind === "draftPrRun").length,
       };
     },

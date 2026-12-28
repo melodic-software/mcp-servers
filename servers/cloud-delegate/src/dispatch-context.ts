@@ -1,4 +1,4 @@
-import { DEFAULT_VERIFY_MODE, VALID_REPO } from "./config.ts";
+import { ALLOWED_VERIFY_MODES, type AllowedVerifyMode, VALID_REPO } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { GitHubPort } from "./port-types.ts";
 import { REPOSITORY_VISIBILITY } from "./repository-facts.ts";
@@ -11,6 +11,11 @@ const BOUNDED_RUN_MODE = Object.freeze({
 export type BoundedRunKind = keyof typeof BOUNDED_RUN_MODE;
 
 const RUN_MODE_TAG = /\[mode=([A-Za-z0-9._-]+)\]/i;
+const READONLY_MODES: ReadonlySet<string> = new Set([
+  BOUNDED_RUN_MODE.readonlyRun,
+  ...ALLOWED_VERIFY_MODES,
+]);
+const DRAFT_PR_MODES: ReadonlySet<string> = new Set([BOUNDED_RUN_MODE.draftPrRun]);
 
 function parseRunModeTag(title: string | undefined): string | undefined {
   if (title === undefined || title === "") return undefined;
@@ -21,15 +26,17 @@ function parseRunModeTag(title: string | undefined): string | undefined {
 export function matchesBoundedRunMode(options: {
   readonly kind: BoundedRunKind;
   readonly title: string | undefined;
-  readonly verifyMode?: string | undefined;
+  readonly recordedKind?: BoundedRunKind | undefined;
 }): boolean {
+  if (options.recordedKind !== undefined) {
+    return options.recordedKind === options.kind;
+  }
   const mode = parseRunModeTag(options.title);
   if (mode === undefined) return true;
   if (options.kind === "readonlyRun") {
-    const verifyMode = (options.verifyMode ?? DEFAULT_VERIFY_MODE).toLowerCase();
-    return mode === BOUNDED_RUN_MODE.readonlyRun || mode === verifyMode;
+    return !DRAFT_PR_MODES.has(mode);
   }
-  return mode === BOUNDED_RUN_MODE.draftPrRun;
+  return !READONLY_MODES.has(mode);
 }
 
 const WORKFLOW_INPUT = Object.freeze({
@@ -231,12 +238,11 @@ export function applyBoundedRunMode(options: {
   readonly kind: BoundedRunKind;
   readonly capability: string | undefined;
   readonly inputs: Readonly<Record<string, string>>;
-  readonly runTests?: boolean | undefined;
-  readonly verifyMode?: string | undefined;
+  readonly verifyMode?: AllowedVerifyMode | undefined;
 }): Record<string, string> {
   const mode =
-    options.kind === "readonlyRun" && options.runTests
-      ? (options.verifyMode ?? DEFAULT_VERIFY_MODE)
+    options.kind === "readonlyRun" && options.verifyMode !== undefined
+      ? options.verifyMode
       : BOUNDED_RUN_MODE[options.kind];
   return {
     ...options.inputs,

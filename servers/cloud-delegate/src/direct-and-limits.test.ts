@@ -214,6 +214,7 @@ describe("Problem 3: direct-github write routing and pre-dispatch fallback", () 
       (err: unknown) =>
         err instanceof CloudDelegateError &&
         Boolean(err.noEffect) &&
+        (err.hint ?? "").includes("consoleProbeTimeoutMs") &&
         isConsoleUnreachableError(err, { mutating: true }),
     );
     assert.ok(Date.now() - startedAt < 2_000, "probeTimeoutMs must abort /api/session quickly");
@@ -315,6 +316,54 @@ describe("Problem 5: wait refusal wording, activeRunIds, per-mode counting, and 
     assert.deepEqual(untaggedDesc.readonlyRun.reasons[0]?.activeRunIds, [301]);
     assert.equal(untaggedDesc.draftPrRun.allowed, false);
     assert.deepEqual(untaggedDesc.draftPrRun.reasons[0]?.activeRunIds, [301]);
+
+    const unknownTagGate = createPlacementGate({
+      config: {
+        ...config,
+        readonlyRun: { workflow: TEST_WORKFLOW, maxActivePerRepository: 1 },
+      },
+      allowDispatch: true,
+      allowDelete: true,
+      github: {
+        ...github.port,
+        listRecentRuns: async () => [
+          { id: 302, status: "in_progress", title: "Run [mode=custom]" },
+        ],
+      },
+      exec: createFactsExec().exec,
+    });
+    const unknownTagDesc = await unknownTagGate.describe(TEST_REPOSITORY);
+    assert.equal(unknownTagDesc.readonlyRun.allowed, false);
+    assert.equal(unknownTagDesc.draftPrRun.allowed, false);
+
+    unknownTagGate.recordBoundedRun(
+      "readonlyRun",
+      { repository: TEST_REPOSITORY, workflow: TEST_WORKFLOW },
+      303,
+    );
+    const spoofedTitleGate = createPlacementGate({
+      config: {
+        ...config,
+        readonlyRun: { workflow: TEST_WORKFLOW, maxActivePerRepository: 1 },
+      },
+      allowDispatch: true,
+      allowDelete: true,
+      github: {
+        ...github.port,
+        listRecentRuns: async () => [
+          { id: 303, status: "in_progress", title: "Task echoed [mode=draft-pr]" },
+        ],
+      },
+      exec: createFactsExec().exec,
+    });
+    spoofedTitleGate.recordBoundedRun(
+      "readonlyRun",
+      { repository: TEST_REPOSITORY, workflow: TEST_WORKFLOW },
+      303,
+    );
+    const spoofedDesc = await spoofedTitleGate.describe(TEST_REPOSITORY);
+    assert.equal(spoofedDesc.readonlyRun.allowed, false);
+    assert.equal(spoofedDesc.draftPrRun.allowed, true);
   });
 
   it("parses and enforces optional maxActiveTotal across allowlisted repositories", async () => {
@@ -422,16 +471,18 @@ describe("Problem 5: wait refusal wording, activeRunIds, per-mode counting, and 
 });
 
 describe("Problem 2: readonlyRun verifyMode and runTests option", () => {
-  it("validates readonlyRun.verifyMode, forbids mutating PR modes, and rejects verifyMode on draftPrRun", () => {
-    const valid = parseCloudDelegateConfig(
-      JSON.stringify({
-        repositories: [TEST_REPOSITORY],
-        readonlyRun: { workflow: TEST_WORKFLOW, verifyMode: "readonly-verify" },
-      }),
-    );
-    assert.equal(valid.readonlyRun?.verifyMode, "readonly-verify");
+  it("validates readonlyRun.verifyMode against a closed allowlist and rejects verifyMode on draftPrRun", () => {
+    for (const verifyMode of ["verify", "readonly-verify"]) {
+      const valid = parseCloudDelegateConfig(
+        JSON.stringify({
+          repositories: [TEST_REPOSITORY],
+          readonlyRun: { workflow: TEST_WORKFLOW, verifyMode },
+        }),
+      );
+      assert.equal(valid.readonlyRun?.verifyMode, verifyMode);
+    }
 
-    for (const verifyMode of ["pr", "draft-pr", "PR", "bad\nmode"]) {
+    for (const verifyMode of ["pr", "draft-pr", "write", "autofix", "PR", "bad\nmode"]) {
       assert.throws(
         () =>
           parseCloudDelegateConfig(
@@ -456,11 +507,40 @@ describe("Problem 2: readonlyRun verifyMode and runTests option", () => {
     );
   });
 
-  it("dispatches verifyMode when runTests=true via MCP and --run-tests via CLI", async () => {
-    const config: ResolvedCloudDelegateConfig = {
+  it("refuses runTests with NOT_ENABLED when verifyMode is unset, and dispatches verifyMode when configured", async () => {
+    const optOutConfig: ResolvedCloudDelegateConfig = {
       ...TEST_CONFIG,
       factsCommand: ["facts"],
       readonlyRun: { workflow: TEST_WORKFLOW, capability: "custom", maxActivePerRepository: 5 },
+    };
+    const optOutGitHub = createFakeGitHub();
+    const optOutService = createCloudDelegator({
+      config: optOutConfig,
+      github: optOutGitHub.port,
+      exec: createFactsExec().exec,
+    });
+    await assert.rejects(
+      () =>
+        optOutService.startBoundedRun("readonlyRun", {
+          repository: TEST_REPOSITORY,
+          task: "Run tests",
+          runTests: true,
+        }),
+      (err: unknown) =>
+        err instanceof CloudDelegateError &&
+        err.code === "POLICY_DENIED" &&
+        err.reasons?.[0]?.code === "NOT_ENABLED",
+    );
+    assert.deepEqual(optOutGitHub.calls, []);
+
+    const config: ResolvedCloudDelegateConfig = {
+      ...optOutConfig,
+      readonlyRun: {
+        workflow: TEST_WORKFLOW,
+        capability: "custom",
+        maxActivePerRepository: 5,
+        verifyMode: "verify",
+      },
     };
 
     const mcpGitHub = createFakeGitHub();
