@@ -344,6 +344,21 @@ describe("createHostInspectDescriptor", () => {
     assert.equal(descriptor.name, "host-inspect");
     assert.equal(descriptor.transport.kind, "stdio");
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, false);
+    assert.ok(descriptor.capabilities);
+    assert.equal(Object.hasOwn(descriptor.capabilities, "emitsUserInteractionMeta"), false);
     assert.equal(descriptor.capabilities?.eagerContextWarning, true);
+  });
+
+  it("honors an explicit approval requirement on the default launch", () => {
+    const descriptor = createHostInspectDescriptor({ requiresInteractiveApproval: true });
+    assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
+    assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, undefined);
+  });
+
+  it("treats even an empty argument override as a custom launch", () => {
+    const descriptor = createHostInspectDescriptor({ args: [], emitsUserInteractionMeta: true });
+    assert.ok(descriptor.capabilities);
+    assert.equal(Object.hasOwn(descriptor.capabilities, "requiresInteractiveApproval"), false);
+    assert.equal(descriptor.capabilities.emitsUserInteractionMeta, true);
   });
 });

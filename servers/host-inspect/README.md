@@ -100,6 +100,8 @@ host-inspect-cli workspaces [--format preflight-v1|json] [--target <name>] \
 
 ## Registration
 
+`createHostInspectDescriptor` sets `requiresInteractiveApproval: false` for the bundled read-only launch. Custom `command` or `args` leave both `requiresInteractiveApproval` and `emitsUserInteractionMeta` undeclared unless you attest them explicitly. Verify the custom launch is read-only before claiming the exemption.
+
 Register as a toggleable plugin (recommended for Antigravity) or stdio server via `@melodic-software/harness-registrar`:
 
 ```bash
