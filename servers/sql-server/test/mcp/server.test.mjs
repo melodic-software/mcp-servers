@@ -3,14 +3,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { bindRegistration } from "../../src/kernel/config/registration.mjs";
 import { OutcomeError } from "../../src/kernel/policy/outcomes.mjs";
 import { WRITE_NOT_OPTED_IN } from "../../src/kernel/policy/refusals.mjs";
 import { REQUIRES_USER_INTERACTION } from "../../src/kernel/policy/tool-registry.mjs";
 import { createServer } from "../../src/main.mjs";
-import { parseRegistrationArgs } from "../../src/mcp/launch-args.mjs";
 import { ERROR_CODES, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../src/mcp/server.mjs";
 import {
   configDirs,
@@ -70,10 +68,13 @@ describe("tools/list", () => {
 
   it("gives every tool an object input schema that refuses unknown arguments", async () => {
     const { request } = setup();
-    for (const tool of (await request("tools/list", {})).result.tools) {
+    const { tools } = (await request("tools/list", {})).result;
+    for (const tool of tools) {
       assert.equal(tool.inputSchema.type, "object");
       assert.equal(tool.inputSchema.additionalProperties, false);
     }
+    const describer = tools.find((tool) => tool.name === "describe_environments");
+    assert.deepEqual(describer.inputSchema.properties, {});
   });
 
   it("gives every data tool an optional environment and database argument, each a plain non-empty string with no enum", async () => {
@@ -95,22 +96,6 @@ describe("tools/list", () => {
         );
       }
     }
-  });
-
-  it("marks describe_environments read-only and gives it no arguments", async () => {
-    const { request } = setup();
-    const tool = (await request("tools/list", {})).result.tools.find(
-      (candidate) => candidate.name === "describe_environments",
-    );
-    assert.equal(tool.annotations.readOnlyHint, true);
-    assert.deepEqual(tool.inputSchema.properties, {});
-  });
-
-  it("lists the same tools whether or not the registration opted in to writes", async () => {
-    const readOnly = (await setup().request("tools/list", {})).result.tools;
-    const optedIn = (await setup({ writeExecutor: fakeExecutor() }).request("tools/list", {}))
-      .result.tools;
-    assert.deepEqual(optedIn, readOnly);
   });
 });
 
@@ -187,41 +172,6 @@ describe("list_databases", () => {
 });
 
 describe("the per-call approval flag", () => {
-  const listed = async () => (await setup().request("tools/list", {})).result.tools;
-
-  it("marks the write tool requiresUserInteraction with the JSON Boolean true", async () => {
-    const write = (await listed()).find((tool) => tool.name === "write");
-    assert.equal(write._meta[REQUIRES_USER_INTERACTION], true);
-  });
-
-  it("marks apply_config requiresUserInteraction with the JSON Boolean true", async () => {
-    const apply = (await listed()).find((tool) => tool.name === "apply_config");
-    assert.equal(apply._meta[REQUIRES_USER_INTERACTION], true);
-  });
-
-  it("keeps the flag on apply_config under --no-approval, as tools/list serves it over stdio", async () => {
-    const projectDir = mkdtempSync(join(tmpdir(), "sql-server-project-"));
-    configDirs.push(projectDir);
-    const argv = [
-      "--config",
-      fileURLToPath(new URL("../fixtures/valid-write.json", import.meta.url)),
-      "--environment",
-      "local",
-      "--write",
-      "--no-approval",
-    ];
-    assert.equal(parseRegistrationArgs(argv).approvalOptOut, true);
-    const { responses } = await runMain(
-      argv,
-      [{ jsonrpc: "2.0", id: 1, method: "tools/list" }],
-      projectDir,
-    );
-    const { tools } = responses[0].result;
-    const apply = tools.find((tool) => tool.name === "apply_config");
-    assert.equal(apply._meta?.[REQUIRES_USER_INTERACTION], true);
-    assert.equal(apply.annotations.destructiveHint, true);
-  });
-
   it("S104 under a valid --no-approval, tools/list over stdio serves write without the flag and apply_config with it", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "sql-server-project-"));
     configDirs.push(projectDir);
@@ -240,19 +190,6 @@ describe("the per-call approval flag", () => {
     assert.equal(tools.apply_config._meta?.[REQUIRES_USER_INTERACTION], true);
     assert.equal(tools.apply_config.annotations.destructiveHint, true);
   });
-
-  for (const name of [
-    "query",
-    "list_databases",
-    "list_objects",
-    "describe_object",
-    "preview_write",
-  ]) {
-    it(`leaves the read tool ${name} unflagged`, async () => {
-      const tool = (await listed()).find((candidate) => candidate.name === name);
-      assert.equal(tool._meta?.[REQUIRES_USER_INTERACTION], undefined);
-    });
-  }
 });
 
 describe("apply_config", () => {

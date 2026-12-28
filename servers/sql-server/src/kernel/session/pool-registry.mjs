@@ -1,7 +1,7 @@
 import { samePrincipal } from "../config/merge.mjs";
 import { OutcomeError } from "../policy/outcomes.mjs";
 import { ToolInputError } from "../policy/refusals.mjs";
-import { ALL_TRANSIENT_ERRORS } from "./target-profile.mjs";
+import { TRANSIENT_ERRORS } from "./transient-errors.mjs";
 
 export const LOGIN_FAILED = 18456;
 const LOGIN_FAILURE_WINDOW_MS = 60_000;
@@ -9,7 +9,6 @@ const THROTTLED = 40501;
 const THROTTLED_FLOOR_MS = 10_000;
 const JITTER = 0.2;
 
-const TRANSIENT = new Set(ALL_TRANSIENT_ERRORS);
 const DATABASE_REFUSALS = new Set([4060, 40613]);
 
 export class CallCancelled extends Error {
@@ -360,7 +359,7 @@ export function createPoolRegistry({
     if (error?.kind === "tls" || error?.kind === "timeout") return error.kind;
     if (error?.kind !== "login") return "unreachable";
     if (DATABASE_REFUSALS.has(error.number)) return "database-unavailable";
-    return TRANSIENT.has(error.number) ? "unreachable" : "auth-failed";
+    return TRANSIENT_ERRORS.has(error.number) ? "unreachable" : "auth-failed";
   }
 
   function connectOutcome(error, environment) {
@@ -382,7 +381,7 @@ export function createPoolRegistry({
   }
 
   const transient = (error) =>
-    Boolean(error?.transient) || (error?.kind === "login" && TRANSIENT.has(error.number));
+    Boolean(error?.transient) || (error?.kind === "login" && TRANSIENT_ERRORS.has(error.number));
   const countsForBreaker = (error) =>
     error instanceof OutcomeError &&
     (error.code === "unreachable" || (error.code === "timeout" && error.phase === "connect"));

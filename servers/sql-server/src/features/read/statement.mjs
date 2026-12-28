@@ -208,7 +208,7 @@ const NOT_AFTER_TERM = new Set([
 ]);
 const READ_RESERVED_KEYWORDS = new Set([...RESERVED_KEYWORDS, "WITHIN"]);
 
-export const SELECT_RESERVED_KEYWORDS = Object.freeze([
+const SELECT_RESERVED_KEYWORDS = Object.freeze([
   "ALL",
   "AND",
   "ANY",

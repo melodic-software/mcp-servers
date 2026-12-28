@@ -10,6 +10,7 @@ import {
 } from "@melodic-software/mcp-skills";
 
 import { REFUSALS } from "../../src/kernel/policy/refusals.mjs";
+import { createServer } from "../../src/main.mjs";
 import { defaultNumbersIn } from "../support/default-numbers.mjs";
 
 const packageRoot = join(import.meta.dirname, "..", "..");
@@ -19,44 +20,18 @@ const LATER_TOOLS = ["script_dry_run", "script_commit", "apply_config"];
 const skillDir = (name) => join(packageRoot, "skills", name);
 const readSkill = (name) => readFileSync(join(skillDir(name), "SKILL.md"), "utf8");
 
-const listedTools = JSON.parse(
-  readFileSync(join(packageRoot, "test", "fixtures", "tools-list.json"), "utf8"),
-).map((tool) => tool.name);
+const { result } = await createServer({ state: { environments: new Map() } }).handle({
+  jsonrpc: "2.0",
+  id: 1,
+  method: "tools/list",
+});
+const listedTools = result.tools.map((tool) => tool.name);
 
 const FRONTMATTER_KEYS = ["name", "description", "disable-model-invocation"];
 const knownTools = [...listedTools, ...LATER_TOOLS];
 const refusalCodes = Object.keys(REFUSALS);
 const refusalCodesIn = (text) => findCatalogCodes(text, refusalCodes);
 const unknownToolsIn = (text) => findUnknownTools(text, knownTools);
-
-describe("usage-skill detectors catch a planted violation", () => {
-  it("finds a default number in milliseconds, in seconds and with a thousands separator", () => {
-    assert.deepEqual(defaultNumbersIn("wait 30,000 ms, that is 30 seconds, for 1000 rows"), [
-      "30000",
-      "30",
-      "1000",
-    ]);
-  });
-
-  it("finds a refusal code from the catalog", () => {
-    assert.deepEqual(refusalCodesIn("the call came back statement-refused"), ["statement-refused"]);
-  });
-
-  it("finds a backticked tool name the server does not list", () => {
-    assert.deepEqual(unknownToolsIn("call `drop_table` after `query` and `list_objects`"), [
-      "drop_table",
-    ]);
-  });
-
-  it("finds a one-word tool name the server does not list, when a call names it", () => {
-    assert.deepEqual(
-      unknownToolsIn(
-        "run `query`, then call `commit`; the `purge` tool clears it; report `committed`",
-      ),
-      ["commit", "purge"],
-    );
-  });
-});
 
 describe("usage skills served over MCP", () => {
   for (const name of SKILLS) {

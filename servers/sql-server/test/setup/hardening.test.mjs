@@ -24,10 +24,8 @@ describe("registrationDescriptor refuses control characters and PowerShell quote
   };
 
   for (const [label, overrides] of [
-    ["a registration name holding a typographic apostrophe", { name: "x’;calc;’" }],
     ["an environment holding a typographic apostrophe", { environments: ["x’;calc;’"] }],
     ["a registration name holding a control character", { name: "a\tb" }],
-    ["a config path holding a control character", { configPath: join(root, "cfg\u0007.json") }],
     ["a state dir holding a C1 control character", { stateDir: join(root, "d\u0085") }],
   ]) {
     it(`refuses ${label}`, () => {

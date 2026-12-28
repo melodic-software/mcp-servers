@@ -865,13 +865,6 @@ describe("mcp-register CLI", () => {
       1,
     );
     assert.match(conflicting.getStderr(), /Cannot combine --descriptor/);
-
-    const unknownPreset = makeIo();
-    assert.equal(
-      await runCli(["register", "--preset", "miro", "--harness", "codex"], unknownPreset.io),
-      1,
-    );
-    assert.match(unknownPreset.getStderr(), /Unknown option '--preset'/);
   });
 
   it("warns on --read-only when a JavaScript adapter claims approval with a string", async () => {

@@ -32,7 +32,7 @@ const POSITION_X_DESCRIPTION =
 const POSITION_Y_DESCRIPTION =
   "Y coordinate of the note's center. Board-center-relative (0 = board center) by default; relative to the parent frame's top-left corner when the note is in a frame (parent_id)";
 
-export const stickyNoteSchema = z.object({
+const stickyNoteSchema = z.object({
   content: z.string().describe("Text content"),
   color: z.enum(STICKY_NOTE_COLORS).default("light_yellow").describe("Fill color name"),
   shape: z

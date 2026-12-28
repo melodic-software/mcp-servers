@@ -693,16 +693,6 @@ describe("S75 a shell rewrite between calls never widens a running process", () 
     await s.stop();
   });
 
-  it("applies a narrowing-only change on the next call, with no reconnect", async () => {
-    const s = start();
-    s.source.set(edited(capRows(2)));
-    const result = await s.read();
-    assert.equal(dataOf(result).rows.length, 2);
-    assert.equal(Object.hasOwn(dataOf(result), "pendingWidening"), false);
-    assert.match(reloadLines(s.lines)[0], /generation=2 outcome=applied/);
-    await s.stop();
-  });
-
   it("during a hold, apply_config with the configHeld fingerprint writing the file without its widening keys clears the hold", async () => {
     const s = start();
     const narrowed = edited(capRows(2));

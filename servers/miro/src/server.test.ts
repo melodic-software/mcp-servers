@@ -132,6 +132,25 @@ describe("createMiroServer", () => {
     }
   });
 
+  it("rejects a tag color the Miro create-tag API does not accept before calling Miro", async () => {
+    const { client, close } = await connectServer();
+    const createTag = async (color: string) => {
+      const result = await client.callTool({
+        name: "miro_create_tag",
+        arguments: { board_id: "b1", title: "T", color },
+      });
+      return JSON.stringify(result.content);
+    };
+    try {
+      const orange = await createTag("orange");
+      assert.match(orange, /color/);
+      assert.equal(orange.includes(MISSING_TOKEN_MESSAGE), false);
+      assert.ok((await createTag("black")).includes(MISSING_TOKEN_MESSAGE));
+    } finally {
+      await close();
+    }
+  });
+
   it("attaches anthropic/requiresUserInteraction _meta to all 10 mutating tools and omits it on read-only tools", async () => {
     const { client, close } = await connectServer();
     try {

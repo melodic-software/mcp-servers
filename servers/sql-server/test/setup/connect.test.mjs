@@ -62,6 +62,38 @@ describe("connect mode reads through the session and goes on past a failure (S10
   });
 });
 
+describe("connect mode reports a read login that can change data", () => {
+  for (const { readMode, status, reason } of [
+    { status: "FAIL", reason: "; remove those grants from the principal" },
+    {
+      readMode: "filtered-admin",
+      status: "WARN",
+      reason: " (filtered-admin: the reject list, not the login, keeps reads read-only)",
+    },
+  ]) {
+    it(`reports ${status} for UPDATE when readMode is ${readMode ?? "the default"}`, async () => {
+      const rows = await connectRows({
+        config: {
+          schemaVersion: 1,
+          environments: {
+            healthy: { ...config.environments.healthy, ...(readMode ? { readMode } : {}) },
+          },
+        },
+        environments: ["healthy"],
+        env,
+        driver: createFakeDriver({
+          answer: (sql) =>
+            sql.includes("fn_my_permissions") ? [["SELECT"], ["UPDATE"]] : answer(sql),
+        }),
+      });
+      assert.deepEqual(
+        rows.filter((row) => row.item === "grants healthy read"),
+        [{ status, item: "grants healthy read", detail: `checked app: UPDATE${reason}` }],
+      );
+    });
+  }
+});
+
 describe("connect mode checks the DMV permission script signatures need, by engine version (PLAN D26)", () => {
   const scripted = {
     schemaVersion: 1,

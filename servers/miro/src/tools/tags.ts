@@ -7,7 +7,7 @@ import { REQUIRES_USER_INTERACTION_META } from "./approval.ts";
 import { hasCapability } from "./capability.ts";
 
 // Tag colors: https://developers.miro.com/reference/create-tag
-export const TAG_COLORS = [
+const TAG_COLORS = [
   "red",
   "light_green",
   "cyan",

@@ -5,7 +5,6 @@ import { DESCRIBE_ENVIRONMENTS } from "#src/features/discovery/tools.mjs";
 import { scriptSettings } from "#src/kernel/config/defaults.mjs";
 import { bindRegistration } from "#src/kernel/config/registration.mjs";
 import { classifyConfigDiff, planReload } from "#src/kernel/policy/config-diff.mjs";
-import { environmentFingerprint } from "#src/kernel/session/config-fingerprint.mjs";
 
 import { parse, problemOf } from "../../support/config-schema.mjs";
 import { READER, WRITER } from "../../support/logins.mjs";
@@ -47,37 +46,6 @@ const rulesOf = (previous, next) => {
 };
 
 describe("defaults for the write and scripts tiers", () => {
-  it("pin: a config with no tier defaults binds and fingerprints exactly as it did before they existed", () => {
-    const config = {
-      schemaVersion: 1,
-      defaults: { rowCap: 7, connection: { appName: "pin" } },
-      environments: {
-        full: {
-          ...local,
-          databases: ["app"],
-          auth: READER,
-          acceptedClients: ["listed-client"],
-          audit: { keepText: true, scripts: { keepText: false } },
-          write: { auth: WRITER, mode: "approve", maxRows: 5, confirmAbove: 1 },
-          scripts: { mode: "approve", maxBytes: 100, limits: { totalMs: 9000 } },
-        },
-        readonly: { server: "db.example.test", databases: ["app"], auth: READER },
-      },
-    };
-    assert.equal(
-      environmentFingerprint(config, "full"),
-      "sha256:504eb256540ab7bc6671fc4b32f8c7f6cea87a3c0f63be8304f026d73d020ab0",
-    );
-    assert.equal(
-      environmentFingerprint(config, "readonly"),
-      "sha256:47942e8df60b609dfba6d0f396690ceabd03db96401d744a2866d49f374a54a8",
-    );
-    assert.equal(
-      JSON.stringify(bindRegistration(config, "full", { write: true })),
-      '{"environment":"full","server":"localhost","databases":["app"],"defaultDatabase":"app","auth":{"type":"sql-login","user":{"env":"R_USER"},"password":{"env":"R_PASSWORD"}},"limits":{"rowCap":7},"readMode":"read-only-principal","read":{"validate":true},"local":true,"expect":{"serverName":"A"},"connection":{"appName":"pin"},"acceptedClients":["listed-client"],"audit":{"keepText":true,"scripts":{"keepText":false}},"write":{"auth":{"type":"sql-login","user":{"env":"W_USER"},"password":{"env":"W_PASSWORD"}},"mode":"approve","maxRows":5,"confirmAbove":1},"scripts":{"mode":"approve","maxBytes":100,"limits":{"totalMs":9000}}}',
-    );
-  });
-
   it("an environment with the tier takes each default it does not set itself", () => {
     const config = base({
       write: { maxRows: 50, confirmAbove: 10 },

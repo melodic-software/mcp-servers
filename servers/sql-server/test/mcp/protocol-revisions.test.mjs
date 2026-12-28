@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { loadSkillCatalog } from "@melodic-software/mcp-skills";
 
 import { createServer } from "../../src/main.mjs";
-import { CACHE_HINTS, LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../src/mcp/server.mjs";
+import { LEGACY_PROTOCOL_VERSION, PROTOCOL_VERSION } from "../../src/mcp/server.mjs";
 import { byCodeUnit } from "../support/by-code-unit.mjs";
 import { modernMeta, serveLines } from "./server-harness.mjs";
 
@@ -47,22 +47,13 @@ const CACHEABLE = [
 ];
 
 describe("cache hints", () => {
-  it("are one public scope and one positive ttlMs constant", () => {
-    assert.equal(CACHE_HINTS.cacheScope, "public");
-    assert.ok(
-      Number.isInteger(CACHE_HINTS.ttlMs) && CACHE_HINTS.ttlMs > 0,
-      `got ${CACHE_HINTS.ttlMs}`,
-    );
-    assert.equal(Object.isFrozen(CACHE_HINTS), true);
-  });
-
   for (const [method, params] of CACHEABLE) {
     it(`ride on the 2026-07-28 ${method} result`, async () => {
       const { result, error } = await setup().request(method, params);
       assert.equal(error, undefined, JSON.stringify(error));
       assert.equal(result.resultType, "complete");
       assert.equal(result.cacheScope, "public");
-      assert.equal(result.ttlMs, CACHE_HINTS.ttlMs);
+      assert.ok(Number.isInteger(result.ttlMs) && result.ttlMs > 0, `got ${result.ttlMs}`);
     });
   }
 

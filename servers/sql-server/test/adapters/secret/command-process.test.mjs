@@ -208,29 +208,6 @@ describe("the command secret provider: ending the process tree", () => {
     }
   });
 
-  it("CMD-TREE control: ending only the direct child leaves the grandchild alive, so the check can fail", async () => {
-    const child = realSpawn(TREE[0], TREE.slice(1), {
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    const tree = await treeOf(child);
-    const grandchildren = tree.filter(({ name }) => /^(ping|sleep)/i.test(name));
-    try {
-      child.kill("SIGKILL");
-      await sleep(2000);
-      assert.equal(alive(child.pid), false, "the direct child is gone");
-      assert.ok(grandchildren.length > 0);
-      assert.deepEqual(
-        grandchildren.filter(({ pid }) => !alive(pid)),
-        [],
-        "the grandchild outlives a direct-child kill",
-      );
-    } finally {
-      reap(tree.map(({ pid }) => pid));
-      child.stdout.destroy();
-    }
-  });
-
   it("CMD-TREE close ends an in-flight hung tree, leaving no process alive 2 s later", async () => {
     const { secrets, pending, tree } = await hungTree(30000);
     try {

@@ -108,6 +108,168 @@ function runCheck(args, env, cwd) {
   return { status: result.status, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
+const hasRow = (out, status, item, detail = "") =>
+  new RegExp(`^${status} {2}${item}: .*${detail}`, "m").test(out);
+
+function startContainer(container, sa) {
+  if (docker(["image", "inspect", IMAGE]).status !== 0 && docker(["pull", IMAGE]).status !== 0)
+    throw new Error(`cannot pull ${IMAGE}`);
+  const started = docker(
+    [
+      "run",
+      "--detach",
+      "--name",
+      container,
+      "-e",
+      "ACCEPT_EULA=Y",
+      "-e",
+      "MSSQL_PID=Developer",
+      "-e",
+      "MSSQL_SA_PASSWORD",
+      "-p",
+      "127.0.0.1::1433",
+      IMAGE,
+    ],
+    { ...process.env, MSSQL_SA_PASSWORD: sa },
+  );
+  if (started.status !== 0)
+    throw new Error(`docker run exited ${started.status}: ${started.stderr.trim()}`);
+  return Number(docker(["port", container, "1433/tcp"]).stdout.split("\n")[0].split(":").at(-1));
+}
+
+async function connectWhenReady(tedious, port, sa) {
+  const deadline = Date.now() + READY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      return await connect(tedious, port, "sa", sa);
+    } catch (error) {
+      if (Date.now() > deadline) throw new Error(`SQL Server did not accept sa: ${error.message}`);
+      await sleep(2_000);
+    }
+  }
+}
+
+function writeState(dir) {
+  const project = join(dir, "project");
+  const claude = join(dir, "claude");
+  const data = join(dir, "data");
+  const auditDir = join(dir, "audit");
+  for (const path of [project, claude, data, join(auditDir, AUDIT_HOME)])
+    mkdirSync(path, { recursive: true });
+  writeFileSync(
+    join(data, RELOAD_STATE_FILE),
+    JSON.stringify({ pending: ["/environments/added"], since: "2026-12-02T00:00:00.000Z" }),
+  );
+  writeFileSync(
+    join(auditDir, AUDIT_HOME, "audit-2026-12-02-1-1-0000abcd.jsonl"),
+    `${JSON.stringify({ type: "pending", id: "seeded-pending", time: "2026-12-02T00:00:00.000Z", pid: 1, environment: "clean", database: "app" })}\n`,
+  );
+  return { project, claude, data, auditDir };
+}
+
+function checkEnv(claude, secrets) {
+  const env = {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    HOME: claude,
+    USERPROFILE: claude,
+    SETUP_WRONGPW_USER: "setup_clean",
+    SETUP_WRONGPW_PASSWORD: SENTINEL,
+  };
+  for (const name of LOGINS) {
+    env[`SETUP_${name.toUpperCase()}_USER`] = `setup_${name}`;
+    env[`SETUP_${name.toUpperCase()}_PASSWORD`] = secrets[name];
+  }
+  return env;
+}
+
+function expectGrantRows(expect, full) {
+  const row = (...wanted) => hasRow(full.out, ...wanted);
+  expect("S105", full.status === 1, `full run exit ${full.status}`);
+  for (const name of ["direct", "object", "role"])
+    expect(
+      "S105",
+      row("FAIL", `grants ${name} read`, "checked app: .*UPDATE"),
+      `no FAIL grants row for ${name}`,
+    );
+  expect(
+    "S105",
+    row("PASS", "grants clean read", "checked app: no permission"),
+    "no PASS grants row for clean",
+  );
+  expect(
+    "S105",
+    row("FAIL", "databases twodb read", "other is reachable but outside the allow-list"),
+    "no FAIL row for the two-database reach",
+  );
+  expect(
+    "S105",
+    row("FAIL", "databases writing write", "other is reachable"),
+    "no FAIL row for the write principal reaching other",
+  );
+  expect("S105", row("INFO", "databases clean read system", "master"), "no system databases row");
+}
+
+function expectConnectRows(expect, full, { serverName, secrets }) {
+  const row = (...wanted) => hasRow(full.out, ...wanted);
+  for (const [name, code] of [
+    ["unreachable", ""],
+    ["wrong-password", "auth"],
+    ["expect-mismatch", ""],
+    ["tls-strict", ""],
+  ]) {
+    expect("S106", row("FAIL", `connect ${name} read`, code), `no FAIL connect row for ${name}`);
+  }
+  expect(
+    "S106",
+    row("PASS", "connect clean read", `reached ${serverName}`),
+    "a later environment got no row after the seeded failures",
+  );
+  expect("S106", row("WARN", "linked servers clean", "loop_link"), "no linked-server WARN");
+  expect("S106", row("WARN", "pending widening", "/environments/added"), "no pending-widening row");
+  expect(
+    "S106",
+    row("FAIL", "audit unresolved", "clean seeded-pending"),
+    "no unresolved-record row",
+  );
+  expect("S106", !full.out.includes(SENTINEL), "the sentinel password reached the output");
+  expect(
+    "S106",
+    !Object.values(secrets).some((secret) => full.out.includes(secret)),
+    "a password reached the output",
+  );
+}
+
+async function expectCleanLogin(expect, { admin, tedious, dir, port, serverName, env, project }) {
+  const cleanOnly = join(dir, "clean.json");
+  const cleanConfig = config({ port, serverName });
+  cleanConfig.environments = { clean: cleanConfig.environments.clean };
+  writeFileSync(cleanOnly, JSON.stringify(cleanConfig));
+  const clean = runCheck(["--config", cleanOnly], env, project);
+  expect("S105", clean.status === 0, `the clean login alone exited ${clean.status}:\n${clean.out}`);
+
+  await batch(admin, tedious, "EXEC sp_droplinkedsrvlogin N'loop_link', NULL;");
+  const unmapped = runCheck(["--config", cleanOnly], env, project);
+  expect(
+    "S106",
+    unmapped.status === 0 && hasRow(unmapped.out, "PASS", "connect clean read"),
+    `the check after sp_droplinkedsrvlogin exited ${unmapped.status}:\n${unmapped.out}`,
+  );
+  expect(
+    "S106",
+    !hasRow(unmapped.out, "WARN", "linked servers clean"),
+    "sp_droplinkedsrvlogin, the fix that the linked-server WARN names, did not clear it. Correct linkedServerDetail or the LINKED query in skills/setup/scripts/connect.mjs; removing this check is not a fix",
+  );
+}
+
+function report(failures) {
+  for (const [check, list] of Object.entries(failures)) {
+    if (list.length) for (const failure of list) print(`FAIL: ${check} ${failure}`);
+    else print(`PASS: ${check}`);
+  }
+  return Object.values(failures).some((list) => list.length) ? 1 : 0;
+}
+
 async function main() {
   if (!dockerAvailable()) {
     print("SKIP: docker not available");
@@ -124,157 +286,20 @@ async function main() {
   let admin;
   try {
     const sa = newPassword();
-    if (docker(["image", "inspect", IMAGE]).status !== 0 && docker(["pull", IMAGE]).status !== 0)
-      throw new Error(`cannot pull ${IMAGE}`);
-    const started = docker(
-      [
-        "run",
-        "--detach",
-        "--name",
-        container,
-        "-e",
-        "ACCEPT_EULA=Y",
-        "-e",
-        "MSSQL_PID=Developer",
-        "-e",
-        "MSSQL_SA_PASSWORD",
-        "-p",
-        "127.0.0.1::1433",
-        IMAGE,
-      ],
-      { ...process.env, MSSQL_SA_PASSWORD: sa },
-    );
-    if (started.status !== 0)
-      throw new Error(`docker run exited ${started.status}: ${started.stderr.trim()}`);
-    const port = Number(
-      docker(["port", container, "1433/tcp"]).stdout.split("\n")[0].split(":").at(-1),
-    );
-    const deadline = Date.now() + READY_TIMEOUT_MS;
-    for (;;) {
-      try {
-        admin = await connect(tedious, port, "sa", sa);
-        break;
-      } catch (error) {
-        if (Date.now() > deadline)
-          throw new Error(`SQL Server did not accept sa: ${error.message}`);
-        await sleep(2_000);
-      }
-    }
+    const port = startContainer(container, sa);
+    admin = await connectWhenReady(tedious, port, sa);
     const secrets = Object.fromEntries(LOGINS.map((name) => [name, newPassword()]));
     for (const sql of seed(secrets)) await batch(admin, tedious, sql);
     const [[serverName]] = (await batch(admin, tedious, "SELECT @@SERVERNAME;")).rows;
 
-    const project = join(dir, "project");
-    const claude = join(dir, "claude");
-    const data = join(dir, "data");
-    const auditDir = join(dir, "audit");
-    for (const path of [project, claude, data, join(auditDir, AUDIT_HOME)])
-      mkdirSync(path, { recursive: true });
-    writeFileSync(
-      join(data, RELOAD_STATE_FILE),
-      JSON.stringify({ pending: ["/environments/added"], since: "2026-12-02T00:00:00.000Z" }),
-    );
-    writeFileSync(
-      join(auditDir, AUDIT_HOME, "audit-2026-12-02-1-1-0000abcd.jsonl"),
-      `${JSON.stringify({ type: "pending", id: "seeded-pending", time: "2026-12-02T00:00:00.000Z", pid: 1, environment: "clean", database: "app" })}\n`,
-    );
-    const env = {
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      HOME: claude,
-      USERPROFILE: claude,
-      SETUP_WRONGPW_USER: "setup_clean",
-      SETUP_WRONGPW_PASSWORD: SENTINEL,
-    };
-    for (const name of LOGINS) {
-      env[`SETUP_${name.toUpperCase()}_USER`] = `setup_${name}`;
-      env[`SETUP_${name.toUpperCase()}_PASSWORD`] = secrets[name];
-    }
+    const { project, claude, data, auditDir } = writeState(dir);
+    const env = checkEnv(claude, secrets);
     const all = join(dir, "all.json");
     writeFileSync(all, JSON.stringify(config({ port, serverName, auditDir })));
     const full = runCheck(["--config", all, "--state-dir", data], env, project);
-    const hasRow = (out, status, item, detail = "") =>
-      new RegExp(`^${status} {2}${item}: .*${detail}`, "m").test(out);
-    const row = (...wanted) => hasRow(full.out, ...wanted);
-
-    expect("S105", full.status === 1, `full run exit ${full.status}`);
-    for (const name of ["direct", "object", "role"])
-      expect(
-        "S105",
-        row("FAIL", `grants ${name} read`, "checked app: .*UPDATE"),
-        `no FAIL grants row for ${name}`,
-      );
-    expect(
-      "S105",
-      row("PASS", "grants clean read", "checked app: no permission"),
-      "no PASS grants row for clean",
-    );
-    expect(
-      "S105",
-      row("FAIL", "databases twodb read", "other is reachable but outside the allow-list"),
-      "no FAIL row for the two-database reach",
-    );
-    expect(
-      "S105",
-      row("FAIL", "databases writing write", "other is reachable"),
-      "no FAIL row for the write principal reaching other",
-    );
-    expect("S105", row("INFO", "databases clean read system", "master"), "no system databases row");
-
-    for (const [name, code] of [
-      ["unreachable", ""],
-      ["wrong-password", "auth"],
-      ["expect-mismatch", ""],
-      ["tls-strict", ""],
-    ]) {
-      expect("S106", row("FAIL", `connect ${name} read`, code), `no FAIL connect row for ${name}`);
-    }
-    expect(
-      "S106",
-      row("PASS", "connect clean read", `reached ${serverName}`),
-      "a later environment got no row after the seeded failures",
-    );
-    expect("S106", row("WARN", "linked servers clean", "loop_link"), "no linked-server WARN");
-    expect(
-      "S106",
-      row("WARN", "pending widening", "/environments/added"),
-      "no pending-widening row",
-    );
-    expect(
-      "S106",
-      row("FAIL", "audit unresolved", "clean seeded-pending"),
-      "no unresolved-record row",
-    );
-    expect("S106", !full.out.includes(SENTINEL), "the sentinel password reached the output");
-    expect(
-      "S106",
-      !Object.values(secrets).some((secret) => full.out.includes(secret)),
-      "a password reached the output",
-    );
-
-    const cleanOnly = join(dir, "clean.json");
-    const cleanConfig = config({ port, serverName });
-    cleanConfig.environments = { clean: cleanConfig.environments.clean };
-    writeFileSync(cleanOnly, JSON.stringify(cleanConfig));
-    const clean = runCheck(["--config", cleanOnly], env, project);
-    expect(
-      "S105",
-      clean.status === 0,
-      `the clean login alone exited ${clean.status}:\n${clean.out}`,
-    );
-
-    await batch(admin, tedious, "EXEC sp_droplinkedsrvlogin N'loop_link', NULL;");
-    const unmapped = runCheck(["--config", cleanOnly], env, project);
-    expect(
-      "S106",
-      unmapped.status === 0 && hasRow(unmapped.out, "PASS", "connect clean read"),
-      `the check after sp_droplinkedsrvlogin exited ${unmapped.status}:\n${unmapped.out}`,
-    );
-    expect(
-      "S106",
-      !hasRow(unmapped.out, "WARN", "linked servers clean"),
-      "sp_droplinkedsrvlogin, the fix that the linked-server WARN names, did not clear it. Correct linkedServerDetail or the LINKED query in skills/setup/scripts/connect.mjs; removing this check is not a fix",
-    );
+    expectGrantRows(expect, full);
+    expectConnectRows(expect, full, { serverName, secrets });
+    await expectCleanLogin(expect, { admin, tedious, dir, port, serverName, env, project });
     if (failures.S105.length || failures.S106.length) print(full.out);
   } catch (error) {
     failures.S105.push(`setup: ${error.message}`);
@@ -283,11 +308,7 @@ async function main() {
     docker(["rm", "--force", "--volumes", container]);
     rmSync(dir, { recursive: true, force: true });
   }
-  for (const [check, list] of Object.entries(failures)) {
-    if (list.length) for (const failure of list) print(`FAIL: ${check} ${failure}`);
-    else print(`PASS: ${check}`);
-  }
-  return Object.values(failures).some((list) => list.length) ? 1 : 0;
+  return report(failures);
 }
 
 const isEntry = () => {

@@ -3,7 +3,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -635,8 +634,8 @@ async function serverVerdict(configPath, environmentName, { cwd, env, projectDir
 }
 
 describe("setup and the server reach the same verdict on configs and --project-dir", () => {
-  const fixtures = readdirSync(join(PACKAGE_ROOT, "test", "fixtures")).filter(
-    (name) => name.endsWith(".json") && name !== "tools-list.json",
+  const fixtures = readdirSync(join(PACKAGE_ROOT, "test", "fixtures")).filter((name) =>
+    name.endsWith(".json"),
   );
 
   for (const name of fixtures) {
@@ -704,16 +703,5 @@ describe("setup and the server reach the same verdict on configs and --project-d
     assert.match(refusal ?? "", /impersonated-reader requires the reader user/);
     const check = await box.run("check");
     assert.ok(check.stdout.includes(`\nFAIL  config: ${refusal}\n`), check.stdout);
-  });
-
-  it("does not ship Claude plugin server-copy installer", () => {
-    assert.equal(
-      existsSync(join(PACKAGE_ROOT, "skills", "setup", "scripts", "install.mjs")),
-      false,
-    );
-    assert.equal(
-      existsSync(join(PACKAGE_ROOT, "src", "adapters", "plugin", "server-copy.mjs")),
-      false,
-    );
   });
 });

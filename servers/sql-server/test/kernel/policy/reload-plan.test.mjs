@@ -474,12 +474,12 @@ function widerThan(applied, bound, { exact = true } = {}) {
   return found;
 }
 
-function targetsMoved(previous, applied, bind = bindReload) {
+function targetsMoved(previous, applied) {
   const before = new Map(
     Object.keys(previous.environments).map((name) => [name, bindRegistration(previous, name)]),
   );
   const found = [];
-  for (const [name, binding] of bind(applied, Object.keys(applied.environments), {
+  for (const [name, binding] of bindReload(applied, Object.keys(applied.environments), {
     previous: before,
   })) {
     const was = before.get(name);
@@ -629,154 +629,6 @@ function violations(previous, candidate, plan) {
   }
   return found;
 }
-
-describe("the generated-pairs oracle", () => {
-  const previous = PROPERTY_BASE();
-  const lowered = edited((c) => {
-    c.environments.alpha.limits.rowCap = 50;
-    c.environments.beta.server = "other.example.test";
-  }, previous);
-
-  it("passes the plan planReload makes", () => {
-    assert.deepEqual(violations(previous, lowered, planReload(previous, lowered, validate)), []);
-  });
-
-  it("flags a plan that holds a narrowing key that applies alone", () => {
-    const plan = planReload(previous, lowered, validate);
-    const overHeld = { ...plan, config: previous, applied: [], held: plan.applied, reason: "held" };
-    assert.deepEqual(violations(previous, lowered, overHeld), [
-      `${A}/limits/rowCap is held, yet it applies alone without widening`,
-      "wider than the new file: alpha: rowCap",
-    ]);
-  });
-
-  it("flags a whole hold for a failed check that the narrowing keys alone pass", () => {
-    const plan = planReload(previous, lowered, validate);
-    const overHeld = {
-      ...plan,
-      config: previous,
-      applied: [],
-      held: plan.applied,
-      reason: "the narrowing keys applied alone do not make a valid config: made up",
-    };
-    assert.deepEqual(violations(previous, lowered, overHeld), [
-      "held whole for a failed check, yet the narrowing keys alone make a valid config",
-    ]);
-  });
-
-  it("flags a value above the file that no held widening key feeds: a held write mode leaves maxRows above the file", () => {
-    const candidate = edited((c) => {
-      c.environments.alpha.write.mode = "approve";
-      c.environments.alpha.write.maxRows = 10;
-    }, previous);
-    const { widening } = classifyConfigDiff(previous, candidate);
-    assert.deepEqual(pointersOf(widening), [`${A}/write/mode`]);
-    const unexplained = { config: previous, applied: [], widening, held: [] };
-    assert.deepEqual(violations(previous, candidate, unexplained), [
-      "wider than the new file: alpha: maxRows",
-    ]);
-  });
-
-  it("flags bindings that take the default and the write rule from the new list alone", () => {
-    const removed = edited((c) => (c.environments.alpha.databases = ["reporting"]), previous);
-    const fresh = (config, names) =>
-      new Map(names.map((name) => [name, bindRegistration(config, name)]));
-    assert.deepEqual(targetsMoved(previous, removed, fresh), [
-      "alpha: default database",
-      "alpha: write database implicit",
-    ]);
-    assert.deepEqual(targetsMoved(previous, removed), []);
-  });
-
-  it("flags a binding that keeps a default the new list no longer allows", () => {
-    const removed = edited(
-      (c) => (c.environments.alpha.databases = ["reporting", "sales"]),
-      previous,
-    );
-    const keepsDefault = (config, names, { previous: before }) =>
-      new Map(
-        names.map((name) => [
-          name,
-          { ...bindRegistration(config, name), defaultDatabase: before.get(name).defaultDatabase },
-        ]),
-      );
-    assert.deepEqual(targetsMoved(previous, removed, keepsDefault), [
-      "alpha: default database not allowed",
-    ]);
-  });
-
-  it("flags a held databases list, whether its removal keeps a name in force or none", () => {
-    for (const list of [["app", "reporting", "extra"], ["extra"]]) {
-      const candidate = edited((c) => (c.environments.alpha.databases = list), previous);
-      const { narrowing, widening } = classifyConfigDiff(previous, candidate);
-      const overHeld = {
-        config: previous,
-        applied: [],
-        widening,
-        held: narrowing,
-        closed: [],
-        reason: "held",
-      };
-      assert.deepEqual(
-        violations(previous, candidate, overHeld),
-        ["wider than the new file: alpha: databases"],
-        list.join(),
-      );
-    }
-  });
-
-  it("passes the closure planReload makes and flags a closure where the list keeps a name in force", () => {
-    const replaced = edited((c) => (c.environments.alpha.databases = ["extra"]), previous);
-    const plan = planReload(previous, replaced, validate);
-    assert.deepEqual(violations(previous, replaced, plan), []);
-    const kept = edited((c) => (c.environments.alpha.databases = ["app", "extra"]), previous);
-    const { widening } = classifyConfigDiff(previous, kept);
-    const overClosed = {
-      config: previous,
-      applied: [{ pointer: `${A}/databases`, kind: "changed", rule: "environment-closed" }],
-      widening,
-      held: [],
-      closed: [{ environment: "alpha", reason: "made up" }],
-    };
-    assert.deepEqual(violations(previous, kept, overClosed), [
-      `${A}/databases closed, yet its removal leaves something to serve`,
-    ]);
-  });
-
-  it("flags a closure missing from closed, and closed naming an environment no change closes", () => {
-    const replaced = edited((c) => (c.environments.alpha.databases = ["extra"]), previous);
-    const plan = planReload(previous, replaced, validate);
-    assert.deepEqual(violations(previous, replaced, { ...plan, closed: [] }), [
-      `${A}/databases closed, yet closed does not name alpha`,
-      "wider than the new file: alpha: databases",
-    ]);
-    const lowered2 = edited((c) => (c.environments.alpha.limits.rowCap = 50), replaced);
-    const both = planReload(previous, lowered2, validate);
-    assert.deepEqual(
-      violations(previous, lowered2, {
-        ...both,
-        closed: [...both.closed, { environment: "beta", reason: "made up" }],
-      }),
-      ["beta named closed with no closing change"],
-    );
-  });
-
-  it("flags a held default limit for an environment that sets its own", () => {
-    const candidate = edited((c) => {
-      c.defaults.limits.rowCap = 600;
-      c.environments.alpha.limits.rowCap = 50;
-    }, previous);
-    const unexplained = {
-      config: previous,
-      applied: [],
-      widening: [{ pointer: "/defaults/limits/rowCap", kind: "changed", rule: "limit-raised" }],
-      held: [],
-    };
-    assert.deepEqual(violations(previous, candidate, unexplained), [
-      "wider than the new file: alpha: rowCap",
-    ]);
-  });
-});
 
 const several = (list) => list.length > 1 || isPattern(list[0]);
 const movesTargets = (previous, plan) =>

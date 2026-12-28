@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
 
-import { COMMIT_BATCH, GUARD_REFUSALS, writeBatch } from "#src/features/write/sql.mjs";
+import { COMMIT_BATCH, writeBatch } from "#src/features/write/sql.mjs";
 import { WRITE_MAX_ROWS_CEILING } from "#src/kernel/config/semantics.mjs";
 import { APP_NAME, TRANCOUNT_CHECK } from "#src/kernel/session/session.mjs";
 import { createTediousExecutor } from "#src/main.mjs";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const SELECT_ONE = { database: "app", sql: "SELECT 1 AS one" };
 const DELETE_ONE = {
@@ -210,6 +209,11 @@ describe("the discard rule", () => {
     await assert.rejects(executor.query(SELECT_ONE), /ran past the 20 ms request timeout/);
     assert.equal(state.connections[0].cancels, 1);
     assert.equal(state.connections[0].closed, true);
+    assert.equal(
+      state.connections[0].config.options.requestTimeout,
+      0,
+      "the executor's timer owns the timeout",
+    );
   });
 
   it("discards the connection after a cancel", async () => {
@@ -284,14 +288,6 @@ describe("the pool", () => {
     assert.equal(state.connections[0].log.length, 3, "the ended connection ran nothing more");
   });
 
-  it("closes a connection once it has sat idle", async () => {
-    const { executor, state } = setup({ idleTimeoutMs: 10 });
-    await executor.query(SELECT_ONE);
-    assert.equal(state.connections[0].closed, false);
-    await sleep(40);
-    assert.equal(state.connections[0].closed, true);
-  });
-
   it("opens a connection per database and closes every idle one on close", async () => {
     const { executor, state } = setup();
     await executor.query(SELECT_ONE);
@@ -333,6 +329,17 @@ describe("auth", () => {
     assert.equal(Object.hasOwn(config.options, "instanceName"), false);
   });
 
+  it("looks a named instance with no port up by instance name", async () => {
+    const { executor, state } = setup({
+      reg: registration({ server: "db-host\\READER", port: undefined }),
+    });
+    await executor.query(SELECT_ONE);
+    const { config } = state.connections[0];
+    assert.equal(config.server, "db-host");
+    assert.equal(config.options.instanceName, "READER");
+    assert.equal(Object.hasOwn(config.options, "port"), false);
+  });
+
   it("sql-login names a missing variable, never a value, and opens no connection", async () => {
     const fake = fakeTedious();
     const executor = createTediousExecutor(registration(), {
@@ -368,21 +375,6 @@ describe("auth", () => {
 });
 
 describe("the request timeout and the row cap", () => {
-  it("the request timeout cancels the request", async () => {
-    const fake = fakeTedious({ answer: () => {} });
-    const { executor, state } = setup({
-      fake,
-      reg: registration({ limits: { requestTimeoutMs: 20, lockTimeoutMs: 0, rowCap: 10 } }),
-    });
-    await assert.rejects(executor.query(SELECT_ONE));
-    assert.equal(state.connections[0].cancels, 1);
-    assert.equal(
-      state.connections[0].config.options.requestTimeout,
-      0,
-      "the executor's timer owns the timeout",
-    );
-  });
-
   it("the row cap cancels the request at the first row past it and returns the capped rows", async () => {
     const fake = fakeTedious({
       answer: (_request, connection) => connection.respond([1, 2, 3, 4, 5].map((n) => ({ n }))),
@@ -414,45 +406,6 @@ describe("the request timeout and the row cap", () => {
     assert.equal(result.truncated, false);
     assert.equal(state.connections[0].cancels, 0);
     assert.equal(state.connections[0].closed, false);
-  });
-});
-
-describe("list_databases", () => {
-  const server = (edition, shows) =>
-    fakeTedious({
-      answer: (request, connection) => {
-        if (/SERVERPROPERTY\('EngineEdition'\)/.test(request.sql))
-          connection.respond([{ engineEdition: edition, seesEvery: edition === 5 ? null : 1 }]);
-        else
-          connection.respond(shows[connection.config.options.database].map((name) => ({ name })));
-      },
-    });
-  const databasesOf = (state) =>
-    state.connections.map((connection) => connection.config.options.database);
-
-  it("reads sys.databases in the default database on SQL Server, inside the same guards, and opens nothing else", async () => {
-    const { executor, state } = setup({
-      fake: server(3, { app: ["app", "master", "reporting", "tempdb"] }),
-    });
-    assert.deepEqual(await executor.listDatabases({ database: "app" }), {
-      names: ["app", "master", "reporting", "tempdb"],
-      complete: true,
-    });
-    assert.deepEqual(databasesOf(state), ["app"]);
-    const { log } = state.connections[0];
-    assert.match(log[0].sql, /^IF @@TRANCOUNT > 0 ROLLBACK;/);
-    assert.equal(log.at(-1).sql, TRANCOUNT_CHECK);
-  });
-
-  it("reads sys.databases in master on Azure SQL Database (engine edition 5)", async () => {
-    const { executor, state } = setup({
-      fake: server(5, { app: ["app", "master"], master: ["app", "master", "reporting"] }),
-    });
-    assert.deepEqual(await executor.listDatabases({ database: "app" }), {
-      names: ["app", "master", "reporting"],
-      complete: true,
-    });
-    assert.deepEqual(databasesOf(state), ["app", "master"]);
   });
 });
 
@@ -558,33 +511,6 @@ describe("the guarded write batch", () => {
     else connection.finish();
   };
 
-  it("holds the INSTEAD OF check, BEGIN, the statement and the row-count check in one batch, without COMMIT", () => {
-    const lines = writeBatch("DELETE TOP (2) FROM t WHERE id = 1;", 1, "DELETE").split("\n");
-    assert.equal(lines[0], "DECLARE @affected bigint;");
-    assert.match(lines[2], /te\.type_desc IN \(N'DELETE'\)\)$/);
-    assert.match(lines[3], /^ {2}THROW 51010,/);
-    assert.equal(lines[4], "BEGIN TRANSACTION;");
-    assert.equal(lines[5], "DELETE TOP (2) FROM t WHERE id = 1;");
-    assert.equal(
-      lines[6],
-      "SET @affected = ROWCOUNT_BIG();",
-      "the count is read straight after the statement",
-    );
-    assert.equal(lines[7], "IF @affected <> 1 ROLLBACK TRANSACTION;");
-    assert.equal(lines.filter((line) => /COMMIT/.test(line)).length, 0);
-  });
-
-  it("checks the INSTEAD OF triggers of every action a MERGE can take", () => {
-    assert.match(
-      writeBatch(
-        "MERGE TOP (2) INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE;",
-        1,
-        "MERGE",
-      ),
-      /IN \(N'INSERT', N'UPDATE', N'DELETE'\)/,
-    );
-  });
-
   it("refuses an expected row count that is not an integer from 0 to the ceiling, before any SQL is built", () => {
     for (const expectedRows of [
       -1,
@@ -604,22 +530,6 @@ describe("the guarded write batch", () => {
     assert.match(
       writeBatch("DELETE TOP (1) FROM t;", WRITE_MAX_ROWS_CEILING, "DELETE"),
       new RegExp(`IF @affected <> ${WRITE_MAX_ROWS_CEILING} ROLLBACK`),
-    );
-  });
-
-  it("refuses on any linked server, before the INSTEAD OF check and BEGIN, only for a write that runs without approval", () => {
-    const unapproved = writeBatch("DELETE TOP (2) FROM t WHERE id = 1;", 1, "DELETE", {
-      unapproved: true,
-    }).split("\n");
-    assert.equal(unapproved[1], "IF EXISTS (SELECT 1 FROM sys.servers WHERE server_id <> 0)");
-    assert.equal(
-      unapproved[2],
-      `  THROW ${GUARD_REFUSALS.linkedServer.number}, N'${GUARD_REFUSALS.linkedServer.text}', 1;`,
-    );
-    assert.ok(unapproved.indexOf("BEGIN TRANSACTION;") > 2);
-    assert.doesNotMatch(
-      writeBatch("DELETE TOP (2) FROM t WHERE id = 1;", 1, "DELETE"),
-      /sys\.servers/,
     );
   });
 

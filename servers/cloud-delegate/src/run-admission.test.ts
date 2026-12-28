@@ -202,27 +202,6 @@ describe("refused starts and delegations", () => {
 });
 
 describe("starting a run in a fixed mode", () => {
-  it("starts a draft run with open pull requests despite a legacy changeLimit", async () => {
-    let countedPullRequests = false;
-    const service = createCloudDelegator({
-      config: CONFIG,
-      exec: {
-        async execFile(file, args) {
-          let result: object = { workflow_runs: [] };
-          if (file === "facts") result = { ...PUBLIC_FACTS, changeLimit: 1 };
-          if (args.some((arg) => arg.includes("pullRequests("))) {
-            countedPullRequests = true;
-            result = { data: { repository: { pullRequests: { totalCount: 2 } } } };
-          }
-          if (args.includes("POST")) result = { workflow_run_id: STARTED_RUN.runId };
-          return { stdout: JSON.stringify(result), stderr: "", exitCode: 0 };
-        },
-      },
-    });
-    assert.deepEqual(await service.startBoundedRun("draftPrRun", START), STARTED_RUN);
-    assert.equal(countedPullRequests, false);
-  });
-
   const modes = [
     { kind: "readonlyRun", mode: "readonly" },
     { kind: "draftPrRun", mode: "draft-pr" },

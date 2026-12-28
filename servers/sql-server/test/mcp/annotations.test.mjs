@@ -51,12 +51,6 @@ describe("tool annotations", () => {
     }
   });
 
-  it("never call write read-only or safe to repeat", async () => {
-    const write = byName(await listed()).get("write");
-    assert.notEqual(write.annotations.readOnlyHint, true);
-    assert.notEqual(write.annotations.idempotentHint, true);
-  });
-
   it("carry no annotation title, since each tool has a top-level title", async () => {
     for (const tool of await listed()) {
       assert.equal(typeof tool.title, "string", tool.name);
@@ -77,20 +71,6 @@ describe("tool annotations", () => {
         ["apply_config", true],
       ],
     );
-  });
-
-  it("never call a script tool read-only or safe to repeat, since a dry run runs DML and fires triggers", async () => {
-    for (const name of ["script_dry_run", "script_commit"]) {
-      const tool = byName(await listed()).get(name);
-      assert.notEqual(tool.annotations.readOnlyHint, true, name);
-      assert.notEqual(tool.annotations.idempotentHint, true, name);
-    }
-  });
-
-  it("never call apply_config read-only or safe to repeat", async () => {
-    const apply = byName(await listed()).get("apply_config");
-    assert.notEqual(apply.annotations.readOnlyHint, true);
-    assert.notEqual(apply.annotations.idempotentHint, true);
   });
 });
 

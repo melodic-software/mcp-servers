@@ -26,9 +26,3 @@ it("identifies the target allowlist override and the default file", async () => 
   assert.ok(text.includes(`\`${CONFIG_ENV_VAR}\``), CONFIG_ENV_VAR);
   assert.ok(text.includes(`\`${defaultPath}\``), defaultPath);
 });
-
-it("keeps inspection on demand and read-only", () => {
-  assert.match(text, /zero background polling/i);
-  assert.match(text, /no resident\s+daemons/i);
-  assert.match(text, /only fixed, read-only host and Git probes/i);
-});

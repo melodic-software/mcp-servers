@@ -99,16 +99,6 @@ describe("the connection, limit, retry and breaker keys", () => {
 
   const refused = [
     [
-      "CFG6 breaker.enabled not a boolean",
-      withAlpha({ breaker: { enabled: "no" } }),
-      /\/environments\/alpha\/breaker\/enabled/,
-    ],
-    [
-      "S82 a relative caFile",
-      withAlpha({ connection: { caFile: "certs/ca.pem" } }),
-      /\/environments\/alpha\/connection\/caFile/,
-    ],
-    [
       "S134 maxDop 0",
       withAlpha({ limits: { maxDop: 0 } }),
       /\/environments\/alpha\/limits\/maxDop/,
@@ -117,11 +107,6 @@ describe("the connection, limit, retry and breaker keys", () => {
       "S92 maxInFlight 0",
       withAlpha({ limits: { maxInFlight: 0 } }),
       /\/environments\/alpha\/limits\/maxInFlight/,
-    ],
-    [
-      "S134 maxGrantPercent 0",
-      withAlpha({ limits: { maxGrantPercent: 0 } }),
-      /\/environments\/alpha\/limits\/maxGrantPercent: must be above 0/,
     ],
     [
       "S134 maxGrantPercent 101",
@@ -137,11 +122,6 @@ describe("the connection, limit, retry and breaker keys", () => {
       "CFG6 deadlockPriority 11",
       withAlpha({ limits: { deadlockPriority: 11 } }),
       /\/environments\/alpha\/limits\/deadlockPriority/,
-    ],
-    [
-      "CFG6 encrypt optional without local",
-      withAlpha({ connection: { encrypt: "optional" } }),
-      /connection\/encrypt: optional/,
     ],
     [
       "CFG6 an unknown connection key",

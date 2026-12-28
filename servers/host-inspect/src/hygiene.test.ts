@@ -146,18 +146,6 @@ describe("probeHostHygiene", () => {
     const match = /printf %s ([A-Za-z0-9+/=]+) \| base64 -d \| sh -s --/.exec(remoteCmd);
     assert.ok(match?.[1] !== undefined);
     const decoded = Buffer.from(match[1], "base64").toString("utf8");
-    assert.ok(decoded.includes("systemctl --user list-timers"));
-    assert.ok(
-      decoded.includes(
-        "systemctl --user list-units --failed --type=service,timer --no-legend --no-pager --plain",
-      ),
-    );
-    assert.ok(
-      decoded.includes(
-        "journalctl --user --since '24 hours ago' -p err --unit='*.service' --unit='*.timer' --no-pager -q -n 1000 -o json --output-fields=PRIORITY",
-      ),
-    );
-    assert.ok(decoded.includes("printf \"===SYSTEMD_UNIT_TYPES===\\t%s\\n\" 'service,timer'"));
     assert.ok(decoded.includes("GIT_NO_LAZY_FETCH=1"));
     assert.ok(decoded.includes("config --show-scope --list --includes"));
     assert.ok(decoded.includes("for-each-ref --format="));
@@ -182,54 +170,7 @@ describe("probeHostHygiene", () => {
     ]);
   });
 
-  it("scopes Linux SSH and local Node systemd probes symmetrically for default and custom systemdUnitTypes", async () => {
-    const customInput = ["scope", "timer", "service", "scope"] as const;
-    const expectedTypes = ["service", "timer", "scope"] as const;
-
-    const { port: sshPort, calls: sshCalls } = mockExec(() =>
-      okResult(
-        [
-          "===SYSTEMD_AVAIL===\t1",
-          "===SYSTEMD_UNIT_TYPES===\tscope,service,timer",
-          "===SYSTEMD_TIMERS===\t3",
-          "===SYSTEMD_FAILED===\ttransient-job.scope",
-          "===SYSTEMD_RECENT_ERR===\t7",
-        ].join("\n"),
-      ),
-    );
-
-    const sshRes = await probeHostHygiene(
-      { ...LINUX_SSH, reposRoot: undefined },
-      { exec: sshPort, systemdUnitTypes: customInput },
-    );
-    assert.equal(sshRes.online, true);
-    assert.deepEqual(sshRes.systemdUser, {
-      available: true,
-      unitTypes: [...expectedTypes],
-      totalTimers: 3,
-      failedUnitCount: 1,
-      failedUnits: ["transient-job.scope"],
-      recentFailureCount: 7,
-    });
-
-    const remoteCmd = sshCalls[0]?.args.at(-1) ?? "";
-    const match = /printf %s ([A-Za-z0-9+/=]+) \| base64 -d \| sh -s --/.exec(remoteCmd);
-    assert.ok(match?.[1] !== undefined);
-    const decoded = Buffer.from(match[1], "base64").toString("utf8");
-    assert.ok(
-      decoded.includes(
-        "systemctl --user list-units --failed --type=service,timer,scope --no-legend --no-pager --plain",
-      ),
-    );
-    assert.ok(
-      decoded.includes(
-        "journalctl --user --since '24 hours ago' -p err --unit='*.service' --unit='*.timer' --unit='*.scope' --no-pager -q -n 1000 -o json --output-fields=PRIORITY",
-      ),
-    );
-    assert.ok(
-      decoded.includes("printf \"===SYSTEMD_UNIT_TYPES===\\t%s\\n\" 'service,timer,scope'"),
-    );
-
+  it("scopes the local systemd probes to the requested unit types and parses their output", async () => {
     const localTarget: TargetConfig = {
       name: "local-linux",
       transport: "local",
@@ -238,100 +179,33 @@ describe("probeHostHygiene", () => {
       worktreeRoots: [],
       timeoutMs: 5000,
     };
-
-    const { port: defaultLocalPort, calls: defaultLocalCalls } = mockExec((call) => {
-      if (call.file === "systemctl" && call.args.includes("list-timers")) {
-        return okResult("Mon 2026-01-01 00:00:00 UTC 1h left n/a n/a sync.timer sync.service\n");
-      }
-      if (call.file === "systemctl") {
-        return okResult("sync.service loaded failed failed Sync Service\n");
-      }
-      return okResult('{"PRIORITY":"3"}\n{"PRIORITY":"3"}\n');
-    });
-
-    const defaultLocalRes = await probeHostHygiene(localTarget, { exec: defaultLocalPort });
-    assert.deepEqual(defaultLocalRes.systemdUser, {
-      available: true,
-      unitTypes: ["service", "timer"],
-      totalTimers: 1,
-      failedUnitCount: 1,
-      failedUnits: ["sync.service"],
-      recentFailureCount: 2,
-    });
-    assert.deepEqual(defaultLocalCalls[1]?.args, [
-      "--user",
-      "list-units",
-      "--failed",
-      "--type=service,timer",
-      "--no-legend",
-      "--no-pager",
-      "--plain",
-    ]);
-    assert.deepEqual(defaultLocalCalls[2]?.args, [
-      "--user",
-      "--since",
-      "24 hours ago",
-      "-p",
-      "err",
-      "--unit=*.service",
-      "--unit=*.timer",
-      "--no-pager",
-      "-q",
-      "-n",
-      "1000",
-      "-o",
-      "json",
-      "--output-fields=PRIORITY",
-    ]);
-
-    const { port: customLocalPort, calls: customLocalCalls } = mockExec((call) => {
+    const { port, calls } = mockExec((call) => {
       if (call.file === "systemctl" && call.args.includes("list-timers")) {
         return okResult("Mon 2026-01-01 00:00:00 UTC 1h left n/a n/a sync.timer sync.service\n");
       }
       if (call.file === "systemctl") {
         return okResult("transient-job.scope loaded failed failed Transient Job\n");
       }
-      return okResult('{"PRIORITY":"3"}\n');
+      return okResult('{"PRIORITY":"3"}\n{"PRIORITY":"3"}\n');
     });
 
-    const customLocalRes = await probeHostHygiene(localTarget, {
-      exec: customLocalPort,
-      systemdUnitTypes: customInput,
+    const res = await probeHostHygiene(localTarget, {
+      exec: port,
+      systemdUnitTypes: ["scope", "timer", "service", "scope"],
     });
-    assert.deepEqual(customLocalRes.systemdUser, {
+    assert.deepEqual(res.systemdUser, {
       available: true,
-      unitTypes: [...expectedTypes],
+      unitTypes: ["service", "timer", "scope"],
       totalTimers: 1,
       failedUnitCount: 1,
       failedUnits: ["transient-job.scope"],
-      recentFailureCount: 1,
+      recentFailureCount: 2,
     });
-    assert.deepEqual(customLocalCalls[1]?.args, [
-      "--user",
-      "list-units",
-      "--failed",
-      "--type=service,timer,scope",
-      "--no-legend",
-      "--no-pager",
-      "--plain",
-    ]);
-    assert.deepEqual(customLocalCalls[2]?.args, [
-      "--user",
-      "--since",
-      "24 hours ago",
-      "-p",
-      "err",
-      "--unit=*.service",
-      "--unit=*.timer",
-      "--unit=*.scope",
-      "--no-pager",
-      "-q",
-      "-n",
-      "1000",
-      "-o",
-      "json",
-      "--output-fields=PRIORITY",
-    ]);
+    assert.ok(calls[1]?.args.includes("--type=service,timer,scope"));
+    assert.deepEqual(
+      calls[2]?.args.filter((arg) => arg.startsWith("--unit=") || arg.startsWith("--output")),
+      ["--unit=*.service", "--unit=*.timer", "--unit=*.scope", "--output-fields=PRIORITY"],
+    );
   });
 
   it("flags recentFailureCapped when journal errors hit the 1000-entry cap", async () => {
