@@ -352,7 +352,7 @@ function environmentRows(config, names, env) {
   return rows;
 }
 
-export async function checkSetup({
+async function checkSetup({
   configPath,
   environments,
   stateDir,
@@ -404,7 +404,7 @@ export async function checkSetup({
   return rows;
 }
 
-export function effectiveLines({ configPath, environments, projectDir }) {
+function effectiveLines({ configPath, environments, projectDir }) {
   let config;
   try {
     config = loadConfig(configPath, { projectDir });
