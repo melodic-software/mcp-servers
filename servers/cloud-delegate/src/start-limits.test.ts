@@ -101,6 +101,63 @@ describe("starts at the same moment", () => {
     }
   });
 
+  it("serializes simultaneous starts across repositories when maxActiveTotal is configured", async () => {
+    const runsByRepo: Record<string, readonly ListedRun[]> = {
+      [TEST_REPOSITORY]: [],
+      [OTHER_REPOSITORY]: [],
+    };
+    let dispatched = 0;
+    const settings = { workflow: TEST_WORKFLOW, maxActivePerRepository: 5 };
+    const config: ResolvedCloudDelegateConfig = {
+      ...TEST_CONFIG,
+      repositories: [TEST_REPOSITORY, OTHER_REPOSITORY],
+      factsCommand: ["facts"],
+      maxActiveTotal: 1,
+      readonlyRun: settings,
+      draftPrRun: settings,
+    };
+    const service = createCloudDelegator({
+      config,
+      github: {
+        ...createFakeGitHub().port,
+        listRecentRuns: async ({ repository }) => runsByRepo[repository] ?? [],
+        dispatchWorkflow: async () => {
+          dispatched += 1;
+          return { workflowRunId: TEST_RUN_ID + dispatched - 1, via: "github" };
+        },
+      },
+      exec: {
+        execFile: (file, args, execOptions) =>
+          createFactsExec({
+            stdout: JSON.stringify({ ...PUBLIC_FACTS, repository: args.at(-1) }),
+          }).exec.execFile(file, args, execOptions),
+      },
+      clock: { now: () => 0 },
+    });
+
+    const attempt = async (repository: string) => {
+      try {
+        await service.startBoundedRun("readonlyRun", { repository, task: "Look around" });
+        return { outcome: STARTED, activeRuns: undefined };
+      } catch (error) {
+        assert.ok(error instanceof CloudDelegateError);
+        return {
+          outcome: error.reasons?.map((reason) => reason.code).join() ?? error.message,
+          activeRuns: error.reasons?.[0]?.activeRuns,
+        };
+      }
+    };
+
+    const [first, second] = await Promise.all([
+      attempt(TEST_REPOSITORY),
+      attempt(OTHER_REPOSITORY),
+    ]);
+    assert.equal(dispatched, 1);
+    assert.equal(first.outcome, STARTED);
+    assert.equal(second.outcome, "RUN_LIMIT_REACHED");
+    assert.deepEqual(second.activeRuns, [{ repository: TEST_REPOSITORY, runId: TEST_RUN_ID }]);
+  });
+
   it("does not make one repository wait for another", async () => {
     const blocked = Promise.withResolvers<void>();
     const { start } = openService({

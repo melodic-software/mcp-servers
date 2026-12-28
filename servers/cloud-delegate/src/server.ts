@@ -189,17 +189,41 @@ export function createCloudDelegateServer(options: CreateCloudDelegateServerOpti
 
       for (const { kind, name, description } of START_TOOLS) {
         if (config[kind] === undefined) continue;
+        const baseInputSchema = {
+          repository: RepositorySchema,
+          task: z.string().describe(`${TASK_BRIEF} In 1 to ${MAX_PROMPT_CHARS} characters.`),
+          contextRepos: ContextReposSchema.describe(
+            "Optional read-only context repositories. Each needs the same owner and must be allowlisted.",
+          ),
+        };
+        if (kind === "readonlyRun") {
+          server.registerTool(
+            name,
+            {
+              description,
+              inputSchema: {
+                ...baseInputSchema,
+                runTests: z
+                  .boolean()
+                  .optional()
+                  .describe(
+                    "When true, starts in verify mode so the cloud agent can run repository tests inside the sandbox and return a report without opening a pull request.",
+                  ),
+              },
+              annotations: DISPATCH_ANNOTATIONS,
+            },
+            ({ repository, task, contextRepos, runTests }) =>
+              runTool((service) =>
+                service.startBoundedRun(kind, { repository, task, contextRepos, runTests }),
+              ),
+          );
+          continue;
+        }
         server.registerTool(
           name,
           {
             description,
-            inputSchema: {
-              repository: RepositorySchema,
-              task: z.string().describe(`${TASK_BRIEF} In 1 to ${MAX_PROMPT_CHARS} characters.`),
-              contextRepos: ContextReposSchema.describe(
-                "Optional read-only context repositories. Each needs the same owner and must be allowlisted.",
-              ),
-            },
+            inputSchema: baseInputSchema,
             annotations: DISPATCH_ANNOTATIONS,
           },
           ({ repository, task, contextRepos }) =>
@@ -530,8 +554,14 @@ export type { CampaignStatus } from "./campaign-status.ts";
 export {
   ALLOW_DELETE_ENV_VAR,
   ALLOW_DISPATCH_ENV_VAR,
+  ALLOWED_VERIFY_MODES,
+  type AllowedVerifyMode,
   CONFIG_ENV_VAR,
+  CONSOLE_WRITE_ROUTING,
+  type ConsoleWriteRouting,
   DEFAULT_ALLOWED_WORKFLOWS,
+  DEFAULT_CONSOLE_PROBE_TIMEOUT_MS,
+  DEFAULT_CONSOLE_WRITE_ROUTING,
   DEFAULT_GH_COMMAND,
   DEFAULT_TIMEOUT_MS,
   DELETE_ENABLED_ENV_VAR,
@@ -540,6 +570,7 @@ export {
   isDispatchEnabledFromEnv,
   loadCloudDelegateConfig,
   parseCloudDelegateConfig,
+  type ReadonlyRunSettings,
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
 export {

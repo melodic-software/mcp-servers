@@ -147,7 +147,14 @@ export function createGhGitHubPort(options: {
             "GitHub workflow runs response is missing its list of runs.",
           );
         }
-        return runs.map((run) => ({ id: asNumber(run?.id), status: asString(run?.status) }));
+        return runs.map((run) => {
+          const title = asString(run?.display_title) || asString(run?.name);
+          return {
+            id: asNumber(run?.id),
+            status: asString(run?.status),
+            ...(title === "" ? {} : { title }),
+          };
+        });
       } catch (error) {
         if (isNotFoundFailure(error)) return undefined;
         throw error;

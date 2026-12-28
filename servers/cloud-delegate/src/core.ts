@@ -3,6 +3,8 @@ import {
   assertRepositoryAllowed,
   assertWorkflowAllowed,
   CampaignIssueNumberSchema,
+  CONSOLE_WRITE_ROUTING,
+  DEFAULT_CONSOLE_WRITE_ROUTING,
   isRepositoryAllowed,
   type ResolvedCloudDelegateConfig,
 } from "./config.ts";
@@ -29,6 +31,7 @@ import {
 } from "./core-validation.ts";
 import {
   applyBoundedRunMode,
+  type BoundedRunKind,
   buildTaskInputs,
   planContextDispatch,
   resolveContextDispatchInputs,
@@ -80,6 +83,7 @@ export { buildGitHubResourceUrl } from "./core-validation.ts";
 
 const FINISHED_PR_STATES: ReadonlySet<string> = new Set(["MERGED", "CLOSED"]);
 const UNKNOWN_RUN_NOTE = "The run started but its ID is unknown. Do not start it again.";
+const ORG_START_QUEUE_KEY = "__org__";
 
 function toCampaignPolicy(config: ResolvedCloudDelegateConfig): CampaignPolicy {
   const startWorkflows = [config.readonlyRun, config.draftPrRun].flatMap((run) =>
@@ -253,7 +257,13 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
           baseUrl: config.consoleUrl,
           fetchImpl: options.fetchImpl,
           defaultTimeoutMs: config.defaultTimeoutMs,
+          probeTimeoutMs: config.consoleProbeTimeoutMs,
         }));
+  const writeConsolePort: ConsolePort | undefined =
+    (config.consoleWriteRouting ?? DEFAULT_CONSOLE_WRITE_ROUTING) ===
+    CONSOLE_WRITE_ROUTING.consoleFirst
+      ? consolePort
+      : undefined;
   const gate = createPlacementGate({
     config,
     allowDispatch: options.allowDispatch ?? false,
@@ -272,7 +282,7 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
     readonly inputs: Record<string, string>;
   }): Promise<DispatchWorkflowResult> {
     const resolved = await withConsoleFallback({
-      consolePort,
+      consolePort: writeConsolePort,
       mutating: true,
       runConsole: (port) => port.dispatchWorkflow(request),
       runGitHub: () => github.dispatchWorkflow(request),
@@ -285,15 +295,16 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
   }
 
   async function dispatchBoundedRun(
+    kind: BoundedRunKind,
     request: Parameters<typeof dispatchResolvedWorkflow>[0],
   ): Promise<number | undefined> {
     try {
       const { workflowRunId } = await dispatchResolvedWorkflow(request);
-      gate.recordBoundedRun(request, workflowRunId);
+      gate.recordBoundedRun(kind, request, workflowRunId);
       return workflowRunId;
     } catch (error) {
       if (error instanceof CloudDelegateError && error.noEffect) throw error;
-      gate.recordBoundedRun(request, undefined);
+      gate.recordBoundedRun(kind, request, undefined);
       options.log?.(`A cloud-delegate start has no answer: ${formatDiagnosticError(error).error}`);
       throw new CloudDelegateError(
         "UPSTREAM_FAILED",
@@ -354,17 +365,25 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
       for (const contextRepository of context.contextRepositories) {
         assertRepositoryAllowed(config, contextRepository);
       }
-      const runId = await runInTurn(repository, async () => {
-        const { workflow, capability } = await gate.authorizeBoundedRun(kind, {
+      const queueKey = config.maxActiveTotal === undefined ? repository : ORG_START_QUEUE_KEY;
+      const runTests = kind === "readonlyRun" && Boolean(input.runTests);
+      const runId = await runInTurn(queueKey, async () => {
+        const { workflow, capability, verifyMode } = await gate.authorizeBoundedRun(kind, {
           repository,
           usesContextRepositories: context.contextRepositories.length > 0,
+          runTests,
         });
         const inputs = await resolveContextDispatchInputs(context, github);
-        return dispatchBoundedRun({
+        return dispatchBoundedRun(kind, {
           repository,
           workflow,
           ref: DEFAULT_REF,
-          inputs: applyBoundedRunMode({ kind, capability, inputs }),
+          inputs: applyBoundedRunMode({
+            kind,
+            capability,
+            inputs,
+            verifyMode: runTests ? verifyMode : undefined,
+          }),
         });
       });
       return runId === undefined
@@ -584,7 +603,7 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
       const runId = assertPositiveInt(input.runId, "runId");
       gate.authorizeCancel(repository);
       const resolved = await withConsoleFallback({
-        consolePort,
+        consolePort: writeConsolePort,
         mutating: true,
         runConsole: (port) => port.cancelRun({ repository, runId }),
         runGitHub: () => github.cancelRun({ repository, runId }),
@@ -606,7 +625,7 @@ export function createCloudDelegator(options: CreateCloudDelegatorOptions): Clou
       const runId = assertPositiveInt(input.runId, "runId");
       gate.authorizeDelete(repository);
       const resolved = await withConsoleFallback({
-        consolePort,
+        consolePort: writeConsolePort,
         mutating: true,
         runConsole: (port) => port.deleteRun({ repository, runId }),
         runGitHub: () => github.deleteRun({ repository, runId }),

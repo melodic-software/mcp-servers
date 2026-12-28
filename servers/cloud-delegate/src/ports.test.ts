@@ -222,7 +222,7 @@ describe("createGhGitHubPort", () => {
         stdout: JSON.stringify({ workflow_runs: [{ id: 7, status: "queued", name: "Agent" }, {}] }),
       });
       assert.deepEqual(await port.listRecentRuns(workflow), [
-        { id: 7, status: "queued" },
+        { id: 7, status: "queued", title: "Agent" },
         { id: undefined, status: "" },
       ]);
       assert.deepEqual(calls, [

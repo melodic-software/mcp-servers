@@ -142,7 +142,7 @@ describe("createCloudDelegator", () => {
     };
 
     const service = createCloudDelegator({
-      config: TEST_CONFIG,
+      config: { ...TEST_CONFIG, consoleWriteRouting: "console-first" },
       ...OPT_INS,
       github: port,
       console: consolePort,
@@ -235,7 +235,7 @@ describe("createCloudDelegator", () => {
     };
 
     const service = createCloudDelegator({
-      config: TEST_CONFIG,
+      config: { ...TEST_CONFIG, consoleWriteRouting: "console-first" },
       ...OPT_INS,
       github: ghWithFetch,
       console: unreachableConsole,
@@ -310,7 +310,7 @@ describe("createCloudDelegator", () => {
       },
     };
     const service = createCloudDelegator({
-      config: TEST_CONFIG,
+      config: { ...TEST_CONFIG, consoleWriteRouting: "console-first" },
       ...OPT_INS,
       github: port,
       console: liveConsole,
@@ -375,7 +375,7 @@ describe("createCloudDelegator", () => {
       },
     };
     const service = createCloudDelegator({
-      config: TEST_CONFIG,
+      config: { ...TEST_CONFIG, consoleWriteRouting: "console-first" },
       ...OPT_INS,
       github: port,
       console: flakyConsole,

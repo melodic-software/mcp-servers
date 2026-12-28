@@ -16,12 +16,27 @@ export const ALLOW_DISPATCH_OPTION = "allow-dispatch";
 export const ALLOW_DELETE_OPTION = "allow-delete";
 export const DEFAULT_GH_COMMAND = "gh";
 export const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_CONSOLE_PROBE_TIMEOUT_MS = 1_500;
+const MIN_CONSOLE_PROBE_TIMEOUT_MS = 250;
+const MAX_CONSOLE_PROBE_TIMEOUT_MS = 10_000;
+export const CONSOLE_WRITE_ROUTING = Object.freeze({
+  directGitHub: "direct-github",
+  consoleFirst: "console-first",
+} as const);
+export type ConsoleWriteRouting =
+  (typeof CONSOLE_WRITE_ROUTING)[keyof typeof CONSOLE_WRITE_ROUTING];
+export const DEFAULT_CONSOLE_WRITE_ROUTING: ConsoleWriteRouting =
+  CONSOLE_WRITE_ROUTING.directGitHub;
+export const ALLOWED_VERIFY_MODES = Object.freeze(["verify", "readonly-verify"] as const);
+export type AllowedVerifyMode = (typeof ALLOWED_VERIFY_MODES)[number];
 export const DEFAULT_RUN_CHECK_INTERVAL_SECONDS = 30;
 const MIN_RUN_CHECK_INTERVAL_SECONDS = 5;
 const MAX_RUN_CHECK_INTERVAL_SECONDS = 300;
 const DEFAULT_API_RESERVE = 500;
 const DEFAULT_PUBLIC_STARTS_ENABLED = false;
 const DEFAULT_MAX_ACTIVE_RUNS = 1;
+const MIN_MAX_ACTIVE_TOTAL = 1;
+const MAX_ACTIVE_TOTAL_LIMIT = 100;
 const DEFAULT_CAMPAIGN_EXCLUSION_LABELS = ["session-owned"];
 export const MAX_COUNTED_RUNS = 30;
 export const DEFAULT_ALLOWED_WORKFLOWS: readonly string[] = Object.freeze([]);
@@ -84,7 +99,12 @@ const BoundedRunSchema = z.strictObject({
     .default(DEFAULT_MAX_ACTIVE_RUNS),
 });
 
+const ReadonlyRunSchema = BoundedRunSchema.extend({
+  verifyMode: z.enum(ALLOWED_VERIFY_MODES).optional(),
+}).strict();
+
 export type BoundedRunSettings = Readonly<z.infer<typeof BoundedRunSchema>>;
+export type ReadonlyRunSettings = Readonly<z.infer<typeof ReadonlyRunSchema>>;
 
 export interface ResolvedCloudDelegateConfig {
   readonly source: "file" | "empty";
@@ -92,11 +112,14 @@ export interface ResolvedCloudDelegateConfig {
   readonly repositories: readonly string[];
   readonly allowedWorkflows: readonly string[];
   readonly consoleUrl?: string | undefined;
+  readonly consoleWriteRouting?: ConsoleWriteRouting | undefined;
+  readonly consoleProbeTimeoutMs?: number | undefined;
   readonly ghCommand: string;
   readonly defaultTimeoutMs: number;
   readonly runCheckIntervalSeconds?: number | undefined;
-  readonly readonlyRun?: BoundedRunSettings | undefined;
+  readonly readonlyRun?: ReadonlyRunSettings | undefined;
   readonly draftPrRun?: BoundedRunSettings | undefined;
+  readonly maxActiveTotal?: number | undefined;
   readonly factsCommand?: readonly string[] | undefined;
   readonly apiReserve: number;
   readonly publicStartsEnabled: boolean;
@@ -150,6 +173,15 @@ const RawConfigSchema = z.object({
     .min(1, "At least one allowlisted repository is required."),
   allowedWorkflows: z.array(WorkflowFilenameSchema).optional(),
   consoleUrl: z.string().min(1).optional(),
+  consoleWriteRouting: z
+    .enum([CONSOLE_WRITE_ROUTING.directGitHub, CONSOLE_WRITE_ROUTING.consoleFirst])
+    .default(DEFAULT_CONSOLE_WRITE_ROUTING),
+  consoleProbeTimeoutMs: z
+    .number()
+    .int()
+    .min(MIN_CONSOLE_PROBE_TIMEOUT_MS)
+    .max(MAX_CONSOLE_PROBE_TIMEOUT_MS)
+    .default(DEFAULT_CONSOLE_PROBE_TIMEOUT_MS),
   ghCommand: z.string().min(1).optional(),
   defaultTimeoutMs: z.number().int().min(1000).max(600_000).optional(),
   runCheckIntervalSeconds: z
@@ -158,8 +190,9 @@ const RawConfigSchema = z.object({
     .min(MIN_RUN_CHECK_INTERVAL_SECONDS)
     .max(MAX_RUN_CHECK_INTERVAL_SECONDS)
     .optional(),
-  readonlyRun: BoundedRunSchema.optional(),
+  readonlyRun: ReadonlyRunSchema.optional(),
   draftPrRun: BoundedRunSchema.optional(),
+  maxActiveTotal: z.number().int().min(MIN_MAX_ACTIVE_TOTAL).max(MAX_ACTIVE_TOTAL_LIMIT).optional(),
   factsCommand: z
     .array(
       z
@@ -241,12 +274,17 @@ export function parseCloudDelegateConfig(
     repositories,
     allowedWorkflows,
     ...(consoleUrl === undefined ? {} : { consoleUrl }),
+    consoleWriteRouting: parsed.data.consoleWriteRouting,
+    consoleProbeTimeoutMs: parsed.data.consoleProbeTimeoutMs,
     ghCommand,
     defaultTimeoutMs: parsed.data.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS,
     runCheckIntervalSeconds:
       parsed.data.runCheckIntervalSeconds ?? DEFAULT_RUN_CHECK_INTERVAL_SECONDS,
     readonlyRun: parsed.data.readonlyRun,
     draftPrRun: parsed.data.draftPrRun,
+    ...(parsed.data.maxActiveTotal === undefined
+      ? {}
+      : { maxActiveTotal: parsed.data.maxActiveTotal }),
     factsCommand: parsed.data.factsCommand,
     apiReserve: parsed.data.apiReserve,
     publicStartsEnabled: parsed.data.publicStartsEnabled,
@@ -397,6 +435,8 @@ export async function loadCloudDelegateConfig(
       configPath: targetPath,
       repositories: [],
       allowedWorkflows: [...DEFAULT_ALLOWED_WORKFLOWS],
+      consoleWriteRouting: DEFAULT_CONSOLE_WRITE_ROUTING,
+      consoleProbeTimeoutMs: DEFAULT_CONSOLE_PROBE_TIMEOUT_MS,
       ghCommand: DEFAULT_GH_COMMAND,
       defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
       runCheckIntervalSeconds: DEFAULT_RUN_CHECK_INTERVAL_SECONDS,

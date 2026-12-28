@@ -96,6 +96,7 @@ export interface RunSummary {
 export interface ListedRun {
   readonly id: number | undefined;
   readonly status: string;
+  readonly title?: string | undefined;
 }
 
 export interface RunJobSummary {

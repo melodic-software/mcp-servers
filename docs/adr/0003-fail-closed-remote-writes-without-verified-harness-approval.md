@@ -6,7 +6,7 @@ Unattended writes risk data loss, and servers cannot verify user prompts. Unless
 
 Changes to code, issues, pull requests, data or existing runs require per-call approval. Tools that only start work are exempt under all these conditions.
 
-- The server fixes read-only or draft pull request mode. Neither callers nor configuration can change it. Drafts must become ready before merging.
+- The server fixes read-only, opt-in report-only verify (sandboxed test execution returning artifacts only), or draft pull request mode from a closed set of server constants. Neither callers nor configuration can supply arbitrary modes, and verify mode stays off until explicitly enabled in configuration. Drafts must become ready before merging.
 - One policy can refuse starts across all adapters. Drafts require readable repository facts with no refusals.
 - Runs read only operator-listed context repositories.
 - Public targets require explicit operator opt-in.

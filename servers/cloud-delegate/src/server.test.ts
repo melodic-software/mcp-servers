@@ -170,11 +170,11 @@ describe("createCloudDelegateServer", () => {
           names,
         );
         for (const tool of startTools) {
-          assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}), [
-            "repository",
-            "task",
-            "contextRepos",
-          ]);
+          const expectedKeys =
+            tool.name === READONLY_TOOL
+              ? ["repository", "task", "contextRepos", "runTests"]
+              : ["repository", "task", "contextRepos"];
+          assert.deepEqual(Object.keys(tool.inputSchema.properties ?? {}), expectedKeys);
           assert.equal(tool.annotations?.readOnlyHint, false);
           assert.equal(tool._meta?.[REQUIRES_USER_INTERACTION_KEY], undefined);
         }

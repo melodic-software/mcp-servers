@@ -1,4 +1,4 @@
-import { VALID_REPO } from "./config.ts";
+import { ALLOWED_VERIFY_MODES, type AllowedVerifyMode, VALID_REPO } from "./config.ts";
 import { CloudDelegateError } from "./errors.ts";
 import type { GitHubPort } from "./port-types.ts";
 import { REPOSITORY_VISIBILITY } from "./repository-facts.ts";
@@ -9,6 +9,35 @@ const BOUNDED_RUN_MODE = Object.freeze({
 } as const);
 
 export type BoundedRunKind = keyof typeof BOUNDED_RUN_MODE;
+
+const RUN_MODE_TAG = /\[mode=([A-Za-z0-9._-]+)\]/i;
+const READONLY_MODES: ReadonlySet<string> = new Set([
+  BOUNDED_RUN_MODE.readonlyRun,
+  ...ALLOWED_VERIFY_MODES,
+]);
+const DRAFT_PR_MODES: ReadonlySet<string> = new Set([BOUNDED_RUN_MODE.draftPrRun]);
+
+function parseRunModeTag(title: string | undefined): string | undefined {
+  if (title === undefined || title === "") return undefined;
+  const match = RUN_MODE_TAG.exec(title);
+  return match?.[1]?.toLowerCase();
+}
+
+export function matchesBoundedRunMode(options: {
+  readonly kind: BoundedRunKind;
+  readonly title: string | undefined;
+  readonly recordedKind?: BoundedRunKind | undefined;
+}): boolean {
+  if (options.recordedKind !== undefined) {
+    return options.recordedKind === options.kind;
+  }
+  const mode = parseRunModeTag(options.title);
+  if (mode === undefined) return true;
+  if (options.kind === "readonlyRun") {
+    return !DRAFT_PR_MODES.has(mode);
+  }
+  return !READONLY_MODES.has(mode);
+}
 
 const WORKFLOW_INPUT = Object.freeze({
   task: "task_instructions",
@@ -209,13 +238,18 @@ export function applyBoundedRunMode(options: {
   readonly kind: BoundedRunKind;
   readonly capability: string | undefined;
   readonly inputs: Readonly<Record<string, string>>;
+  readonly verifyMode?: AllowedVerifyMode | undefined;
 }): Record<string, string> {
+  const mode =
+    options.kind === "readonlyRun" && options.verifyMode !== undefined
+      ? options.verifyMode
+      : BOUNDED_RUN_MODE[options.kind];
   return {
     ...options.inputs,
     ...(options.capability === undefined
       ? {}
       : { [WORKFLOW_INPUT.capability]: options.capability }),
-    [WORKFLOW_INPUT.mode]: BOUNDED_RUN_MODE[options.kind],
+    [WORKFLOW_INPUT.mode]: mode,
   };
 }
 

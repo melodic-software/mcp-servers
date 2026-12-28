@@ -21,10 +21,17 @@ const REFUSAL_CODE = Object.freeze({
 
 type RefusalCode = (typeof REFUSAL_CODE)[keyof typeof REFUSAL_CODE];
 
+export interface ActiveRunRef {
+  readonly repository: string;
+  readonly runId: number;
+}
+
 export interface Refusal {
   readonly code: RefusalCode;
   readonly message: string;
   readonly retryAt?: string | undefined;
+  readonly activeRunIds?: readonly number[] | undefined;
+  readonly activeRuns?: readonly ActiveRunRef[] | undefined;
 }
 
 export type Reading<T> =
@@ -42,7 +49,12 @@ interface RunRequest extends ReserveRequest {
 interface BoundedRunRequest extends RunRequest {
   readonly facts: Reading<RepositoryFacts>;
   readonly activeRuns: Reading<number | undefined>;
+  readonly activeRunIds?: readonly number[] | undefined;
   readonly maxActiveRuns: number;
+  readonly orgActiveRuns?: Reading<number> | undefined;
+  readonly orgActiveRunRefs?: readonly ActiveRunRef[] | undefined;
+  readonly orgActiveRunIds?: readonly number[] | undefined;
+  readonly maxActiveTotal?: number | undefined;
   readonly publicStartsEnabled: boolean;
 }
 
@@ -151,6 +163,10 @@ function findBoundedRepositoryRefusals(
   ];
 }
 
+function toNonEmptyRunIds(runIds: readonly number[] | undefined): readonly number[] | undefined {
+  return runIds !== undefined && runIds.length > 0 ? runIds : undefined;
+}
+
 function findActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
   const { activeRuns, maxActiveRuns } = request;
   if (!activeRuns.known) return [stateUnknown("the active runs", activeRuns.detail)];
@@ -163,10 +179,37 @@ function findActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
     ];
   }
   if (activeRuns.value < maxActiveRuns) return [];
+  const activeRunIds = toNonEmptyRunIds(request.activeRunIds);
   return [
     {
       code: REFUSAL_CODE.runLimitReached,
-      message: `${activeRuns.value} of ${maxActiveRuns} runs are active on this repository. Wait for one to finish, or work locally.`,
+      message: `${activeRuns.value} of ${maxActiveRuns} runs are active on this repository. Wait for an active run to finish before starting another.`,
+      ...(activeRunIds === undefined ? {} : { activeRunIds }),
+    },
+  ];
+}
+
+function toNonEmptyRunRefs(
+  refs: readonly ActiveRunRef[] | undefined,
+): readonly ActiveRunRef[] | undefined {
+  return refs !== undefined && refs.length > 0 ? refs : undefined;
+}
+
+function findOrgActiveRunRefusals(request: BoundedRunRequest): readonly Refusal[] {
+  const { maxActiveTotal, orgActiveRuns } = request;
+  if (maxActiveTotal === undefined || orgActiveRuns === undefined) return [];
+  if (!orgActiveRuns.known) {
+    return [stateUnknown("the active runs across allowlisted repositories", orgActiveRuns.detail)];
+  }
+  if (orgActiveRuns.value < maxActiveTotal) return [];
+  const activeRunIds = toNonEmptyRunIds(request.orgActiveRunIds);
+  const activeRuns = toNonEmptyRunRefs(request.orgActiveRunRefs);
+  return [
+    {
+      code: REFUSAL_CODE.runLimitReached,
+      message: `${orgActiveRuns.value} of ${maxActiveTotal} runs are active across allowlisted repositories. Wait for an active run to finish before starting another.`,
+      ...(activeRunIds === undefined ? {} : { activeRunIds }),
+      ...(activeRuns === undefined ? {} : { activeRuns }),
     },
   ];
 }
@@ -212,6 +255,7 @@ export function findReadonlyRunRefusals(request: ReadonlyRunRequest): readonly R
     ...findReserveRefusals(request),
     ...findReadonlyFactsRefusals(request),
     ...findActiveRunRefusals(request),
+    ...findOrgActiveRunRefusals(request),
   ];
 }
 
@@ -220,6 +264,7 @@ export function findDraftPrRunRefusals(request: BoundedRunRequest): readonly Ref
     ...findReserveRefusals(request),
     ...findDraftPrFactsRefusals(request),
     ...findActiveRunRefusals(request),
+    ...findOrgActiveRunRefusals(request),
   ];
 }
 

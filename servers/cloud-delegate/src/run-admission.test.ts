@@ -17,6 +17,7 @@ import { createFakeGitHub } from "./test-support/github-port.ts";
 
 const CONFIG: ResolvedCloudDelegateConfig = {
   ...TEST_CONFIG,
+  consoleWriteRouting: "console-first",
   repositories: [TEST_REPOSITORY, TEST_CONTEXT_REPOSITORY],
   factsCommand: ["facts"],
   readonlyRun: { workflow: "fixed.yml", capability: "custom", maxActivePerRepository: 1 },
