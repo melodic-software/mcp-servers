@@ -37,6 +37,8 @@ export const SERVER_VERSION = "0.1.0";
 
 export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
 
+const TASK_BRIEF =
+  "The whole brief, because the agent sees nothing of this conversation: the goal and why it matters, what to leave alone, a check that passes or fails, and what to return.";
 const SERVER_INSTRUCTIONS =
   "Harness- and vendor-agnostic cloud workflow delegation over allowlisted repositories. " +
   "Exposes read-only status, waiting, and artifact tools by default. " +
@@ -188,9 +190,7 @@ export function createCloudDelegateServer(options: CreateCloudDelegateServerOpti
             description,
             inputSchema: {
               repository: RepositorySchema,
-              task: z
-                .string()
-                .describe(`What the agent must do, in 1 to ${MAX_PROMPT_CHARS} characters.`),
+              task: z.string().describe(`${TASK_BRIEF} In 1 to ${MAX_PROMPT_CHARS} characters.`),
               contextRepos: ContextReposSchema.describe(
                 "Optional read-only context repositories. Each needs the same owner and must be allowlisted.",
               ),
@@ -373,7 +373,7 @@ export function createCloudDelegateServer(options: CreateCloudDelegateServerOpti
             inputSchema: {
               repository: RepositorySchema,
               title: z.string().min(1).describe("Issue title."),
-              body: z.string().describe("Scoped task brief and acceptance criteria."),
+              body: z.string().describe(TASK_BRIEF),
               labels: z
                 .array(z.string())
                 .optional()
