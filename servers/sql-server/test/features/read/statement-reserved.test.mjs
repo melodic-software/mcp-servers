@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { checkStatement, SELECT_RESERVED_KEYWORDS } from "#src/features/read/statement.mjs";
+import { checkStatement } from "#src/features/read/statement.mjs";
 
 const refusedWith = (sql, reason) => {
   const result = checkStatement(sql);
@@ -49,12 +49,4 @@ describe("ordinary reads with SELECT keywords", () => {
   ];
   for (const sql of READS)
     it(`is accepted: ${sql}`, () => assert.deepEqual(checkStatement(sql), { ok: true }, sql));
-});
-
-describe("the SELECT-legal reserved keywords", () => {
-  it("are one frozen set", () => {
-    assert.ok(Object.isFrozen(SELECT_RESERVED_KEYWORDS));
-    assert.ok(SELECT_RESERVED_KEYWORDS.includes("PIVOT"));
-    assert.equal(SELECT_RESERVED_KEYWORDS.includes("TRIGGER"), false);
-  });
 });

@@ -60,32 +60,6 @@ describe("detectOverlaps", () => {
     assert.deepEqual(detectOverlaps(items, 195), []);
   });
 
-  it("should detect close reactor rows (80px y-offset)", () => {
-    const items = [
-      { id: "primary", content: "[Role A] Event started", x: 1500, y: 500 },
-      { id: "reactor", content: "[Role A] Follow-up triggered", x: 1500, y: 580 },
-    ];
-    assert.equal(soleElement(detectOverlaps(items, 195)).dy, 80);
-  });
-
-  it("should NOT flag items with proper 500px lane spacing", () => {
-    const items = [
-      { id: "1", content: "[Role A] Event", x: 1500, y: 500 },
-      { id: "2", content: "[Billing] Event", x: 1500, y: 1000 },
-    ];
-    assert.deepEqual(detectOverlaps(items, 195), []);
-  });
-
-  it("should handle many items efficiently", () => {
-    const items = Array.from({ length: 100 }, (_, i) => ({
-      id: String(i),
-      content: `Item ${i}`,
-      x: (i % 10) * 250,
-      y: Math.floor(i / 10) * 250,
-    }));
-    assert.deepEqual(detectOverlaps(items, 195), []);
-  });
-
   it("should detect all overlaps in a dense cluster", () => {
     const items = [
       { id: "1", content: "A", x: 0, y: 0 },

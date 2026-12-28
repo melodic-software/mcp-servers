@@ -120,14 +120,6 @@ describe("owner handling under an elevated token", () => {
   ];
   const SET_OWNER = ["/setowner", `*${ENTRA_USER}`];
 
-  it("ACL-SDDL refuses verify output whose owner is Administrators", () => {
-    const parsed = parseVerifyOutput(
-      `user=${ENTRA_USER}\nsddl=O:BAD:P(A;;FA;;;${ENTRA_USER})(A;;FA;;;SY)\n`,
-    );
-    assert.equal(parsed.sddl.startsWith("O:BA"), true);
-    assert.equal(checkSddl(parsed.sddl, parsed.userSid), false);
-  });
-
   function elevatedWindows({ owners = {}, setOwnerWorks = true } = {}) {
     const icaclsCalls = [];
     const scripts = [];

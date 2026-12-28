@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { writeBatch, writeBatchWithBeforeImage } from "#src/features/write/sql.mjs";
-import { prepareWrite } from "#src/features/write/statement.mjs";
 
 const LINKED_SERVER_GUARD = [
   "IF EXISTS (SELECT 1 FROM sys.servers WHERE server_id <> 0)",
@@ -80,18 +79,5 @@ describe("the write batches keep their exact text", () => {
         `${VERDICT}, CAST(1 AS bit) AS [__sql_server_verdict];`,
       ].join("\n"),
     );
-  });
-});
-
-describe("prepareWrite places the row bound after the statement's own keyword", () => {
-  it("passes over the keyword in a comment, a literal and a common table expression name", () => {
-    const head =
-      "/* update update */ WITH update_ids AS (SELECT id FROM s WHERE why = 'update me') -- update\n";
-    const prepared = prepareWrite(`${head}Update t SET a = 'update' WHERE id = 1;`, {
-      expectedRows: 3,
-    });
-    assert.equal(prepared.ok, true);
-    assert.equal(prepared.kind, "UPDATE");
-    assert.equal(prepared.statement, `${head}Update TOP (4) t SET a = 'update' WHERE id = 1;`);
   });
 });

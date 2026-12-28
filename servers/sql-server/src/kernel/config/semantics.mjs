@@ -17,7 +17,7 @@ export function assertExpectedRows(expectedRows) {
 const OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
 const LOOPBACK_HOST = new RegExp(`^(localhost|127(\\.${OCTET}){3}|::1)$`, "iu");
 
-export const isLoopback = (server) => LOOPBACK_HOST.test(server.split("\\")[0]);
+const isLoopback = (server) => LOOPBACK_HOST.test(server.split("\\")[0]);
 
 const ABSOLUTE_PATH = /^(\/|[A-Za-z]:[\\/]|\\\\)/u;
 

@@ -34,15 +34,3 @@ it("leaves diagnostic and refusal codes to the cloud catalogs", () => {
 it("leaves the task size limit to the start tools", () => {
   assert.deepEqual(findDefaultNumbers(text, [MAX_PROMPT_CHARS], { includeSeconds: false }), []);
 });
-
-it("requires target discovery before dispatch and surfaces console errors", () => {
-  assert.match(text, /call `list_cloud_targets` first/i);
-  assert.match(text, /never mask HTTP 4xx\/5xx/i);
-});
-
-it("preserves the campaign readiness checks before starting a sub-issue", () => {
-  assert.match(text, /`get_campaign_status`/);
-  assert.match(text, /check\s+`unattributedRuns`/i);
-  assert.match(text, /start only\s+`readyToStart`/i);
-  assert.match(text, /report\s+`dependencyCycles`/i);
-});

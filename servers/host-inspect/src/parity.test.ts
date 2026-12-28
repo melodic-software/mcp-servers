@@ -6,14 +6,13 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-import { CLI_VERSION, HELP_TEXT, runCli, WORKSPACE_PROBE_SCHEMA_VERSION } from "./cli.ts";
+import { CLI_VERSION, HELP_TEXT, runCli } from "./cli.ts";
 import type { ResolvedHostInspectConfig } from "./config.ts";
 import { type ExecPort, formatExecError, runSshProbe } from "./exec.ts";
 import type { GitWorkspacesResult } from "./probes/workspaces.ts";
 import { createHostInspectServer } from "./server.ts";
 
 const PACKAGE_JSON_PATH = fileURLToPath(new URL("../package.json", import.meta.url));
-const SERVER_PATH = fileURLToPath(new URL("./server.ts", import.meta.url));
 const EXPECTED_MAX_REPOS = 250;
 
 function parityConfig(): ResolvedHostInspectConfig {
@@ -40,35 +39,15 @@ function parityConfig(): ResolvedHostInspectConfig {
 }
 
 describe("host-inspect CLI and MCP parity", () => {
-  it("keeps package.json version/bin, HELP_TEXT flags, and server.ts workspace tool aligned", async () => {
-    const [pkgRaw, serverSource] = await Promise.all([
-      readFile(PACKAGE_JSON_PATH, "utf8"),
-      readFile(SERVER_PATH, "utf8"),
-    ]);
-    const pkg = JSON.parse(pkgRaw) as { version?: string; bin?: Record<string, string> };
+  it("reports the package.json version and ships both bins", async () => {
+    const pkg = JSON.parse(await readFile(PACKAGE_JSON_PATH, "utf8")) as {
+      version?: string;
+      bin?: Record<string, string>;
+    };
 
     assert.equal(CLI_VERSION, pkg.version);
     assert.equal(pkg.bin?.["host-inspect-cli"], "./dist/cli-bin.js");
     assert.equal(pkg.bin?.["host-inspect-mcp"], "./dist/index.js");
-    assert.equal(WORKSPACE_PROBE_SCHEMA_VERSION, "preflight.workspace-probe.v1");
-
-    assert.ok(serverSource.includes("host_inspect_get_git_workspaces"));
-    assert.ok(serverSource.includes("includeClean"));
-    assert.ok(serverSource.includes("maxRepos"));
-
-    for (const flag of [
-      "--config",
-      "--version",
-      "--help",
-      "--format",
-      "--target",
-      "--repo-slug",
-      "--include-clean",
-      "--max-repos",
-      "--timeout-ms",
-    ]) {
-      assert.ok(HELP_TEXT.includes(flag), `HELP_TEXT missing ${flag}`);
-    }
   });
 
   it("produces identical workspace results between CLI --format json and MCP host_inspect_get_git_workspaces, and supports wsl-exec reachability", async () => {

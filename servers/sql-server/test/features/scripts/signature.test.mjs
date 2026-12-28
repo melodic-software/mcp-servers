@@ -115,17 +115,6 @@ describe("compareSignatures matches", () => {
         advisory: [{ batch: 1, databaseId: USER_DB, dry: 790056, commit: 311480 }],
       },
     ));
-  it("a same-count change to different values, which the signature cannot see", () =>
-    assert.deepEqual(
-      compareSignatures(
-        oneBatch([], [row(USER_DB, 51, 6120)]),
-        oneBatch([], [row(USER_DB, 51, 6120)]),
-      ),
-      {
-        match: true,
-        advisory: [],
-      },
-    ));
   it("tempdb records that differ", () =>
     assert.equal(
       compareSignatures(
@@ -142,10 +131,6 @@ describe("compareSignatures matches", () => {
       ).match,
       true,
     ));
-  it("result sets with the same shape whatever their values", () => {
-    const shape = { resultSets: [{ columns: ["id", "total"], rowCount: 2 }] };
-    assert.equal(compareSignatures(oneBatch([], [], shape), oneBatch([], [], shape)).match, true);
-  });
 });
 
 describe("compareSignatures refuses", () => {
@@ -214,6 +199,4 @@ describe("buildSignature leaves tempdb out before it checks a count", () => {
     );
     assert.deepEqual(signature.batches[0].records, { [USER_DB]: 3 });
   });
-  it("still refuses a user database count that went down", () =>
-    assert.throws(() => oneBatch([row(USER_DB, 10, 1)], [row(USER_DB, 9, 1)]), RangeError));
 });

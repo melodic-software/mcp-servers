@@ -5,7 +5,7 @@ export function soleElement<T>(items: readonly T[]): T {
   return elementAt(items, 0);
 }
 
-export function elementAt<T>(items: readonly T[], index: number): T {
+function elementAt<T>(items: readonly T[], index: number): T {
   const item = items[index];
   assert.ok(item !== undefined);
   return item;

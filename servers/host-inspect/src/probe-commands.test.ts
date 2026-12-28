@@ -61,28 +61,6 @@ function decodePowerShell(command: string): string {
 }
 
 describe("probe commands", () => {
-  it("sends every Windows script through the same PowerShell invocation", async () => {
-    const target = sshTarget("windows");
-    const { exec, lastArg } = recordingExec();
-
-    await probeHostHealth(target, { exec });
-    assert.ok(decodePowerShell(lastArg()).includes("Win32_OperatingSystem"));
-    await probeActiveProcesses(target, { exec });
-    assert.ok(decodePowerShell(lastArg()).includes("Get-Process"));
-    await probeGitWorkspaces(target, { exec });
-    const script = decodePowerShell(lastArg());
-    assert.ok(script.includes("$roots = @('/srv/it''s')\n"));
-    assert.ok(script.includes("-match '^# branch\\.ab \\+(\\d+)\\s+-(\\d+)'"));
-    assert.ok(
-      script.includes(
-        "$skip = @('node_modules','.git','dist','bin','obj','target','.work','.venv','__pycache__')\n",
-      ),
-    );
-    assert.ok(script.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
-    assert.ok(script.includes("$global:LASTEXITCODE = 1"));
-    assert.ok(script.includes("access-denied"));
-  });
-
   it("trims repeated separators without changing POSIX and drive roots", async () => {
     const { exec, lastArg } = recordingExec();
     await probeGitWorkspaces(
@@ -138,6 +116,8 @@ describe("probe commands", () => {
     const expectedEscaped = unicodeQuotes.map((q) => `${q}${q}`).join("");
     assert.ok(wsScript.includes(`$roots = @('X:\\ws\\${expectedEscaped}dir'`));
     assert.ok(wsScript.includes("'--format=%(worktreepath)%09%(upstream:track)'"));
+    assert.ok(wsScript.includes("$global:LASTEXITCODE = 1"));
+    assert.ok(wsScript.includes("access-denied"));
     assert.ok(wsScript.includes("New-CrossUserGitEnv"));
     assert.equal(wsScript.includes("safe.directory=*"), false);
 

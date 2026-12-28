@@ -3,21 +3,20 @@ import { describe, it } from "node:test";
 
 import * as defaults from "#src/kernel/config/defaults.mjs";
 
-import { byCodeUnit } from "../../support/by-code-unit.mjs";
 import { chosen } from "../../support/chosen-defaults.mjs";
 
 describe("kernel/config/defaults.mjs owns every default", () => {
-  it("exports exactly the defaults the chosen row names", () => {
+  it("holds every default at its chosen row, with no default or row left over", () => {
     const owned = Object.entries(defaults).flatMap(([name, value]) => {
       if (typeof value === "function") return [];
-      if (name === "DEFAULT_LIMITS") return Object.keys(value);
-      return [name === "ISOLATION_LEVEL" ? "isolation" : name];
+      if (name === "DEFAULT_LIMITS") return Object.entries(value);
+      return [[name === "ISOLATION_LEVEL" ? "isolation" : name, value]];
     });
-    assert.deepEqual(owned.sort(byCodeUnit), Object.keys(chosen).sort(byCodeUnit));
+    assert.deepEqual(
+      Object.fromEntries(owned.map(([name, value]) => [name, String(value)])),
+      chosen,
+    );
   });
-
-  it("pins the chosen isolation level", () =>
-    assert.equal(defaults.ISOLATION_LEVEL, chosen.isolation));
 
   it("fills each limit a registration leaves out from the defaults", () => {
     assert.deepEqual(defaults.withDefaultLimits({ rowCap: 5 }), {

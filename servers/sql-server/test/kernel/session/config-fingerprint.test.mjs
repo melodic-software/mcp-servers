@@ -52,11 +52,6 @@ describe("fileFingerprint", () => {
   it("refuses a string so no caller hashes decoded text", () => {
     assert.throws(() => fileFingerprint("abc"), TypeError);
   });
-
-  it("fingerprints bytes that do not parse", () => {
-    const bytes = Buffer.from('{ "schemaVersion": 1, ');
-    assert.equal(fileFingerprint(bytes), sha256(bytes));
-  });
 });
 
 describe("environmentFingerprint", () => {

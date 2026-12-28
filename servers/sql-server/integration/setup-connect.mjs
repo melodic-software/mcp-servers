@@ -42,9 +42,9 @@ async function connect(tedious, port, userName, secret) {
   return connection;
 }
 
-export const LOGINS = ["clean", "direct", "object", "role", "twodb", "writer"];
+const LOGINS = ["clean", "direct", "object", "role", "twodb", "writer"];
 
-export const seed = (secrets) => [
+const seed = (secrets) => [
   "CREATE DATABASE app;",
   "CREATE DATABASE other;",
   ...LOGINS.map(
@@ -64,7 +64,7 @@ CREATE USER setup_twodb FOR LOGIN setup_twodb;
 CREATE USER setup_writer FOR LOGIN setup_writer;`,
 ];
 
-export function config({ port, serverName, auditDir }) {
+function config({ port, serverName, auditDir }) {
   const env = (name) => ({
     type: "sql-login",
     user: { env: `SETUP_${name.toUpperCase()}_USER` },

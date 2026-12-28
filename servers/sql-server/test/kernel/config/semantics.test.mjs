@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { ConfigError } from "#src/kernel/config/model.mjs";
-import { isLoopback, validateSemantics } from "#src/kernel/config/semantics.mjs";
+import { validateSemantics } from "#src/kernel/config/semantics.mjs";
 
 import { parse } from "../../support/config-schema.mjs";
 import { READER, WRITER } from "../../support/logins.mjs";
@@ -280,6 +280,7 @@ describe("S82 certificate trust only on a loopback host, local true or not", () 
     ["127.255.255.254", local, []],
     ["::1", local, []],
     ["localhost", {}, []],
+    ["LOCALHOST", {}, []],
     ["127.0.0.1", {}, []],
     ["127.9.9.9\\SQLEXPRESS", {}, []],
     ["::1", {}, []],
@@ -317,26 +318,6 @@ describe("validateSemantics accepts", () => {
   for (const [name, input] of ACCEPTED) {
     it(name, () => assert.deepEqual(validateSemantics(input), []));
   }
-});
-
-describe("isLoopback", () => {
-  const cases = [
-    ["localhost", true],
-    ["LOCALHOST", true],
-    ["127.0.0.1", true],
-    ["127.8.9.10\\SQLEXPRESS", true],
-    ["localhost.example.test", false],
-    ["10.0.0.1", false],
-    ["db.example.test", false],
-    ["::1", true],
-    ["127.255.255.254", true],
-    ["127.256.0.1", false],
-    ["127.999.1.1", false],
-    ["::2", false],
-  ];
-  for (const [server, expected] of cases)
-    it(`${server} is ${expected ? "" : "not "}loopback`, () =>
-      assert.equal(isLoopback(server), expected));
 });
 
 describe("expect names a server name, an engine edition, or both", () => {

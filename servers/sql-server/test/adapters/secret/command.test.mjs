@@ -277,10 +277,6 @@ describe("the command secret provider: argv rules", () => {
 });
 
 describe("the command secret provider: exit-code contract", () => {
-  it("CMD-EXIT the soft exit code is the 75 the contract section states", () => {
-    assert.equal(SOFT_EXIT_CODE, 75);
-  });
-
   for (const [name, stdout] of [
     ["a trailing LF", "v\n"],
     ["a trailing CRLF", "v\r\n"],

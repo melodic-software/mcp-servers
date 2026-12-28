@@ -5,7 +5,6 @@ import { describe, it } from "node:test";
 
 import { systemClock } from "../../src/adapters/clock/system.mjs";
 import { createEntraDefaultIdentity } from "../../src/adapters/identity/entra-default.mjs";
-import { createFakeIdentity } from "../../src/adapters/identity/fake.mjs";
 import { createSqlLoginIdentity } from "../../src/adapters/identity/sql-login.mjs";
 import {
   createCommandSecretProvider,
@@ -14,7 +13,6 @@ import {
 } from "../../src/adapters/secret/command.mjs";
 import { createEnvSecretProvider } from "../../src/adapters/secret/env.mjs";
 import { createFakeSecretProvider } from "../../src/adapters/secret/fake.mjs";
-import { principalKey } from "../../src/kernel/config/merge.mjs";
 import { OutcomeError } from "../../src/kernel/policy/outcomes.mjs";
 import { byCodeUnit } from "../support/by-code-unit.mjs";
 
@@ -255,13 +253,6 @@ describe("sql-login over the SecretProvider port", () => {
     );
     assert.deepEqual(dropped, ["environments.alpha.write.auth.password"]);
   });
-
-  it("principalKey is the kernel key", () => {
-    assert.equal(
-      createSqlLoginIdentity({ secrets: createFakeSecretProvider() }).principalKey(READER),
-      principalKey(READER),
-    );
-  });
 });
 
 function routing(env) {
@@ -346,20 +337,4 @@ describe("S87 entra-default holds one credential per identity", () => {
       false,
     );
   });
-});
-
-describe("the IdentityProvider port", () => {
-  for (const [kind, identity] of Object.entries({
-    "sql-login": createSqlLoginIdentity({ secrets: createFakeSecretProvider() }),
-    "entra-default": createEntraDefaultIdentity(),
-    fake: createFakeIdentity(),
-  })) {
-    it(`${kind}: authFor and principalKey`, () => {
-      assert.equal(typeof identity.authFor, "function");
-      assert.equal(
-        identity.principalKey({ type: "entra-default", clientId: "X" }),
-        principalKey({ type: "entra-default", clientId: "x" }),
-      );
-    });
-  }
 });

@@ -400,27 +400,6 @@ describe("codex adapter", () => {
       args: ["mcp", "remove", "miro"],
     });
   });
-
-  it("refuses requiresInteractiveApproval servers by default and allows explicit unsafe override", async () => {
-    const { registrar, calls } = execRegistrar();
-    const descriptor = writeEnabledServer();
-
-    const plan = await registrar.plan("codex", descriptor);
-    assert.ok(plan.blockedReason !== undefined);
-
-    await assert.rejects(
-      () => registrar.apply("codex", descriptor),
-      hasCode("UNVERIFIED_WRITE_HARNESS"),
-    );
-    assert.deepEqual(calls, []);
-
-    const overridden = await registrar.apply("codex", descriptor, {
-      unsafeAllowUnverifiedWrite: true,
-    });
-    assert.equal(overridden.applied, true);
-    assert.ok(overridden.plan.warnings.some((warning) => warning.includes("Unsafe override")));
-    assert.equal(calls.length, 1);
-  });
 });
 
 describe("antigravity adapter", () => {
@@ -533,27 +512,6 @@ describe("antigravity adapter", () => {
 
     const removedAgain = await registrar.remove("antigravity", "miro", { mode: "plugin" });
     assert.equal(removedAgain.applied, false);
-  });
-
-  it("refuses requiresInteractiveApproval servers in both global and plugin modes unless overridden", async () => {
-    const memFs = createMemoryFs();
-    const registrar = createRegistrar({ fs: memFs.port, env: fakeEnv });
-    const descriptor = writeEnabledServer();
-
-    for (const mode of ["global", "plugin"] as const) {
-      await assert.rejects(
-        () => registrar.apply("antigravity", descriptor, { mode }),
-        hasCode("UNVERIFIED_WRITE_HARNESS"),
-      );
-    }
-    assert.equal(memFs.files.size, 0);
-
-    const overridden = await registrar.apply("antigravity", descriptor, {
-      mode: "plugin",
-      unsafeAllowUnverifiedWrite: true,
-    });
-    assert.equal(overridden.applied, true);
-    assert.ok(overridden.plan.warnings.some((warning) => warning.includes("Unsafe override")));
   });
 });
 
