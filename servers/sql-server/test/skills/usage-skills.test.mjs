@@ -3,6 +3,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
+import {
+  checkFrontmatterKeyOrder,
+  findCatalogCodes,
+  findUnknownTools,
+} from "@melodic-software/mcp-skills";
+
 import { REFUSALS } from "../../src/kernel/policy/refusals.mjs";
 import { defaultNumbersIn } from "../support/default-numbers.mjs";
 
@@ -17,32 +23,11 @@ const listedTools = JSON.parse(
   readFileSync(join(packageRoot, "test", "fixtures", "tools-list.json"), "utf8"),
 ).map((tool) => tool.name);
 
-function frontmatterLines(text) {
-  if (!text.startsWith("---\n")) return null;
-  const end = text.indexOf("\n---\n", 3);
-  if (end === -1) return null;
-  return text.slice(4, end).split("\n");
-}
-
-const CALL_VERB = /^(call|calls|run|runs|use|uses|invoke|invokes)$/i;
-const CALL_NOUN = /^(tool|tools|tool's|call|calls)[.,;:]?$/i;
-
-const toolShapedTokens = (text) =>
-  [...text.matchAll(/`([^`\n]+)`/g)]
-    .filter(({ 1: token, index, 0: whole }) => {
-      if (/^[a-z]+(_[a-z]+)+$/.test(token)) return true;
-      if (!/^[a-z]+$/.test(token)) return false;
-      const before = text.slice(0, index).match(/(\S+)\s*$/)?.[1] ?? "";
-      const after = text.slice(index + whole.length).match(/^\s*(\S+)/)?.[1] ?? "";
-      return CALL_VERB.test(before) || CALL_NOUN.test(after);
-    })
-    .map(({ 1: token }) => token);
-
-const refusalCodesIn = (text) => Object.keys(REFUSALS).filter((code) => text.includes(code));
-const unknownToolsIn = (text) => {
-  const known = new Set([...listedTools, ...LATER_TOOLS]);
-  return toolShapedTokens(text).filter((token) => !known.has(token));
-};
+const FRONTMATTER_KEYS = ["name", "description", "disable-model-invocation"];
+const knownTools = [...listedTools, ...LATER_TOOLS];
+const refusalCodes = Object.keys(REFUSALS);
+const refusalCodesIn = (text) => findCatalogCodes(text, refusalCodes);
+const unknownToolsIn = (text) => findUnknownTools(text, knownTools);
 
 describe("usage-skill detectors catch a planted violation", () => {
   it("finds a default number in milliseconds, in seconds and with a thousands separator", () => {
@@ -85,9 +70,11 @@ describe("usage skills served over MCP", () => {
         const text = readSkill(name);
         assert.notEqual(text.charCodeAt(0), 0xfeff, "no byte-order mark");
         assert.equal(text.includes("\r"), false, "LF line endings only");
-        const lines = frontmatterLines(text);
-        assert.notEqual(lines, null, "the file opens with --- and a closing --- line");
-        assert.equal(lines.length, 3, "exactly three frontmatter keys");
+        const parsed = checkFrontmatterKeyOrder(text, FRONTMATTER_KEYS);
+        assert.ok("ok" in parsed, parsed.refused?.rule);
+        assert.match(text, /\n---\n/, "the closing fence ends with a newline");
+        const lines = text.split("\n").slice(1, 1 + FRONTMATTER_KEYS.length);
+        assert.equal(Object.keys(parsed.fields).length, 3, "exactly three frontmatter keys");
         assert.equal(lines[0], `name: ${name}`, "name is plain and equals the directory");
         assert.match(name, /^[a-z0-9]+(-[a-z0-9]+)*$/, "name matches the Agent Skills pattern");
         assert.ok(name.length <= 64, "name is at most 64 characters");
