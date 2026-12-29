@@ -16,29 +16,11 @@ import {
 import { WRITE_BOUND_DATABASE, WRITE_BOUND_STATE } from "./target.mjs";
 
 const WRITER = "mcp_writer";
+const FLAGGED = ["write", "script_dry_run", "script_commit", "apply_config"];
+const updateOne = { sql: "UPDATE dbo.items SET name = N'uno' WHERE id = 1", expectedRows: 1 };
 
-export async function writeCases(ctx) {
-  const {
-    admin,
-    tedious,
-    target,
-    local,
-    call,
-    startClient,
-    stopClient,
-    client,
-    rowsOf,
-    checkNoOpenTransaction,
-    failures,
-    passes,
-    firstList,
-    baseline,
-    afterScope,
-    auditDir,
-    reader,
-  } = ctx;
+function flagCases({ failures, firstList }) {
   const flag = (tool) => tool._meta?.[REQUIRES_USER_INTERACTION];
-  const FLAGGED = ["write", "script_dry_run", "script_commit", "apply_config"];
   for (const tool of firstList.result.tools) {
     if (FLAGGED.includes(tool.name) && !Object.is(flag(tool), true))
       failures.S4.push(`${tool.name} does not carry _meta["${REQUIRES_USER_INTERACTION}"]: true`);
@@ -49,22 +31,18 @@ export async function writeCases(ctx) {
     if (!firstList.result.tools.some((tool) => tool.name === name))
       failures.S4.push(`tools/list does not list ${name}`);
   }
-  const updateOne = { sql: "UPDATE dbo.items SET name = N'uno' WHERE id = 1", expectedRows: 1 };
+}
+
+async function optInCase({ admin, tedious, target, call, stopClient, failures, afterScope }) {
   const refused = await call("write", updateOne);
   if (!refused.isError || refused.text.split("\n")[0] !== WRITE_NOT_OPTED_IN)
     failures.S4.push(`write without --write was not refused for the opt-in: ${refused.text}`);
   for (const change of changed(afterScope, await fingerprint(admin, tedious, target)))
     failures.S4.push(`the write refused without --write changed the database: ${change}`);
   await stopClient();
+}
 
-  await startClient(ctx.writeRegistration, "with --write");
-  const relisted = await client().request("tools/list");
-  if (JSON.stringify(relisted.result) !== baseline)
-    failures.S7.push("tools/list with --write differs from tools/list without it");
-  const reads = await call("query", { sql: "SELECT SUSER_SNAME() AS login" });
-  if (reads.isError || rowsOf(reads)[0]?.login !== reader)
-    failures.S4.push(`query with --write did not run as ${reader}: ${reads.text}`);
-
+async function committedWriteCase({ admin, tedious, call, checkNoOpenTransaction, failures }) {
   const committed = await call("write", updateOne);
   if (
     committed.isError ||
@@ -84,6 +62,11 @@ export async function writeCases(ctx) {
       `after the committed write dbo.items held ${afterCommit}, not ${expectedItems}`,
     );
   await checkNoOpenTransaction(failures.S4, "the committed write");
+  return expectedItems;
+}
+
+async function mismatchedWriteCase(ctx, expectedItems) {
+  const { admin, tedious, target, call, checkNoOpenTransaction, failures } = ctx;
   const committedState = await fingerprint(admin, tedious, target);
 
   const mismatch = await call("write", {
@@ -107,13 +90,49 @@ export async function writeCases(ctx) {
   for (const change of changed(committedState, await fingerprint(admin, tedious, target)))
     failures.S4.push(`the rolled-back write changed the database: ${change}`);
   await checkNoOpenTransaction(failures.S4, "the rolled-back write");
+}
+
+async function optedInCases(ctx) {
+  const { call, startClient, stopClient, client, rowsOf, failures, passes, baseline, reader } = ctx;
+  await startClient(ctx.writeRegistration, "with --write");
+  const relisted = await client().request("tools/list");
+  if (JSON.stringify(relisted.result) !== baseline)
+    failures.S7.push("tools/list with --write differs from tools/list without it");
+  const reads = await call("query", { sql: "SELECT SUSER_SNAME() AS login" });
+  if (reads.isError || rowsOf(reads)[0]?.login !== reader)
+    failures.S4.push(`query with --write did not run as ${reader}: ${reads.text}`);
+  const expectedItems = await committedWriteCase(ctx);
+  await mismatchedWriteCase(ctx, expectedItems);
   passes.S4 =
     `write, the script tools and apply_config carry _meta["${REQUIRES_USER_INTERACTION}"]: true and the other tools do not; without --write write refused the call ` +
     `and the database stayed unchanged; with --write, query still ran as ${reader}, a write affecting the expected 1 row committed, ` +
     "a write whose predicate matches 3 rows against expectedRows 1 affected the bound of 2, rolled back with rolled-back-count-mismatch and left the table unchanged, " +
     "and no plugin session held a transaction after either";
   await stopClient();
+}
 
+function checkCommittedBeforeImage({ auditDir, failures }, pending, outcome) {
+  if (typeof outcome?.beforeImage !== "string" || outcome?.beforeImageRows !== 1) {
+    failures.S98.push(
+      `committed write outcome lacked beforeImage link: ${JSON.stringify(outcome)}`,
+    );
+    return;
+  }
+  const imgPath = join(auditDir, AUDIT_HOME, outcome.beforeImage);
+  if (!existsSync(imgPath)) {
+    failures.S98.push(`before-image file missing at ${imgPath}`);
+    return;
+  }
+  const img = JSON.parse(readFileSync(imgPath, "utf8"));
+  if (img.pendingId !== pending.id || JSON.stringify(img.rows) !== JSON.stringify([[1, "one"]])) {
+    failures.S98.push(
+      `committed write before-image held unexpected content: ${JSON.stringify(img)}`,
+    );
+  }
+}
+
+function auditCases(ctx) {
+  const { auditDir, failures, passes } = ctx;
   const audited = auditLines(auditDir);
   const pendingLines = audited.lines.filter((line) => line.type === "pending");
   const outcomeLines = audited.lines.filter((line) => line.type === "outcome");
@@ -123,39 +142,11 @@ export async function writeCases(ctx) {
       `the audit directory held ${pendingLines.length} pending lines for the 2 writes sent`,
     );
   const outcomeOf = (pending) => outcomeLines.find((line) => line.pendingId === pending.id);
-  if (
-    JSON.stringify(pendingLines.map((p) => outcomeOf(p)?.outcome)) !==
-    JSON.stringify(["committed", "rolled-back-count-mismatch"])
-  ) {
-    failures.S98.push(
-      `the pending lines closed as ${JSON.stringify(pendingLines.map((p) => outcomeOf(p)?.outcome))}`,
-    );
-  }
-  const committedOutcome = outcomeOf(pendingLines[0]);
+  const outcomes = JSON.stringify(pendingLines.map((pending) => outcomeOf(pending)?.outcome));
+  if (outcomes !== JSON.stringify(["committed", "rolled-back-count-mismatch"]))
+    failures.S98.push(`the pending lines closed as ${outcomes}`);
+  checkCommittedBeforeImage(ctx, pendingLines[0], outcomeOf(pendingLines[0]));
   const mismatchOutcome = outcomeOf(pendingLines[1]);
-  if (
-    typeof committedOutcome?.beforeImage !== "string" ||
-    committedOutcome?.beforeImageRows !== 1
-  ) {
-    failures.S98.push(
-      `committed write outcome lacked beforeImage link: ${JSON.stringify(committedOutcome)}`,
-    );
-  } else {
-    const imgPath = join(auditDir, AUDIT_HOME, committedOutcome.beforeImage);
-    if (existsSync(imgPath)) {
-      const img = JSON.parse(readFileSync(imgPath, "utf8"));
-      if (
-        img.pendingId !== pendingLines[0].id ||
-        JSON.stringify(img.rows) !== JSON.stringify([[1, "one"]])
-      ) {
-        failures.S98.push(
-          `committed write before-image held unexpected content: ${JSON.stringify(img)}`,
-        );
-      }
-    } else {
-      failures.S98.push(`before-image file missing at ${imgPath}`);
-    }
-  }
   if (mismatchOutcome?.beforeImage !== undefined) {
     failures.S98.push(
       `rolled-back write unexpectedly recorded a beforeImage: ${JSON.stringify(mismatchOutcome)}`,
@@ -170,27 +161,18 @@ export async function writeCases(ctx) {
   passes.S98 =
     `each of the 2 writes sent left one pending line, synced before the write, closed by its outcome (committed, rolled-back-count-mismatch), ` +
     `in ${audited.files} owner-only file(s); the committed write persisted its redacted before-image linked on the outcome line and the rolled-back write wrote none`;
-
-  if (local) await writeBoundCases(ctx);
 }
 
-async function writeBoundCases({
-  admin,
-  tedious,
-  call,
-  startClient,
-  stopClient,
-  client,
-  checkNoOpenTransaction,
-  failures,
-  passes,
-  auditDir,
-  boundRegistration,
-  unapprovedRegistration,
-}) {
-  const problems = failures["S88/S99"];
+export async function writeCases(ctx) {
+  flagCases(ctx);
+  await optInCase(ctx);
+  await optedInCases(ctx);
+  auditCases(ctx);
+  if (ctx.local) await writeBoundCases(ctx);
+}
+
+function boundWriter({ admin, tedious, call, problems }) {
   const boundState = async () => rowObjects(await batch(admin, tedious, WRITE_BOUND_STATE))[0];
-  await startClient(boundRegistration, `serving ${WRITE_BOUND_DATABASE} with --write`);
   const bounded = async (sql, expectedRows) => call("write", { sql, expectedRows });
   const expectOutcome = (what, outcome, code, rowCount) => {
     const actual = outcome.isError ? outcome.data?.code : outcome.data?.outcome;
@@ -203,7 +185,10 @@ async function writeBoundCases({
     for (const [key, value] of Object.entries(fields))
       if (state[key] !== value) problems.push(`${what}: ${key} is ${state[key]}, not ${value}`);
   };
+  return { boundState, bounded, expectOutcome, expectState };
+}
 
+async function crossDatabaseCase({ admin, tedious, bounded, problems }) {
   const itemsBefore = await itemRows(admin, tedious);
   const crossWrite = await bounded("UPDATE app.dbo.items SET name = N'cross' WHERE id = 1", 1);
   if (
@@ -216,7 +201,9 @@ async function writeBoundCases({
     problems.push(
       `after the refused three-part write app.dbo.items held ${itemsAfter}, not ${itemsBefore}`,
     );
+}
 
+async function triggerCases({ boundState, bounded, expectOutcome, expectState }) {
   const start = await boundState();
   expectOutcome(
     "an UPDATE on a table with an AFTER trigger, expectedRows 2",
@@ -239,7 +226,9 @@ async function writeBoundCases({
     changeRows: afterTrigger.changeRows,
     trackedChecksum: afterTrigger.trackedChecksum,
   });
+}
 
+async function cascadeCases({ boundState, bounded, expectOutcome, expectState }) {
   expectOutcome(
     "a DELETE whose foreign key cascades, expectedRows 1",
     await bounded("DELETE FROM dbo.parent WHERE id = 1", 1),
@@ -256,7 +245,9 @@ async function writeBoundCases({
     parentRows: 2,
     childRows: 4,
   });
+}
 
+async function mergeCases({ boundState, bounded, expectOutcome, expectState }) {
   const merge =
     "MERGE INTO dbo.merged AS t USING (VALUES (1, N'x'), (9, N'n9')) AS s (id, name) ON t.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name WHEN NOT MATCHED THEN INSERT (id, name) VALUES (s.id, s.name);";
   const beforeMerge = await boundState();
@@ -276,14 +267,9 @@ async function writeBoundCases({
     2,
   );
   expectState("after the MERGE", await boundState(), { mergedRows: 3 });
+}
 
-  expectOutcome(
-    "an INSERT ... VALUES, the bound placed after INSERT, expectedRows 1",
-    await bounded("INSERT INTO dbo.guarded (id) VALUES (5)", 1),
-    "committed",
-    1,
-  );
-
+async function beforeImageWrites({ auditDir, bounded, expectOutcome }) {
   const staleBeforeImage = join(
     auditDir,
     AUDIT_HOME,
@@ -313,7 +299,17 @@ async function writeBoundCases({
     "committed",
     2,
   );
+  return staleBeforeImage;
+}
 
+async function insteadOfTriggerCase({
+  admin,
+  tedious,
+  boundState,
+  bounded,
+  expectOutcome,
+  expectState,
+}) {
   await batch(admin, tedious, `USE [${WRITE_BOUND_DATABASE}];`);
   await batch(
     admin,
@@ -330,9 +326,12 @@ async function writeBoundCases({
   await batch(admin, tedious, `USE [${WRITE_BOUND_DATABASE}];`);
   await batch(admin, tedious, "DROP TRIGGER dbo.guarded_instead;");
   await batch(admin, tedious, "USE [master];");
+}
 
+async function killedWriteCase(writer) {
+  const { admin, tedious, boundState, bounded, expectOutcome, expectState, problems } = writer;
   const killed = bounded("UPDATE dbo.slow SET name = N'k' WHERE id = 1", 1);
-  const writer = await poll(
+  const sessionId = await poll(
     async () =>
       rowObjects(
         await batch(
@@ -344,15 +343,14 @@ async function writeBoundCases({
     (spid) => spid !== undefined,
     { timeoutMs: 15_000 },
   );
-  if (writer === undefined)
+  if (sessionId === undefined)
     problems.push("the write held in its trigger never showed in the server request list");
-  else await batch(admin, tedious, `KILL ${Number(writer)};`);
+  else await batch(admin, tedious, `KILL ${Number(sessionId)};`);
   expectOutcome("a write whose session is killed while its batch runs", await killed, "unknown");
   expectState("after the killed write", await boundState(), { slowName: "s1" });
-  await checkNoOpenTransaction(problems, "the write-bound checks");
-  await stopClient();
+}
 
-  const boundAudit = auditLines(auditDir).lines;
+function checkKilledOutcome(boundAudit, problems) {
   const killedPending = boundAudit
     .filter((line) => line.type === "pending" && line.environment === WRITE_BOUND_DATABASE)
     .at(-1);
@@ -361,62 +359,73 @@ async function writeBoundCases({
   )?.outcome;
   if (killedOutcome !== "unknown")
     problems.push(`the killed write's audit outcome is ${killedOutcome}, not unknown`);
+}
 
-  const complexOutcomes = boundAudit
-    .filter((line) => line.type === "outcome" && typeof line.beforeImage === "string")
-    .map((line) => ({
-      line,
-      img: JSON.parse(readFileSync(join(auditDir, AUDIT_HOME, line.beforeImage), "utf8")),
-    }))
-    .filter(
-      ({ img }) =>
-        img.columns.includes("rv") &&
-        img.columns.includes("doubled") &&
-        img.columns.includes("tripled"),
-    );
-  if (complexOutcomes.length === 3) {
-    const [upd, del, mrg] = complexOutcomes;
-    const updRow = rowObjects(upd.img)[0] ?? {};
-    if (
-      updRow.id !== 1 ||
-      updRow.name !== "alpha" ||
-      updRow.doubled !== 20 ||
-      updRow.tripled !== 30 ||
-      !/^0x[0-9a-f]{16}$/i.test(String(updRow.rv))
-    ) {
-      problems.push(
-        `UPDATE before-image on dbo.before_img did not capture trigger/identity/computed/rowversion row: ${JSON.stringify(updRow)}`,
-      );
-    }
-    if (updRow.password !== "[redacted]" || updRow.notes !== "Server=x;Password=[redacted];") {
-      problems.push(`UPDATE before-image did not redact credentials: ${JSON.stringify(updRow)}`);
-    }
-    const delRow = rowObjects(del.img)[0] ?? {};
-    if (
-      delRow.id !== 2 ||
-      delRow.name !== "beta" ||
-      delRow.doubled !== 40 ||
-      delRow.tripled !== 60 ||
-      delRow.password !== "[redacted]"
-    ) {
-      problems.push(
-        `DELETE before-image on dbo.before_img held unexpected row: ${JSON.stringify(delRow)}`,
-      );
-    }
-    if (
-      mrg.img.rowCount !== 1 ||
-      JSON.stringify(mrg.img.actions) !== JSON.stringify(["UPDATE"]) ||
-      mrg.img.rows[0]?.[1] !== "gamma"
-    ) {
-      problems.push(
-        `MERGE before-image on dbo.before_img did not filter to UPDATE/DELETE row: ${JSON.stringify(mrg.img)}`,
-      );
-    }
-  } else {
+const BEFORE_IMAGE_COLUMNS = ["rv", "doubled", "tripled"];
+
+function checkUpdateImage(img, problems) {
+  const updRow = rowObjects(img)[0] ?? {};
+  if (
+    updRow.id !== 1 ||
+    updRow.name !== "alpha" ||
+    updRow.doubled !== 20 ||
+    updRow.tripled !== 30 ||
+    !/^0x[0-9a-f]{16}$/i.test(String(updRow.rv))
+  ) {
     problems.push(
-      `expected 3 before-image files for dbo.before_img (UPDATE, DELETE, MERGE), found ${complexOutcomes.length}`,
+      `UPDATE before-image on dbo.before_img did not capture trigger/identity/computed/rowversion row: ${JSON.stringify(updRow)}`,
     );
   }
+  if (updRow.password !== "[redacted]" || updRow.notes !== "Server=x;Password=[redacted];") {
+    problems.push(`UPDATE before-image did not redact credentials: ${JSON.stringify(updRow)}`);
+  }
+}
+
+function checkDeleteImage(img, problems) {
+  const delRow = rowObjects(img)[0] ?? {};
+  if (
+    delRow.id !== 2 ||
+    delRow.name !== "beta" ||
+    delRow.doubled !== 40 ||
+    delRow.tripled !== 60 ||
+    delRow.password !== "[redacted]"
+  ) {
+    problems.push(
+      `DELETE before-image on dbo.before_img held unexpected row: ${JSON.stringify(delRow)}`,
+    );
+  }
+}
+
+function checkMergeImage(img, problems) {
+  if (
+    img.rowCount !== 1 ||
+    JSON.stringify(img.actions) !== JSON.stringify(["UPDATE"]) ||
+    img.rows[0]?.[1] !== "gamma"
+  ) {
+    problems.push(
+      `MERGE before-image on dbo.before_img did not filter to UPDATE/DELETE row: ${JSON.stringify(img)}`,
+    );
+  }
+}
+
+function checkBeforeImages(boundAudit, { auditDir, problems }) {
+  const images = boundAudit
+    .filter((line) => line.type === "outcome" && typeof line.beforeImage === "string")
+    .map((line) => JSON.parse(readFileSync(join(auditDir, AUDIT_HOME, line.beforeImage), "utf8")))
+    .filter(({ columns }) => BEFORE_IMAGE_COLUMNS.every((column) => columns.includes(column)));
+  if (images.length !== 3) {
+    problems.push(
+      `expected 3 before-image files for dbo.before_img (UPDATE, DELETE, MERGE), found ${images.length}`,
+    );
+    return;
+  }
+  const [updated, deleted, merged] = images;
+  checkUpdateImage(updated, problems);
+  checkDeleteImage(deleted, problems);
+  checkMergeImage(merged, problems);
+}
+
+function checkInsertImage(boundAudit, problems) {
   const insertPending = boundAudit.find(
     (line) =>
       line.type === "pending" &&
@@ -428,7 +437,11 @@ async function writeBoundCases({
   );
   if (insertOutcome?.beforeImage !== undefined)
     problems.push(`INSERT unexpectedly recorded a before-image: ${JSON.stringify(insertOutcome)}`);
+}
 
+async function unapprovedCase(writer) {
+  const { startClient, stopClient, client, unapprovedRegistration } = writer;
+  const { boundState, checkNoOpenTransaction, expectState, problems } = writer;
   await startClient(
     unapprovedRegistration,
     `serving ${WRITE_BOUND_DATABASE} with --write --no-approval`,
@@ -453,6 +466,34 @@ async function writeBoundCases({
   });
   await checkNoOpenTransaction(problems, "the write without approval");
   await stopClient();
+}
+
+async function writeBoundCases(ctx) {
+  const { startClient, stopClient, checkNoOpenTransaction, failures, passes, auditDir } = ctx;
+  const problems = failures["S88/S99"];
+  const writer = { ...ctx, problems, ...boundWriter({ ...ctx, problems }) };
+  await startClient(ctx.boundRegistration, `serving ${WRITE_BOUND_DATABASE} with --write`);
+  await crossDatabaseCase(writer);
+  await triggerCases(writer);
+  await cascadeCases(writer);
+  await mergeCases(writer);
+  writer.expectOutcome(
+    "an INSERT ... VALUES, the bound placed after INSERT, expectedRows 1",
+    await writer.bounded("INSERT INTO dbo.guarded (id) VALUES (5)", 1),
+    "committed",
+    1,
+  );
+  const staleBeforeImage = await beforeImageWrites(writer);
+  await insteadOfTriggerCase(writer);
+  await killedWriteCase(writer);
+  await checkNoOpenTransaction(problems, "the write-bound checks");
+  await stopClient();
+
+  const boundAudit = auditLines(auditDir).lines;
+  checkKilledOutcome(boundAudit, problems);
+  checkBeforeImages(boundAudit, writer);
+  checkInsertImage(boundAudit, problems);
+  await unapprovedCase(writer);
   if (existsSync(staleBeforeImage))
     problems.push(
       `startup retention pruning did not remove expired before-image ${staleBeforeImage}`,
