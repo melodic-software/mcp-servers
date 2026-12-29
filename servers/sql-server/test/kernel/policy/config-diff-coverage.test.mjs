@@ -37,30 +37,40 @@ function resolveRef(root, ref) {
     }, root);
 }
 
+function assertWalkable(root, node, path) {
+  for (const keyword of REFUSED) {
+    if (Object.hasOwn(node, keyword)) throw new Error(`${path || "/"}: ${keyword} is not walked`);
+  }
+  if (!Object.hasOwn(node, "items")) return;
+  const items = node.items.$ref === undefined ? node.items : resolveRef(root, node.items.$ref);
+  if (typeof items === "object" && items !== null && Object.hasOwn(items, "properties")) {
+    throw new Error(`${path || "/"}: items holding properties is not walked`);
+  }
+}
+
+const branchesOf = (root, node) => [
+  ...(node.$ref === undefined ? [] : [resolveRef(root, node.$ref)]),
+  ...WALKED_BRANCHES.flatMap((keyword) => node[keyword] ?? []),
+];
+
+function keysOf(node, path) {
+  const keys = Object.entries(node.properties ?? {}).map(([key, child]) => [
+    `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`,
+    child,
+  ]);
+  const others = node.additionalProperties;
+  return typeof others === "object" && others !== null ? [...keys, [`${path}/*`, others]] : keys;
+}
+
 function walkSchema(root) {
   const paths = new Set();
   const visit = (node, path) => {
     if (typeof node !== "object" || node === null) return;
-    for (const keyword of REFUSED) {
-      if (Object.hasOwn(node, keyword)) throw new Error(`${path || "/"}: ${keyword} is not walked`);
-    }
-    if (Object.hasOwn(node, "items")) {
-      const items = node.items.$ref === undefined ? node.items : resolveRef(root, node.items.$ref);
-      if (typeof items === "object" && items !== null && Object.hasOwn(items, "properties")) {
-        throw new Error(`${path || "/"}: items holding properties is not walked`);
-      }
-    }
-    if (node.$ref !== undefined) visit(resolveRef(root, node.$ref), path);
-    for (const keyword of WALKED_BRANCHES)
-      for (const branch of node[keyword] ?? []) visit(branch, path);
-    for (const [key, child] of Object.entries(node.properties ?? {})) {
-      const at = `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
+    assertWalkable(root, node, path);
+    for (const branch of branchesOf(root, node)) visit(branch, path);
+    for (const [at, child] of keysOf(node, path)) {
       paths.add(at);
       visit(child, at);
-    }
-    if (typeof node.additionalProperties === "object" && node.additionalProperties !== null) {
-      paths.add(`${path}/*`);
-      visit(node.additionalProperties, `${path}/*`);
     }
   };
   visit(root, "");

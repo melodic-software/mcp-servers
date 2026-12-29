@@ -76,6 +76,112 @@ const linkedServerDetail = (servers, { validate }) => {
 
 const rowsOf = (result) => result?.rows ?? [];
 
+const errorText = (error) => `${error.code ?? "error"}: ${error.message}`;
+
+const writeBindingOf = (binding) => ({ ...binding, auth: binding.write.auth });
+
+async function identityOf({ binding, label, row, run }) {
+  try {
+    const [who] = await run(IDENTITY);
+    row(
+      "PASS",
+      `connect ${label}`,
+      `reached ${who?.[0]} as ${who?.[1]}${binding.expect ? ", expect matches" : ""}`,
+    );
+    return { major: who?.[2] };
+  } catch (error) {
+    row("FAIL", `connect ${label}`, errorText(error));
+    return undefined;
+  }
+}
+
+async function checkGrants({ binding, label, row, run }, database) {
+  const changing = (await run(GRANTS, database))
+    .map(([permission]) => permission)
+    .filter((permission) => CHANGING.test(permission));
+  const item = `grants ${label}`;
+  const checked = `checked ${database}`;
+  if (changing.length === 0) {
+    row("PASS", item, `${checked}: no permission that changes data`);
+  } else if (binding.readMode === "filtered-admin") {
+    row(
+      "WARN",
+      item,
+      `${checked}: ${changing.join(", ")} (filtered-admin: the reject list, not the login, keeps reads read-only)`,
+    );
+  } else {
+    row("FAIL", item, `${checked}: ${changing.join(", ")}; remove those grants from the principal`);
+  }
+}
+
+async function checkDatabases(principal) {
+  const { allowed, binding, label, role, row, run } = principal;
+  const reachable = (await run(REACHABLE)).map(([database]) => database);
+  const system = reachable.filter((database) => SYSTEM_DATABASES.has(database));
+  if (system.length)
+    row("INFO", `databases ${label} system`, `reachable system databases: ${system.join(", ")}`);
+  for (const database of reachable.filter((name) => !SYSTEM_DATABASES.has(name))) {
+    if (!allowed(database)) {
+      row(
+        "FAIL",
+        `databases ${label}`,
+        `${database} is reachable but outside the allow-list ${binding.databases.join(", ")}`,
+      );
+    } else if (role === "read") {
+      await checkGrants(principal, database);
+    }
+  }
+}
+
+async function checkLinkedServers({ binding, name, row, run }) {
+  const linked = (await run(LINKED)).map(([server]) => server);
+  if (linked.length)
+    row("WARN", `linked servers ${name}`, linkedServerDetail(linked, binding.read));
+}
+
+async function checkDmvPermission({ name, row, run }, major) {
+  const grant = dmvGrant(major ?? 0);
+  const [[held] = []] = await run(`SELECT HAS_PERMS_BY_NAME(NULL, NULL, '${grant}') AS held;`);
+  row(
+    held === 1 ? "PASS" : "FAIL",
+    `dmv permission ${name}`,
+    `${grant} is ${held === 1 ? "held" : "missing"}; script signatures need it`,
+  );
+}
+
+async function checkPrincipal(principal) {
+  const { binding, label, role, row } = principal;
+  const identity = await identityOf(principal);
+  if (identity === undefined) return;
+  try {
+    await checkDatabases(principal);
+    if (role === "read") await checkLinkedServers(principal);
+    if (role === "write" && binding.scripts?.mode === "approve")
+      await checkDmvPermission(principal, identity.major);
+  } catch (error) {
+    row("FAIL", `grants ${label}`, errorText(error));
+  }
+}
+
+async function checkEnvironment({ config, name, row, openSession }) {
+  let binding;
+  try {
+    binding = bindRegistration(config, name, {
+      write: config.environments[name]?.write !== undefined,
+    });
+  } catch (error) {
+    row("FAIL", `connect ${name}`, error.message);
+    return;
+  }
+  const home = binding.defaultDatabase ?? "master";
+  const allowed = compileAllowList(binding.databases);
+  for (const role of binding.write ? ["read", "write"] : ["read"]) {
+    const session = openSession(role === "read" ? binding : writeBindingOf(binding), role);
+    const run = async (sql, database = home) => rowsOf((await session.run(database, [{ sql }]))[0]);
+    await checkPrincipal({ allowed, binding, label: `${name} ${role}`, name, role, row, run });
+  }
+}
+
 export async function connectRows({
   config,
   environments,
@@ -94,105 +200,15 @@ export async function connectRows({
   const pools = createPoolRegistry({ driver, clock });
   const row = (status, item, detail) =>
     rows.push({ status, item, detail: redactor.redact(String(detail)) });
+  const openSession = (bound, role) =>
+    createSession(bound, {
+      registry: pools,
+      identity: identities[bound.auth.type],
+      clock,
+      role,
+    });
   try {
-    for (const name of environments) {
-      let binding;
-      try {
-        binding = bindRegistration(config, name, {
-          write: config.environments[name]?.write !== undefined,
-        });
-      } catch (error) {
-        row("FAIL", `connect ${name}`, error.message);
-        continue;
-      }
-      const principals = [
-        ["read", binding],
-        ...(binding.write ? [["write", { ...binding, auth: binding.write.auth }]] : []),
-      ];
-      const allowed = compileAllowList(binding.databases);
-      for (const [role, bound] of principals) {
-        const label = `${name} ${role}`;
-        const session = createSession(bound, {
-          registry: pools,
-          identity: identities[bound.auth.type],
-          clock,
-          role,
-        });
-        const home = binding.defaultDatabase ?? "master";
-        const run = async (database, sql) => rowsOf((await session.run(database, [{ sql }]))[0]);
-        let major;
-        try {
-          const [who] = await run(home, IDENTITY);
-          major = who?.[2];
-          row(
-            "PASS",
-            `connect ${label}`,
-            `reached ${who?.[0]} as ${who?.[1]}${binding.expect ? ", expect matches" : ""}`,
-          );
-        } catch (error) {
-          row("FAIL", `connect ${label}`, `${error.code ?? "error"}: ${error.message}`);
-          continue;
-        }
-        try {
-          const reachable = (await run(home, REACHABLE)).map(([database]) => database);
-          const system = reachable.filter((database) => SYSTEM_DATABASES.has(database));
-          if (system.length)
-            row(
-              "INFO",
-              `databases ${label} system`,
-              `reachable system databases: ${system.join(", ")}`,
-            );
-          for (const database of reachable.filter((d) => !SYSTEM_DATABASES.has(d))) {
-            if (!allowed(database)) {
-              row(
-                "FAIL",
-                `databases ${label}`,
-                `${database} is reachable but outside the allow-list ${binding.databases.join(", ")}`,
-              );
-              continue;
-            }
-            if (role !== "read") continue;
-            const changing = (await run(database, GRANTS))
-              .map(([permission]) => permission)
-              .filter((permission) => CHANGING.test(permission));
-            const checked = `checked ${database}`;
-            if (changing.length === 0)
-              row("PASS", `grants ${label}`, `${checked}: no permission that changes data`);
-            else if (binding.readMode === "filtered-admin")
-              row(
-                "WARN",
-                `grants ${label}`,
-                `${checked}: ${changing.join(", ")} (filtered-admin: the reject list, not the login, keeps reads read-only)`,
-              );
-            else
-              row(
-                "FAIL",
-                `grants ${label}`,
-                `${checked}: ${changing.join(", ")}; remove those grants from the principal`,
-              );
-          }
-          if (role === "read") {
-            const linked = (await run(home, LINKED)).map(([server]) => server);
-            if (linked.length)
-              row("WARN", `linked servers ${name}`, linkedServerDetail(linked, binding.read));
-          }
-          if (role === "write" && binding.scripts?.mode === "approve") {
-            const grant = dmvGrant(major ?? 0);
-            const [[held] = []] = await run(
-              home,
-              `SELECT HAS_PERMS_BY_NAME(NULL, NULL, '${grant}') AS held;`,
-            );
-            row(
-              held === 1 ? "PASS" : "FAIL",
-              `dmv permission ${name}`,
-              `${grant} is ${held === 1 ? "held" : "missing"}; script signatures need it`,
-            );
-          }
-        } catch (error) {
-          row("FAIL", `grants ${label}`, `${error.code ?? "error"}: ${error.message}`);
-        }
-      }
-    }
+    for (const name of environments) await checkEnvironment({ config, name, row, openSession });
   } finally {
     await pools.close();
     await secrets.close();

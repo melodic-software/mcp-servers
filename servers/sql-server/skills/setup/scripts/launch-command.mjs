@@ -117,31 +117,28 @@ export function printedCommands(command, args, { platform = process.platform } =
   return [bash, { shell: "powershell", text: tokens.map(powershellQuote).join(" ") }];
 }
 
+function actionLines(action, platform) {
+  if (action.kind === "command") {
+    return printedCommands(action.command, action.args, { platform }).map(
+      ({ shell, text, note }) => `${shell}: ${text}${note ? `\n  (${note})` : ""}`,
+    );
+  }
+  if (action.kind === "write-file") {
+    return [`WRITE ${action.path}\n${action.content.trimEnd()}`];
+  }
+  if (action.kind === "remove-path") {
+    return [`REMOVE ${action.path}`];
+  }
+  return [action.content.trimEnd()];
+}
+
 export function formatRegistrationPlan(plan, { platform = process.platform } = {}) {
-  const lines = [`# Plan (${plan.harness}: ${plan.serverName})`];
-  if (plan.blockedReason !== undefined) {
-    lines.push(`BLOCKED: ${plan.blockedReason}`);
-  }
-  for (const action of plan.actions) {
-    if (action.kind === "command") {
-      for (const { shell, text, note } of printedCommands(action.command, action.args, {
-        platform,
-      })) {
-        lines.push(`${shell}: ${text}${note ? `\n  (${note})` : ""}`);
-      }
-    } else if (action.kind === "write-file") {
-      lines.push(`WRITE ${action.path}\n${action.content.trimEnd()}`);
-    } else if (action.kind === "remove-path") {
-      lines.push(`REMOVE ${action.path}`);
-    } else {
-      lines.push(action.content.trimEnd());
-    }
-  }
-  for (const warning of plan.warnings) {
-    lines.push(`WARNING: ${warning}`);
-  }
-  for (const note of plan.notes) {
-    lines.push(`NOTE: ${note}`);
-  }
+  const lines = [
+    `# Plan (${plan.harness}: ${plan.serverName})`,
+    ...(plan.blockedReason === undefined ? [] : [`BLOCKED: ${plan.blockedReason}`]),
+    ...plan.actions.flatMap((action) => actionLines(action, platform)),
+    ...plan.warnings.map((warning) => `WARNING: ${warning}`),
+    ...plan.notes.map((note) => `NOTE: ${note}`),
+  ];
   return `${lines.join("\n")}\n`;
 }

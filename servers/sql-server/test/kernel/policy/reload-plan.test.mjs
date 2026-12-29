@@ -414,64 +414,70 @@ const writesOpen = (entry) => entry.write !== undefined && entry.write.mode !== 
 const resolvedDefault = (entry) =>
   entry.defaultDatabase ?? (isPattern(entry.databases[0]) ? undefined : entry.databases[0]);
 
+const differ = (mine, theirs) => JSON.stringify(mine) !== JSON.stringify(theirs);
+const labelsOf = (checks) => checks.filter(([, holds]) => holds).map(([label]) => label);
+
+const settingsIn = (config, name) => {
+  const entry = config.environments[name];
+  const merged = mergeDefaults(config.defaults, entry);
+  return { entry, merged, ...effectiveSettings(merged) };
+};
+
+const widerReads = (mine, theirs) =>
+  labelsOf([
+    ["local", mine.entry.local && !theirs.entry.local],
+    ["read validate", !mine.merged.read.validate && theirs.merged.read.validate],
+    ["encrypt", mine.connection.encrypt === "optional" && theirs.connection.encrypt !== "optional"],
+    [
+      "trustServerCertificate",
+      mine.connection.trustServerCertificate && !theirs.connection.trustServerCertificate,
+    ],
+    ["expect", theirs.entry.expect !== undefined && mine.entry.expect === undefined],
+    [
+      "databases",
+      mine.entry.databases.some((database) => !theirs.entry.databases.includes(database)),
+    ],
+    ...LIMITS.map((key) => [key, mine.limits[key] > theirs.limits[key]]),
+  ]);
+
+function widerWrites({ entry: mine }, { entry: theirs }) {
+  if (mine.write === undefined) return [];
+  return labelsOf([
+    ["write open", writesOpen(mine) && !writesOpen(theirs)],
+    ["write block", theirs.write === undefined],
+    [
+      "maxRows",
+      theirs.write !== undefined && ceiling(mine.write.maxRows) > ceiling(theirs.write.maxRows),
+    ],
+  ]);
+}
+
+function changedTargets(mine, theirs) {
+  const [mode, otherMode] = [mine.connection.encrypt, theirs.connection.encrypt];
+  const [write, otherWrite] = [mine.entry.write, theirs.entry.write];
+  return labelsOf([
+    ...["server", "port", "auth"].map((key) => [key, differ(mine.entry[key], theirs.entry[key])]),
+    ["write auth", write && otherWrite && differ(write.auth, otherWrite.auth)],
+    ["readMode", mine.merged.readMode !== theirs.merged.readMode],
+    ["encrypt", mode !== otherMode && ![mode, otherMode].includes("optional")],
+    ...["caFile", "hostNameInCertificate", "connectTimeoutMs"].map((key) => [
+      key,
+      mine.connection[key] !== theirs.connection[key],
+    ]),
+    ["retry", differ(mine.retry, theirs.retry)],
+  ]);
+}
+
 function widerThan(applied, bound, { exact = true } = {}) {
-  const found = [];
-  for (const name of Object.keys(applied.environments)) {
-    const entry = applied.environments[name];
-    const other = bound.environments[name];
-    if (other === undefined) {
-      found.push(`${name}: environment`);
-      continue;
-    }
-    const [merged, boundMerged] = [
-      mergeDefaults(applied.defaults, entry),
-      mergeDefaults(bound.defaults, other),
-    ];
-    const [mine, theirs] = [effectiveSettings(merged), effectiveSettings(boundMerged)];
-    if (entry.local && !other.local) found.push(`${name}: local`);
-    if (!merged.read.validate && boundMerged.read.validate) found.push(`${name}: read validate`);
-    if (mine.connection.encrypt === "optional" && theirs.connection.encrypt !== "optional")
-      found.push(`${name}: encrypt`);
-    if (exact) {
-      for (const key of ["server", "port", "auth"]) {
-        if (JSON.stringify(entry[key]) !== JSON.stringify(other[key]))
-          found.push(`${name}: ${key}`);
-      }
-      if (
-        entry.write !== undefined &&
-        other.write !== undefined &&
-        JSON.stringify(entry.write.auth) !== JSON.stringify(other.write.auth)
-      )
-        found.push(`${name}: write auth`);
-      if (merged.readMode !== boundMerged.readMode) found.push(`${name}: readMode`);
-      if (
-        mine.connection.encrypt !== theirs.connection.encrypt &&
-        theirs.connection.encrypt !== "optional" &&
-        mine.connection.encrypt !== "optional"
-      )
-        found.push(`${name}: encrypt`);
-      for (const key of ["caFile", "hostNameInCertificate", "connectTimeoutMs"]) {
-        if (mine.connection[key] !== theirs.connection[key]) found.push(`${name}: ${key}`);
-      }
-      if (JSON.stringify(mine.retry) !== JSON.stringify(theirs.retry)) found.push(`${name}: retry`);
-    }
-    for (const key of LIMITS)
-      if (mine.limits[key] > theirs.limits[key]) found.push(`${name}: ${key}`);
-    if (entry.databases.some((item) => !other.databases.includes(item)))
-      found.push(`${name}: databases`);
-    if (writesOpen(entry) && !writesOpen(other)) found.push(`${name}: write open`);
-    if (entry.write !== undefined && other.write === undefined) found.push(`${name}: write block`);
-    if (
-      entry.write !== undefined &&
-      other.write !== undefined &&
-      ceiling(entry.write.maxRows) > ceiling(other.write.maxRows)
-    )
-      found.push(`${name}: maxRows`);
-    if (other.expect !== undefined && entry.expect === undefined) found.push(`${name}: expect`);
-    if (mine.connection.trustServerCertificate && !theirs.connection.trustServerCertificate)
-      found.push(`${name}: trustServerCertificate`);
-  }
-  return found;
+  return Object.keys(applied.environments).flatMap((name) => {
+    if (bound.environments[name] === undefined) return [`${name}: environment`];
+    const [mine, theirs] = [settingsIn(applied, name), settingsIn(bound, name)];
+    return [
+      ...widerReads(mine, theirs),
+      ...(exact ? changedTargets(mine, theirs) : []),
+      ...widerWrites(mine, theirs),
+    ].map((label) => `${name}: ${label}`);
+  });
 }
 
 function targetsMoved(previous, applied) {
@@ -574,59 +580,74 @@ function appliedValue(previous, candidate, config, pointer, waits) {
   return value !== undefined && compileAllowList(list)(value) ? value : undefined;
 }
 
+function pointerFaults(previous, candidate, plan) {
+  const closing = new Set(
+    pointersOf(plan.applied.filter(({ rule }) => rule === "environment-closed")),
+  );
+  const applied = new Set(pointersOf(plan.applied));
+  const waiting = new Set(pointersOf([...plan.widening, ...plan.held]));
+  const keepsItsValue = (pointer) =>
+    isDeepStrictEqual(valueAt(plan.config, pointer), valueAt(previous, pointer));
+  const takesTheNewValue = (pointer) =>
+    isDeepStrictEqual(
+      valueAt(plan.config, pointer),
+      appliedValue(previous, candidate, plan.config, pointer, waiting.has(pointer)),
+    );
+  return [
+    ...[...waiting]
+      .filter((pointer) => !applied.has(pointer) && !keepsItsValue(pointer))
+      .map((pointer) => `${pointer} is held but not at its value in force`),
+    ...[...applied]
+      .filter((pointer) => !closing.has(pointer) && !takesTheNewValue(pointer))
+      .map((pointer) => `${pointer} applied but not at the file's value or its narrowing part`),
+  ];
+}
+
+const needlesslyHeld = (previous, candidate, plan) =>
+  plan.held
+    .filter(({ pointer }) => {
+      const applied = withValue(plan.config, candidate, pointer);
+      return classifyConfigDiff(previous, applied).widening.length === 0;
+    })
+    .map(({ pointer }) => `${pointer} is held, yet it applies alone without widening`);
+
+function widerThanTheFile(candidate, plan) {
+  const closed = new Set((plan.closed ?? []).map(({ environment }) => environment));
+  const waiting = pointersOf([...plan.widening, ...plan.held]);
+  return widerThan(plan.config, candidate, { exact: false })
+    .filter((finding) => {
+      const [name, key] = finding.split(": ");
+      const feeders = FEEDERS[key]?.(plan.config, name) ?? [];
+      return !closed.has(name) && !waiting.some((pointer) => feeders.includes(pointer));
+    })
+    .map((finding) => `wider than the new file: ${finding}`);
+}
+
 function violations(previous, candidate, plan) {
   if (plan.widening.length === 0 && plan.held.length === 0)
     return isDeepStrictEqual(plan.config, candidate)
       ? []
       : ["nothing is held, yet the file is not in force"];
-  const found = closureFaults(previous, candidate, plan);
-  if (validate(plan.config) !== undefined) found.push("the config in force is not valid");
-  for (const finding of widerThan(plan.config, previous))
-    found.push(`wider than the config in force: ${finding}`);
-  for (const finding of targetsMoved(previous, plan.config))
-    found.push(`a call naming no database moved: ${finding}`);
-  const closing = new Set(
-    pointersOf(plan.applied.filter(({ rule }) => rule === "environment-closed")),
-  );
-  const closed = new Set((plan.closed ?? []).map(({ environment }) => environment));
-  const applied = new Set(pointersOf(plan.applied));
-  const waiting = new Set(pointersOf([...plan.widening, ...plan.held]));
-  for (const pointer of waiting) {
-    if (
-      !applied.has(pointer) &&
-      !isDeepStrictEqual(valueAt(plan.config, pointer), valueAt(previous, pointer))
-    )
-      found.push(`${pointer} is held but not at its value in force`);
+  const found = [
+    ...closureFaults(previous, candidate, plan),
+    ...(validate(plan.config) === undefined ? [] : ["the config in force is not valid"]),
+    ...widerThan(plan.config, previous).map(
+      (finding) => `wider than the config in force: ${finding}`,
+    ),
+    ...targetsMoved(previous, plan.config).map(
+      (finding) => `a call naming no database moved: ${finding}`,
+    ),
+    ...pointerFaults(previous, candidate, plan),
+  ];
+  if (!HELD_FOR_A_FAILED_CHECK.test(plan.reason ?? "")) {
+    return [
+      ...found,
+      ...needlesslyHeld(previous, candidate, plan),
+      ...widerThanTheFile(candidate, plan),
+    ];
   }
-  for (const pointer of applied) {
-    if (closing.has(pointer)) continue;
-    if (
-      !isDeepStrictEqual(
-        valueAt(plan.config, pointer),
-        appliedValue(previous, candidate, plan.config, pointer, waiting.has(pointer)),
-      )
-    ) {
-      found.push(`${pointer} applied but not at the file's value or its narrowing part`);
-    }
-  }
-  if (HELD_FOR_A_FAILED_CHECK.test(plan.reason ?? "")) {
-    if (validate(planReload(previous, candidate, () => undefined).config) === undefined)
-      found.push("held whole for a failed check, yet the narrowing keys alone make a valid config");
-    return found;
-  }
-  for (const { pointer } of plan.held) {
-    if (
-      classifyConfigDiff(previous, withValue(plan.config, candidate, pointer)).widening.length === 0
-    )
-      found.push(`${pointer} is held, yet it applies alone without widening`);
-  }
-  for (const finding of widerThan(plan.config, candidate, { exact: false })) {
-    const [name, key] = finding.split(": ");
-    if (closed.has(name)) continue;
-    const feeders = FEEDERS[key]?.(plan.config, name) ?? [];
-    if (![...plan.widening, ...plan.held].some(({ pointer }) => feeders.includes(pointer)))
-      found.push(`wider than the new file: ${finding}`);
-  }
+  if (validate(planReload(previous, candidate, () => undefined).config) === undefined)
+    found.push("held whole for a failed check, yet the narrowing keys alone make a valid config");
   return found;
 }
 
@@ -643,6 +664,33 @@ const movesTargets = (previous, plan) =>
       );
     });
 
+function reachedBy(previous, plan) {
+  const { applied, held, widening } = plan;
+  const waits = widening.length > 0 || held.length > 0;
+  const widened = new Set(pointersOf(widening));
+  const isClosing = ({ rule }) => rule === "environment-closed";
+  return {
+    pairs: true,
+    mixed: waits && applied.length > 0,
+    heldNarrowing: held.length > 0 && applied.length > 0,
+    wholeHeld: held.length > 0 && applied.length === 0,
+    targetsKept: movesTargets(previous, plan),
+    split: applied.some((change) => !isClosing(change) && widened.has(change.pointer)),
+    listReplaced:
+      waits && applied.some((change) => isClosing(change) && change.pointer.endsWith("/databases")),
+  };
+}
+
+function* generatedPairs(seeds) {
+  for (let seed = 1; seed <= seeds; seed += 1) {
+    const next = mulberry32(seed);
+    const previous = mutate(PROPERTY_BASE(), next, Math.floor(next() * 3));
+    const candidate = mutate(previous, next, 1 + Math.floor(next() * 4));
+    if (validate(previous) === undefined && validate(candidate) === undefined)
+      yield { seed, previous, candidate };
+  }
+}
+
 describe("planReload over generated config pairs", () => {
   it("never puts in force a config wider than the config in force, nor wider than the new file except where a held widening key feeds it, and holds no narrowing key that applies alone", (t) => {
     const seen = {
@@ -654,33 +702,11 @@ describe("planReload over generated config pairs", () => {
       split: 0,
       listReplaced: 0,
     };
-    for (let seed = 1; seed <= 1_500; seed += 1) {
-      const next = mulberry32(seed);
-      const previous = mutate(PROPERTY_BASE(), next, Math.floor(next() * 3));
-      const candidate = mutate(previous, next, 1 + Math.floor(next() * 4));
-      if (validate(previous) !== undefined || validate(candidate) !== undefined) continue;
-      seen.pairs += 1;
+    for (const { seed, previous, candidate } of generatedPairs(1_500)) {
       const plan = planReload(previous, candidate, validate);
-      if (plan.widening.length > 0 || plan.held.length > 0) {
-        if (plan.applied.length > 0) seen.mixed += 1;
-        if (plan.held.length > 0)
-          seen[plan.applied.length > 0 ? "heldNarrowing" : "wholeHeld"] += 1;
-        if (
-          plan.applied.some(
-            ({ pointer, rule }) =>
-              rule !== "environment-closed" &&
-              plan.widening.some((change) => change.pointer === pointer),
-          )
-        )
-          seen.split += 1;
-        if (
-          plan.applied.some(
-            ({ pointer, rule }) => rule === "environment-closed" && pointer.endsWith("/databases"),
-          )
-        )
-          seen.listReplaced += 1;
+      for (const [name, reached] of Object.entries(reachedBy(previous, plan))) {
+        if (reached) seen[name] += 1;
       }
-      if (movesTargets(previous, plan)) seen.targetsKept += 1;
       assert.deepEqual(
         violations(previous, candidate, plan),
         [],

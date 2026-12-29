@@ -28,6 +28,7 @@ import { createTediousExecutor, main, registryFor } from "#src/main.mjs";
 import { PROTOCOL_VERSION } from "#src/mcp/server.mjs";
 
 import { call, stack } from "../../mcp/stack.mjs";
+import { combinations } from "../../support/combinations.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "sql-server-audit-wiring-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -343,29 +344,26 @@ describe("the preview token, accepted clients and stats", () => {
 });
 
 describe("S104 the approval flag over the option space", () => {
-  const entry = ({ local, mode, maxRows, confirmAbove, acceptedClients, keepText, write }) => ({
+  const writeBlock = ({ mode, maxRows, confirmAbove }) => ({
+    auth: WRITER_AUTH,
+    ...(mode ? { mode } : {}),
+    ...(maxRows ? { maxRows: 5 } : {}),
+    ...(confirmAbove ? { confirmAbove: 1 } : {}),
+  });
+  const entry = ({ local, acceptedClients, keepText, write, ...writeOptions }) => ({
     server: "localhost",
     databases: ["app"],
     auth: { type: "sql-login", user: { env: "R" }, password: { env: "RP" } },
     ...(local ? { local: true, expect: { serverName: "A" } } : {}),
     ...(acceptedClients ? { acceptedClients: ["listed-client"] } : {}),
     ...(keepText ? { audit: { keepText: true } } : {}),
-    ...(write
-      ? {
-          write: {
-            auth: WRITER_AUTH,
-            ...(mode ? { mode } : {}),
-            ...(maxRows ? { maxRows: 5 } : {}),
-            ...(confirmAbove ? { confirmAbove: 1 } : {}),
-          },
-        }
-      : {}),
+    ...(write ? { write: writeBlock(writeOptions) } : {}),
   });
   const optedOutConfig = {
     schemaVersion: 1,
     environments: { alpha: entry({ local: true, write: true }) },
   };
-  const axes = {
+  const options = combinations({
     local: [false, true],
     mode: [undefined, "off", "approve"],
     maxRows: [false, true],
@@ -373,56 +371,48 @@ describe("S104 the approval flag over the option space", () => {
     acceptedClients: [false, true],
     keepText: [false, true],
     write: [false, true],
-  };
-  const space = Object.entries(axes).reduce(
-    (combos, [key, values]) =>
-      combos.flatMap((combo) => values.map((value) => ({ ...combo, [key]: value }))),
-    [{}],
-  );
+  });
+  const launches = combinations({
+    option: options,
+    audit: [false, true],
+    launchWrite: [false, true],
+    approvalOptOut: [false, true],
+  });
+  const takesWrites = ({ write }) => write !== undefined && write.mode !== "off";
+  const readTools = [
+    "describe_environments",
+    "query",
+    "list_objects",
+    "describe_object",
+    "preview_write",
+  ];
+
+  function assertApprovalFlags({ option, audit, launchWrite, approvalOptOut }) {
+    const config = {
+      schemaVersion: 1,
+      ...(audit ? { audit: { dir } } : {}),
+      environments: { alpha: entry(option), beta: entry({ ...option, local: true }) },
+    };
+    const launch = {
+      environments: ["alpha", "beta"],
+      write: launchWrite,
+      ...(approvalOptOut ? { approvalOptOut } : {}),
+    };
+    const writeTakers = Object.values(config.environments).filter(takesWrites);
+    const valid = approvalOptOut && launchWrite && writeTakers.every((e) => Boolean(e.local));
+    const tools = Object.fromEntries(
+      registryFor(launch, config).tools.map((tool) => [tool.name, tool]),
+    );
+    const at = JSON.stringify({ option, audit, launchWrite, approvalOptOut });
+    assert.equal(flag(tools.apply_config), true, at);
+    assert.equal(flag(tools.write), valid ? undefined : true, at);
+    for (const name of readTools) assert.equal(flag(tools[name]), undefined, at);
+    return valid;
+  }
 
   it("S104 write keeps the flag unless a valid --no-approval applies; apply_config always keeps it; read tools never carry it", () => {
-    let optedOut = 0;
-    for (const option of space) {
-      for (const audit of [false, true]) {
-        const config = {
-          schemaVersion: 1,
-          ...(audit ? { audit: { dir } } : {}),
-          environments: { alpha: entry(option), beta: entry({ ...option, local: true }) },
-        };
-        for (const launchWrite of [false, true]) {
-          for (const approvalOptOut of [false, true]) {
-            const launch = {
-              environments: ["alpha", "beta"],
-              write: launchWrite,
-              ...(approvalOptOut ? { approvalOptOut } : {}),
-            };
-            const writeTakers = launchWrite
-              ? Object.values(config.environments).filter(
-                  (e) => e.write !== undefined && e.write.mode !== "off",
-                )
-              : [];
-            const valid =
-              approvalOptOut && launchWrite && writeTakers.every((e) => Boolean(e.local));
-            const tools = Object.fromEntries(
-              registryFor(launch, config).tools.map((tool) => [tool.name, tool]),
-            );
-            const at = JSON.stringify({ option, audit, launchWrite, approvalOptOut });
-            assert.equal(flag(tools.apply_config), true, at);
-            assert.equal(flag(tools.write), valid ? undefined : true, at);
-            for (const name of [
-              "describe_environments",
-              "query",
-              "list_objects",
-              "describe_object",
-              "preview_write",
-            ])
-              assert.equal(flag(tools[name]), undefined, at);
-            if (valid) optedOut += 1;
-          }
-        }
-      }
-    }
-    assert.ok(optedOut > 0 && optedOut < space.length * 8, "both sides of the rule are reached");
+    const optedOut = launches.filter(assertApprovalFlags).length;
+    assert.ok(optedOut > 0 && optedOut < launches.length, "both sides of the rule are reached");
   });
 
   it("S104 with no valid config at start the opt-out is not valid, and the reason is one stderr line", () => {
