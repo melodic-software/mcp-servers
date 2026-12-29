@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  workflow_call:
+    outputs:
+      jobs:
+        description: Result and outputs of every job, as JSON in the shape of the `needs` context.
+        value: ${{ toJSON(jobs) }}
+
+permissions: {}
+
+jobs:
+  detect-changes:
+    name: Detect Changes
+    runs-on: ${{ vars.RUNNER_ROLE_LIGHT || 'ubuntu-slim' }}
+    timeout-minutes: 5
+    cache-mode: none
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run-url: ${{ steps.earlier-pass.outputs.run-url }}
+      results: ${{ steps.detect.outputs.results }}
+    steps:
+      - name: Detect a pass of the same checks on the same files
+        id: earlier-pass
+        if: ${{ vars.QUEUE_REUSE_ENABLED == 'true' && github.event_name == 'merge_group' }}
+        continue-on-error: true
+        uses: melodic-software/ci-workflows/.github/actions/detect-earlier-pass@main
+        with:
+          skippable-jobs: CI / Check Workspace
+
+      - name: Detect relevant jobs
+        id: detect
+        if: ${{ !cancelled() && steps.earlier-pass.outputs.run-url == '' }}
+        uses: melodic-software/ci-workflows/.github/actions/detect-changes@main
+        with:
+          filters: |
+            workspace:
+              .github/standards/tsconfig/**
+              .node-version
+              .npmrc
+              automation.json
+              biome.json
+              package.json
+              package-lock.json
+              tsconfig.json
+              tsconfig.base.json
+              packages/**
+              servers/**
+              docs/**
+              scripts/**
+              README.md
+              .github/workflows/pr-require-checks.yml
+              .github/workflows/_ci.yml
+  run-checks:
+    name: Run Checks
+    needs: detect-changes
+    if: ${{ !cancelled() && needs.detect-changes.outputs.run-url == '' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: melodic-software/ci-workflows/.github/workflows/run-checks.yml@v1
+    with:
+      options-json: '{"managed-files-guard":true}'
+
+  check-workspace:
+    name: Check Workspace
+    needs: detect-changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && needs.detect-changes.outputs.run-url == '' && !contains(needs.detect-changes.outputs.results, '"workspace":"false"') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build shared packages
+        run: npm run build --workspace=packages --if-present
+      - parallel:
+          - name: Build servers
+            run: npm run build --workspace=servers --if-present
+          - name: Typecheck workspace
+            run: npm run typecheck
+          - name: Run tests
+            run: npm test
+          - name: Verify agnosticity guard
+            run: npm run check:agnostic
