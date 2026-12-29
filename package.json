@@ -15,8 +15,9 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present && tsc --noEmit -p tsconfig.json",
-    "lint": "node scripts/shared-biome.mjs check",
-    "lint:fix": "node scripts/shared-biome.mjs check --write",
+    "biome": "biome --version >&2 && git -c \"alias.biome=!sh \\\"${STANDARDS_DIR:-$(git rev-parse --git-path info/lefthook-remotes/standards-main)}/components/biome/biome.sh\\\"\" biome",
+    "lint": "node --run biome -- check",
+    "lint:fix": "node --run biome -- check --write",
     "test": "node --test 'packages/*/src/**/*.test.ts' 'servers/*/src/**/*.test.ts' 'servers/*/test/**/*.test.mjs' 'scripts/*.test.mjs'",
     "check:agnostic": "node scripts/check-agnostic.mjs",
     "check": "npm run build && npm run typecheck && npm run lint && npm test && npm run check:agnostic"
