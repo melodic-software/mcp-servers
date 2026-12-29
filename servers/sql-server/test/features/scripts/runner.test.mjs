@@ -18,6 +18,31 @@ const RDS_SERVER_TRIGGERS_FIXTURE = JSON.parse(
   readFileSync(new URL("../../fixtures/rds-server-triggers.json", import.meta.url), "utf8"),
 );
 
+const BEGINS = /^(BEGIN TRANSACTION; ?)+$/;
+const COMMITS = /^(COMMIT TRANSACTION; ?)+$/;
+const ROLLBACK = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;";
+
+function answerPrecheck(sql, { onColumns, onRow, params = {} }, answers) {
+  const { definitions, modules, precheckError, serverTriggerRows } = answers;
+  if (precheckError) throw precheckError;
+  if (sql.includes("sys.server_triggers")) {
+    onColumns?.(RDS_SERVER_TRIGGERS_FIXTURE.columns);
+    for (const row of serverTriggerRows) onRow?.(row);
+  }
+  onColumns?.(["kind", "name", "type", "definition"]);
+  if (sql.includes("sys.triggers"))
+    for (const definition of definitions) onRow?.(["T", "tr", "TR", definition]);
+  for (const name of Object.values(params))
+    if (modules[name] !== undefined) onRow?.(["C", name.toLowerCase(), ...modules[name]]);
+}
+
+function answerProbe({ onColumns, onRow }, state, omitTrancount) {
+  onColumns?.(["trancount"]);
+  if (!omitTrancount) onRow?.([state.trancount]);
+  onColumns?.(["database_id", "records", "bytes"]);
+  if (state.trancount > 0) onRow?.([5, state.records, state.records * 100]);
+}
+
 function fakeSession(options = {}) {
   const {
     onBatch = () => {},
@@ -39,37 +64,22 @@ function fakeSession(options = {}) {
     batchesSent: 0,
   };
   const lease = {
-    async request(sql, { onColumns, onRow, params = {} } = {}) {
+    async request(sql, handlers = {}) {
       state.requests.push(sql);
       if (sql.includes("sys.sql_modules")) {
-        if (precheckError) throw precheckError;
-        if (sql.includes("sys.server_triggers")) {
-          onColumns?.(RDS_SERVER_TRIGGERS_FIXTURE.columns);
-          for (const row of serverTriggerRows) onRow?.(row);
-        }
-        onColumns?.(["kind", "name", "type", "definition"]);
-        if (sql.includes("sys.triggers"))
-          for (const definition of definitions) onRow?.(["T", "tr", "TR", definition]);
-        for (const name of Object.values(params))
-          if (modules[name] !== undefined) onRow?.(["C", name.toLowerCase(), ...modules[name]]);
+        answerPrecheck(sql, handlers, { definitions, modules, precheckError, serverTriggerRows });
         return;
       }
-      if (/^(BEGIN TRANSACTION; ?)+$/.test(sql)) {
+      if (BEGINS.test(sql)) {
         state.trancount += sql.match(/BEGIN/g).length;
         state.levels = state.trancount;
         return;
       }
       if (sql.startsWith("SET XACT_ABORT ON;")) {
-        onColumns?.(["trancount"]);
-        if (!(omitTrancountAfterBatch && state.batchesSent > 0)) onRow?.([state.trancount]);
-        onColumns?.(["database_id", "records", "bytes"]);
-        if (state.trancount > 0) onRow?.([5, state.records, state.records * 100]);
+        answerProbe(handlers, state, omitTrancountAfterBatch && state.batchesSent > 0);
         return;
       }
-      if (
-        sql === "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;" ||
-        /^(COMMIT TRANSACTION; ?)+$/.test(sql)
-      ) {
+      if (sql === ROLLBACK || COMMITS.test(sql)) {
         state.trancount = endsAt;
         return;
       }

@@ -31,18 +31,15 @@ export function spawnRunner(spawn = spawnSync, timeoutMs = SPAWN_TIMEOUT_MS) {
 const refsOf = (auth) => (auth?.type === "sql-login" ? [auth.user, auth.password] : []);
 export const secretRefsOf = (entry) => [...refsOf(entry.auth), ...refsOf(entry.write?.auth)];
 
+const variablesOf = (ref) => (Array.isArray(ref?.command) ? (ref.allowedEnv ?? []) : [ref?.env]);
+
 function forwardedNames(config, environments) {
-  const names = [];
-  for (const name of environments) {
-    const entry = config.environments[name];
-    if (entry === undefined) continue;
-    for (const ref of secretRefsOf(entry)) {
-      for (const variable of Array.isArray(ref?.command) ? (ref.allowedEnv ?? []) : [ref?.env]) {
-        if (typeof variable === "string" && !names.includes(variable)) names.push(variable);
-      }
-    }
-  }
-  return names;
+  const variables = environments
+    .map((name) => config.environments[name])
+    .filter((entry) => entry !== undefined)
+    .flatMap(secretRefsOf)
+    .flatMap(variablesOf);
+  return [...new Set(variables.filter((variable) => typeof variable === "string"))];
 }
 
 const takesWrites = (entry) =>
@@ -201,127 +198,142 @@ export function parseWrapperTokens(raw) {
   return raw;
 }
 
-export async function runRegisterCli(argv, io = {}) {
-  const stdout = io.stdout ?? ((text) => process.stdout.write(text));
-  const stderr = io.stderr ?? ((text) => process.stderr.write(text));
-  const env = io.env ?? process.env;
-  const platform = io.platform ?? process.platform;
-  const registrar = io.registrar ?? createRegistrar();
+const CLI_OPTIONS = {
+  harness: { type: "string", default: "claude-code" },
+  config: { type: "string" },
+  environment: { type: "string", multiple: true },
+  name: { type: "string", default: "sql-server" },
+  write: { type: "boolean" },
+  "no-approval": { type: "boolean" },
+  "state-dir": { type: "string" },
+  "project-dir": { type: "string" },
+  scope: { type: "string" },
+  mode: { type: "string" },
+  wrapper: { type: "string", multiple: true },
+  "no-env-forward": { type: "boolean" },
+  "config-path": { type: "string" },
+  "plugin-dir": { type: "string" },
+  disabled: { type: "boolean" },
+  "dry-run": { type: "boolean" },
+  "unsafe-allow-unverified-write": { type: "boolean" },
+};
 
-  const [first, ...rest] = argv;
-  if (first === undefined || first === "--help" || first === "-h" || first === "help") {
-    stdout(HELP_TEXT);
-    return 0;
-  }
-  const named = first === "register" || first === "remove";
-  const subcommand = named ? first : "register";
-  const flagArgs = named ? rest : argv;
+function printResult({ plan, output }, { stdout, stderr }) {
+  for (const note of plan.notes) stderr(`NOTE: ${note}\n`);
+  if (output !== undefined) stdout(output);
+  return 0;
+}
 
-  let values;
-  try {
-    ({ values } = parseArgs({
-      args: flagArgs,
-      options: {
-        harness: { type: "string" },
-        config: { type: "string" },
-        environment: { type: "string", multiple: true },
-        name: { type: "string" },
-        write: { type: "boolean" },
-        "no-approval": { type: "boolean" },
-        "state-dir": { type: "string" },
-        "project-dir": { type: "string" },
-        scope: { type: "string" },
-        mode: { type: "string" },
-        wrapper: { type: "string", multiple: true },
-        "no-env-forward": { type: "boolean" },
-        "config-path": { type: "string" },
-        "plugin-dir": { type: "string" },
-        disabled: { type: "boolean" },
-        "dry-run": { type: "boolean" },
-        "unsafe-allow-unverified-write": { type: "boolean" },
-      },
-      strict: true,
-      allowPositionals: false,
-    }));
-  } catch (error) {
-    stderr(`register: ${error instanceof Error ? error.message : String(error)}\n${HELP_TEXT}`);
+async function runRemove(values, io) {
+  const result = await removeRegistration({
+    harness: values.harness,
+    name: values.name,
+    scope: values.scope,
+    mode: values.mode,
+    configPath: values["config-path"],
+    pluginDir: values["plugin-dir"],
+    dryRun: Boolean(values["dry-run"]),
+    registrar: io.registrar,
+  });
+  if (!values["dry-run"]) return printResult(result, io);
+  io.stdout(formatRegistrationPlan(result.plan, io));
+  return 0;
+}
+
+function descriptorFromFlags(values, { env, platform, projectDir }) {
+  const config = loadConfig(values.config, {
+    projectDir: projectDir ?? projectDirOf(values["project-dir"]),
+  });
+  return descriptorFromConfig({
+    config,
+    configPath: values.config,
+    stateDir: values["state-dir"] ?? resolveStateDir({ env, platform }),
+    projectDir: values["project-dir"],
+    name: values.name,
+    environments: values.environment,
+    write: Boolean(values.write),
+    approvalOptOut: Boolean(values["no-approval"]),
+    forwardEnv: !values["no-env-forward"],
+  });
+}
+
+async function runRegister(values, io) {
+  if (!values.config) {
+    io.stderr(`register: --config is required\n${HELP_TEXT}`);
     return 2;
   }
+  const built = descriptorFromFlags(values, io);
+  if (!built.ok) {
+    io.stderr(`register: ${built.reason}\n`);
+    return 1;
+  }
+  for (const note of built.notes) io.stderr(`NOTE: ${note}\n`);
 
-  const harness = values.harness ?? "claude-code";
-  const name = values.name ?? "sql-server";
+  const options = {
+    harness: values.harness,
+    descriptor: built.descriptor,
+    scope: values.scope,
+    mode: values.mode,
+    wrapper: parseWrapperTokens(values.wrapper),
+    configPath: values["config-path"],
+    pluginDir: values["plugin-dir"],
+    disabled: Boolean(values.disabled),
+    unsafeAllowUnverifiedWrite: Boolean(values["unsafe-allow-unverified-write"]),
+    registrar: io.registrar,
+  };
+  if (values["dry-run"]) {
+    const plan = await planRegistration(options);
+    io.stdout(formatRegistrationPlan(plan, io));
+    return plan.blockedReason === undefined ? 0 : 1;
+  }
+  const result = await applyRegistration(options);
+  for (const warning of result.plan.warnings) io.stderr(`WARNING: ${warning}\n`);
+  return printResult(result, io);
+}
 
-  try {
-    if (subcommand === "remove") {
-      const result = await removeRegistration({
-        harness,
-        name,
-        scope: values.scope,
-        mode: values.mode,
-        configPath: values["config-path"],
-        pluginDir: values["plugin-dir"],
-        dryRun: Boolean(values["dry-run"]),
-        registrar,
-      });
-      if (values["dry-run"]) {
-        stdout(formatRegistrationPlan(result.plan, { platform }));
-        return 0;
-      }
-      for (const note of result.plan.notes) stderr(`NOTE: ${note}\n`);
-      if (result.output !== undefined) stdout(result.output);
-      return 0;
-    }
+const HELP_WORDS = [undefined, "--help", "-h", "help"];
+const SUBCOMMANDS = new Map([
+  ["register", runRegister],
+  ["remove", runRemove],
+]);
 
-    if (!values.config) {
-      stderr(`register: --config is required\n${HELP_TEXT}`);
-      return 2;
-    }
-    const projectDir = io.projectDir ?? projectDirOf(values["project-dir"]);
-    const config = loadConfig(values.config, { projectDir });
-    const stateDir = values["state-dir"] ?? resolveStateDir({ env, platform });
-    const built = descriptorFromConfig({
-      config,
-      configPath: values.config,
-      stateDir,
-      projectDir: values["project-dir"],
-      name,
-      environments: values.environment,
-      write: Boolean(values.write),
-      approvalOptOut: Boolean(values["no-approval"]),
-      forwardEnv: !values["no-env-forward"],
-    });
-    if (!built.ok) {
-      stderr(`register: ${built.reason}\n`);
-      return 1;
-    }
-    for (const note of built.notes) stderr(`NOTE: ${note}\n`);
+function parseCommandLine(argv) {
+  const [first, ...rest] = argv;
+  const named = SUBCOMMANDS.has(first);
+  const { values } = parseArgs({
+    args: named ? rest : argv,
+    options: CLI_OPTIONS,
+    strict: true,
+    allowPositionals: false,
+  });
+  return { values, run: SUBCOMMANDS.get(named ? first : "register") };
+}
 
-    const options = {
-      harness,
-      descriptor: built.descriptor,
-      scope: values.scope,
-      mode: values.mode,
-      wrapper: parseWrapperTokens(values.wrapper),
-      configPath: values["config-path"],
-      pluginDir: values["plugin-dir"],
-      disabled: Boolean(values.disabled),
-      unsafeAllowUnverifiedWrite: Boolean(values["unsafe-allow-unverified-write"]),
-      registrar,
-    };
-    if (values["dry-run"]) {
-      const plan = await planRegistration(options);
-      stdout(formatRegistrationPlan(plan, { platform }));
-      return plan.blockedReason === undefined ? 0 : 1;
-    }
-
-    const result = await applyRegistration(options);
-    for (const warning of result.plan.warnings) stderr(`WARNING: ${warning}\n`);
-    for (const note of result.plan.notes) stderr(`NOTE: ${note}\n`);
-    if (result.output !== undefined) stdout(result.output);
+export async function runRegisterCli(argv, overrides = {}) {
+  const io = {
+    stdout: overrides.stdout ?? ((text) => process.stdout.write(text)),
+    stderr: overrides.stderr ?? ((text) => process.stderr.write(text)),
+    env: overrides.env ?? process.env,
+    platform: overrides.platform ?? process.platform,
+    projectDir: overrides.projectDir,
+    registrar: overrides.registrar ?? createRegistrar(),
+  };
+  if (HELP_WORDS.includes(argv[0])) {
+    io.stdout(HELP_TEXT);
     return 0;
+  }
+  let command;
+  try {
+    command = parseCommandLine(argv);
+  } catch (error) {
+    io.stderr(`register: ${error instanceof Error ? error.message : String(error)}\n${HELP_TEXT}`);
+    return 2;
+  }
+  try {
+    return await command.run(command.values, io);
   } catch (error) {
     if (error instanceof ConfigError || error instanceof RegistrarError) {
-      stderr(`register: ${error.message}\n`);
+      io.stderr(`register: ${error.message}\n`);
       return 1;
     }
     throw error;

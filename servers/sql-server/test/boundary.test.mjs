@@ -111,6 +111,46 @@ describe("the boundary check refuses", () => {
         "features/read/statement.mjs is pure but reaches features/read/statement.mjs, which names process",
     },
     {
+      name: "a slice importing a layer other than the kernel",
+      files: {
+        "features/read/a.mjs": "import '../../mcp/m.mjs';\n",
+        "mcp/m.mjs": "",
+      },
+      reason:
+        "features/read/a.mjs imports ../../mcp/m.mjs: a slice imports a layer other than the kernel",
+    },
+    {
+      name: "mcp importing a slice",
+      files: {
+        "mcp/m.mjs": "import '../features/read/a.mjs';\n",
+        "features/read/a.mjs": "",
+      },
+      reason: "mcp/m.mjs imports ../features/read/a.mjs: mcp imports a layer other than the kernel",
+    },
+    {
+      name: "descriptor.mjs importing a slice",
+      files: {
+        "descriptor.mjs": "import './features/read/a.mjs';\n",
+        "features/read/a.mjs": "",
+      },
+      reason:
+        "descriptor.mjs imports ./features/read/a.mjs: descriptor.mjs imports only kernel, mcp or workspace packages",
+    },
+    {
+      name: "launch.mjs importing the kernel",
+      files: {
+        "launch.mjs": "import './kernel/config/k.mjs';\n",
+        "kernel/config/k.mjs": "",
+      },
+      reason: "launch.mjs imports ./kernel/config/k.mjs: launch.mjs imports only main.mjs",
+    },
+    {
+      name: "a module of src/ importing a setup script",
+      files: { "mcp/m.mjs": "import '#src/skills/setup/scripts/s.mjs';\n" },
+      reason:
+        "mcp/m.mjs imports #src/skills/setup/scripts/s.mjs: only a setup script imports a setup script",
+    },
+    {
       name: "a module imported by a value",
       files: { "adapters/driver/d.mjs": "export const load = (name) => import(name);\n" },
       reason: "adapters/driver/d.mjs: imports a module named by a value",

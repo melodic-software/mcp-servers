@@ -55,7 +55,8 @@ describe("setup command lines", () => {
         { type: "pending" },
         { type: "outcome", outcome: "committed" },
         { type: "outcome", outcome: "committed" },
-      ),
+        null,
+      ).concat("not JSON\n"),
     );
     writeFileSync(
       join(statsDir, "sql-server", "stats-1.jsonl"),
@@ -96,6 +97,126 @@ describe("setup command lines", () => {
     );
     assert.equal(registered, 0);
     assert.match(written.join(""), /"secret-run"/);
+  });
+
+  it("register explains a command line it cannot run", async () => {
+    const run = async (...argv) => {
+      const written = { stdout: "", stderr: "" };
+      const status = await runRegisterCli(argv, {
+        stdout: (text) => {
+          written.stdout += text;
+        },
+        stderr: (text) => {
+          written.stderr += text;
+        },
+        env: { HOME: root, USERPROFILE: root },
+        projectDir: project,
+      });
+      return { status, ...written };
+    };
+    for (const argv of [[], ["help"], ["--help"], ["-h"]]) {
+      const help = await run(...argv);
+      assert.deepEqual([help.status, help.stderr], [0, ""]);
+      assert.match(help.stdout, /^Usage:\n {2}register\.mjs register /);
+    }
+    const unknownFlag = await run("register", "--nope");
+    assert.equal(unknownFlag.status, 2);
+    assert.match(unknownFlag.stderr, /^register: .*--nope[\s\S]*\nUsage:\n/);
+    const noConfig = await run("--write");
+    assert.equal(noConfig.status, 2);
+    assert.match(noConfig.stderr, /^register: --config is required\nUsage:\n/);
+    const noEnvironment = await run("--config", configPath, "--environment", "nope");
+    assert.deepEqual(
+      [noEnvironment.status, noEnvironment.stderr],
+      [1, "register: environment nope is not in the config\n"],
+    );
+    const noFile = await run("register", "--config", join(root, "missing.json"));
+    assert.equal(noFile.status, 1);
+    assert.match(noFile.stderr, /^register: .*missing\.json/);
+  });
+
+  it("register prints the warnings and notes of the applied plan before its output", async () => {
+    const written = [];
+    const status = await runRegisterCli(
+      ["register", "--config", configPath, "--harness", "json", "--state-dir", root],
+      {
+        stdout: (text) => written.push(["out", text]),
+        stderr: (text) => written.push(["err", text]),
+        projectDir: project,
+        registrar: {
+          ...createRegistrar(),
+          apply: async () => ({
+            plan: { warnings: ["w"], notes: ["n"] },
+            output: "added\n",
+          }),
+        },
+      },
+    );
+    assert.equal(status, 0);
+    assert.deepEqual(written, [
+      ["err", "WARNING: w\n"],
+      ["err", "NOTE: n\n"],
+      ["out", "added\n"],
+    ]);
+  });
+
+  it("refuses an empty --state-dir and a command line without an action or a config", async () => {
+    for (const [argv, message] of [
+      [["check", "--config", configPath, "--state-dir", ""], "--state-dir is empty"],
+      [["check"], "--config is required"],
+      [[], "an action is required"],
+    ]) {
+      const { status, lines } = await setup(...argv);
+      assert.equal(status, 2);
+      assert.equal(lines[0].split("\n")[0], message);
+    }
+  });
+
+  it("check describes each environment: its binding, its write block and its project roots", async () => {
+    const missingRoot = join(root, "no-such-project");
+    const file = join(root, "environments.json");
+    const login = (name) => ({
+      type: "sql-login",
+      user: { env: `${name}_USER` },
+      password: { env: `${name}_PASSWORD` },
+    });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        schemaVersion: 1,
+        audit: { dir: auditDir },
+        environments: {
+          remote: {
+            server: "sql.example.test",
+            port: 1444,
+            databases: ["app"],
+            auth: login("LAB"),
+            readMode: "filtered-admin",
+            allowedProjectRoots: [project, missingRoot],
+          },
+          writable: {
+            server: "localhost",
+            local: true,
+            expect: { serverName: "LAB" },
+            databases: ["app"],
+            auth: login("LAB"),
+            write: { auth: login("LABW") },
+          },
+        },
+      }),
+    );
+    const { lines } = await setup(
+      ...["check", "--config", file, "--harness", "json", "--state-dir", root],
+    );
+    const rows = lines.join("\n").split("\n");
+    const about = (pattern) => rows.filter((row) => pattern.test(row));
+    assert.deepEqual(about(/ (environment|write|allowedProjectRoots) (remote|writable):/), [
+      "PASS  environment remote: sql.example.test:1444, databases app, filtered-admin",
+      "WARN  environment remote: filtered-admin on a remote server: the reject list, not the login, keeps reads read-only",
+      `WARN  allowedProjectRoots remote: root 2, ${missingRoot}, does not resolve now; the server compares it by its text until it does`,
+      "PASS  environment writable: localhost, databases app, read-only-principal",
+      "INFO  write writable: write.mode (not set: legacy write block), scripts.mode off, expect serverName LAB",
+    ]);
   });
 
   it("remove passes the registrar only the options that were given", async () => {

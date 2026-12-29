@@ -171,4 +171,34 @@ describe("printedCommands and formatRegistrationPlan", () => {
     assert.match(rendered, /^WARNING: warn one$/m);
     assert.match(rendered, /^NOTE: note one$/m);
   });
+
+  it("formats each kind of action and trims the content of files and printed text", () => {
+    assert.equal(
+      formatRegistrationPlan(
+        {
+          harness: "json",
+          serverName: "lab",
+          actions: [
+            { kind: "write-file", path: "/a.json", content: "{}\n\n" },
+            { kind: "remove-path", path: "/b.json" },
+            { kind: "print", content: "paste this\n" },
+            { kind: "command", command: "C:\\cli.exe", args: ["add"] },
+          ],
+          warnings: [],
+          notes: [],
+        },
+        { platform: "win32" },
+      ),
+      [
+        "# Plan (json: lab)",
+        "WRITE /a.json\n{}",
+        "REMOVE /b.json",
+        "paste this",
+        "bash: C:/cli.exe add",
+        "  (In Git Bash, prefix the command with MSYS_NO_PATHCONV=1 if an argument still reaches the CLI converted)",
+        "powershell: 'C:\\cli.exe' add",
+        "",
+      ].join("\n"),
+    );
+  });
 });

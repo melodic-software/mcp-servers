@@ -62,6 +62,43 @@ describe("connect mode reads through the session and goes on past a failure (S10
   });
 });
 
+describe("connect mode reports an environment or a check it cannot finish", () => {
+  it("names an environment that does not bind and goes on with the next one", async () => {
+    const rows = await connectRows({
+      config,
+      environments: ["missing", "healthy"],
+      env,
+      driver: createFakeDriver({ answer }),
+    });
+    assert.deepEqual([rows[0].status, rows[0].item], ["FAIL", "connect missing"]);
+    assert.deepEqual([rows[1].status, rows[1].item], ["PASS", "connect healthy read"]);
+  });
+
+  it("keeps the rows before a query that fails and names its error code", async () => {
+    const rows = await connectRows({
+      config,
+      environments: ["healthy"],
+      env,
+      driver: createFakeDriver({
+        answer: (sql) => {
+          if (sql.includes("fn_my_permissions"))
+            throw new DriverError("permission query refused", { kind: "server", number: 229 });
+          return answer(sql);
+        },
+      }),
+    });
+    assert.deepEqual(
+      rows.map(({ status, item }) => [status, item]),
+      [
+        ["PASS", "connect healthy read"],
+        ["INFO", "databases healthy read system"],
+        ["FAIL", "grants healthy read"],
+      ],
+    );
+    assert.match(rows[2].detail, /permission query refused/);
+  });
+});
+
 describe("connect mode reports a read login that can change data", () => {
   for (const { readMode, status, reason } of [
     { status: "FAIL", reason: "; remove those grants from the principal" },
