@@ -116,44 +116,61 @@ async function loadOldArm(root) {
   };
 }
 
-async function measure() {
+function assertResultsMarkers(docPath) {
+  const doc = readFileSync(docPath, "utf8");
+  if (hasMarkers(doc)) return;
+  const retired = RETIRED.filter((marker) => doc.includes(marker));
+  if (retired.length > 0) {
+    throw new Error(
+      `${docPath} carries the retired results markers ${retired.join(" and ")}; replace them with ${START} and ${END}`,
+    );
+  }
+  throw new Error(`${docPath} has no results markers`);
+}
+
+function measureOptions() {
   const { values } = parseArgs({
     options: {
-      image: { type: "string" },
-      doc: { type: "string" },
-      runs: { type: "string" },
+      image: { type: "string", default: DEFAULT_IMAGE },
+      doc: { type: "string", default: DEFAULT_DOC },
+      runs: { type: "string", default: "3" },
       "old-ref": { type: "string" },
       "old-root": { type: "string" },
     },
   });
-  const image = values.image ?? DEFAULT_IMAGE;
-  const docPath = resolve(values.doc ?? DEFAULT_DOC);
-  const runs = Number(values.runs ?? 3);
+  const docPath = resolve(values.doc);
+  const runs = Number(values.runs);
   if (!Number.isInteger(runs) || runs < 1)
     throw new Error("--runs takes a whole number of at least 1");
-  const doc = readFileSync(docPath, "utf8");
-  if (!hasMarkers(doc)) {
-    const retired = RETIRED.filter((marker) => doc.includes(marker));
-    if (retired.length > 0) {
-      throw new Error(
-        `${docPath} carries the retired results markers ${retired.join(" and ")}; replace them with ${START} and ${END}`,
-      );
-    }
-    throw new Error(`${docPath} has no results markers`);
-  }
+  assertResultsMarkers(docPath);
   const oldRef = values["old-ref"];
   if (oldRef === undefined || !GIT_REF.test(oldRef)) {
     throw new Error(
       "--old-ref is required: the commit whose server the per-call overhead row compares against, such as the one before the per-environment pools",
     );
   }
+  return { image: values.image, docPath, runs, oldRef, oldRoot: values["old-root"] };
+}
+
+function writeResults(docPath, lines) {
+  const current = readFileSync(docPath, "utf8");
+  if (!hasMarkers(current)) throw new Error(`${docPath} lost its results markers during the run`);
+  const updated =
+    current.slice(0, current.indexOf(START)) +
+    `${START}\n${lines.join("\n")}\n${END}` +
+    current.slice(current.indexOf(END) + END.length);
+  writeFileSync(docPath, updated);
+}
+
+async function measure() {
+  const { image, docPath, runs, oldRef, oldRoot: givenOldRoot } = measureOptions();
 
   const name = `sql-server-measure-${randomBytes(4).toString("hex")}`;
   const work = mkdtempSync(join(tmpdir(), "sql-server-measure-"));
-  const ownsOldRoot = values["old-root"] === undefined;
+  const ownsOldRoot = givenOldRoot === undefined;
   const oldRoot = ownsOldRoot
     ? mkdtempSync(join(tmpdir(), "sql-server-measure-old-"))
-    : resolve(values["old-root"]);
+    : resolve(givenOldRoot);
   let started = false;
   const cleanup = () => {
     if (started) {
@@ -206,14 +223,7 @@ async function measure() {
     const lines = await runAll(lab, { image, digest, port, reader, work, runs, old });
     await lab.close();
 
-    const current = readFileSync(docPath, "utf8");
-    if (!hasMarkers(current)) throw new Error(`${docPath} lost its results markers during the run`);
-    const block = `${START}\n${lines.join("\n")}\n${END}`;
-    const updated =
-      current.slice(0, current.indexOf(START)) +
-      block +
-      current.slice(current.indexOf(END) + END.length);
-    writeFileSync(docPath, updated);
+    writeResults(docPath, lines);
     print(lines.join("\n"));
     progress(`wrote the results to ${docPath}`);
     return 0;
@@ -519,14 +529,14 @@ async function microbenchmark(old) {
   return { old: mean(results.old), new: mean(results.new), rounds: results };
 }
 
-async function runAll(lab, { image, digest, reader, work, runs, old }) {
-  const env = await setup(lab);
+function reportSection() {
   const out = [];
-  const date = new Date().toISOString().slice(0, 10);
-  const row = (...cells) => out.push(`| ${cells.join(" | ")} |`);
-  const NO_TIMEOUT = 600_000;
-  const HOLD = 8_000;
+  return { out, row: (...cells) => out.push(`| ${cells.join(" | ")} |`) };
+}
 
+function runLines({ image, digest }, env) {
+  const { out } = reportSection();
+  const date = new Date().toISOString().slice(0, 10);
   out.push(`Run on ${date} by \`scripts/measure-read-safety.mjs\` against \`${image}\``);
   out.push(
     `(\`${digest.split("@")[1] ?? digest}\`), SQL Server ${env.version}, in a container capped at 2 GB.`,
@@ -536,6 +546,13 @@ async function runAll(lab, { image, digest, reader, work, runs, old }) {
     `accelerated database recovery ${env.adr ? "on" : "off"}, optimized locking ${env.optimized ? "on" : "off"}.`,
   );
   out.push(`Reads run as \`${READER_USER}\`, a member of \`db_datareader\` only.`);
+  return out;
+}
+
+async function readControlLines(lab) {
+  const { out, row } = reportSection();
+  const NO_TIMEOUT = 600_000;
+  const HOLD = 8_000;
 
   progress("read controls under a held row lock");
   out.push("", `### Read controls while a writer holds a row lock for ${HOLD} ms`, "");
@@ -607,7 +624,11 @@ async function runAll(lab, { image, digest, reader, work, runs, old }) {
       r.open,
     );
   }
+  return out;
+}
 
+async function openedTransactionLines(lab) {
+  const { out, row } = reportSection();
   progress("transaction left open by the statement");
   out.push("", "### A statement that opens a transaction (sent past the reject list)", "");
   row("Reader", "Outcome", "Open transactions after");
@@ -620,14 +641,22 @@ async function runAll(lab, { image, digest, reader, work, runs, old }) {
     execOpen.outcome,
     execOpen.open,
   );
+  return out;
+}
 
+async function isolationLines(lab) {
+  const { out, row } = reportSection();
   progress("isolation");
   out.push("", "### Pinned isolation: writer wait on a reader transaction held 3000 ms", "");
   row("Reader isolation", "Writer waited (ms)");
   row("---", "---");
   for (const level of ["READ COMMITTED", "REPEATABLE READ", "SERIALIZABLE"])
     row(level, await writerWaitUnder(lab, level, 3_000));
+  return out;
+}
 
+async function rowCapLines(lab) {
+  const { out, row } = reportSection();
   progress("row cap");
   out.push("", `### Row cap: \`SELECT id, payload\` over ${ROWS} rows, no contention`, "");
   row("Row cap", "Rows returned", "Truncated", "Call (ms)", "Open transactions after");
@@ -645,7 +674,11 @@ async function runAll(lab, { image, digest, reader, work, runs, old }) {
   out.push(
     `\`@@TRANCOUNT\` check) and ${overhead.viaRaw} ms on a raw session, over 50 calls on a pooled connection.`,
   );
+  return out;
+}
 
+async function forcedTimeoutLines(lab) {
+  const { out } = reportSection();
   progress("forced timeouts at the shipped defaults");
   const d = DEFAULT_LIMITS;
   out.push(
@@ -671,7 +704,11 @@ async function runAll(lab, { image, digest, reader, work, runs, old }) {
   out.push(
     `- A cross join that runs past the request timeout: ${outcome(slowError)} after ${slowMs} ms; open transactions after timeout: ${slowOpen}`,
   );
+  return out;
+}
 
+async function topologyLines(lab, ctx, runs) {
+  const { out, row } = reportSection();
   progress("process topology");
   out.push(
     "",
@@ -699,7 +736,7 @@ async function runAll(lab, { image, digest, reader, work, runs, old }) {
   for (let run = 1; run <= runs; run += 1) {
     for (const processes of [1, 2, 4, 8]) {
       progress(`topology run ${run}, ${processes} processes`);
-      const t = { run, ...(await topology(lab, { work, reader }, { processes })) };
+      const t = { run, ...(await topology(lab, ctx, { processes })) };
       results.push(t);
       row(
         t.run,
@@ -717,19 +754,33 @@ async function runAll(lab, { image, digest, reader, work, runs, old }) {
       progress(`topology run ${run}, one process serving ${k} environments`);
       shared.push({
         run,
-        ...(await topology(
-          lab,
-          { work, reader },
-          { processes: 1, environments: ENVIRONMENT_NAMES.slice(0, k) },
-        )),
+        ...(await topology(lab, ctx, {
+          processes: 1,
+          environments: ENVIRONMENT_NAMES.slice(0, k),
+        })),
       });
     }
   }
   out.push(...attribution(results, runs));
   out.push(...environmentRows(shared, results, runs));
+  return out;
+}
+
+async function runAll(lab, { image, digest, reader, work, runs, old }) {
+  const env = await setup(lab);
+  const ctx = { work, reader };
+  const out = [
+    ...runLines({ image, digest }, env),
+    ...(await readControlLines(lab)),
+    ...(await openedTransactionLines(lab)),
+    ...(await isolationLines(lab)),
+    ...(await rowCapLines(lab)),
+    ...(await forcedTimeoutLines(lab)),
+    ...(await topologyLines(lab, ctx, runs)),
+  ];
 
   progress("query hints");
-  out.push(...(await hintRows(lab, { work, reader }, runs)));
+  out.push(...(await hintRows(lab, ctx, runs)));
 
   progress("per-call overhead, old and new");
   out.push(...(await overheadRows(lab, old, runs)));
