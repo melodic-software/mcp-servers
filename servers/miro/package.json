@@ -1,6 +1,7 @@
 {
   "name": "@melodic-software/miro-mcp",
   "version": "0.3.0",
+  "private": true,
   "description": "Vendor-agnostic Miro MCP server for managing boards, sticky notes, frames, connectors, and tags, with bundled SEP-2640 skills.",
   "license": "MIT",
   "type": "module",

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { createRegistrar } from "@melodic-software/harness-registrar";
 
 import { createCloudDelegateDescriptor } from "../servers/cloud-delegate/src/server.ts";
 import { createHostInspectDescriptor } from "../servers/host-inspect/src/server.ts";
+import { createMiroDescriptor } from "../servers/miro/src/server.ts";
 import { createSqlServerDescriptor } from "../servers/sql-server/src/descriptor.mjs";
 
 const registrar = createRegistrar({
@@ -16,6 +19,21 @@ const args = { args: ["custom-arg"] };
 const sql = { configPath: "/etc/sql-server/config.json", environments: ["dev"] };
 const local = { ...sql, writeEnabled: true, localWriteOnly: true };
 const entryPath = { entryPath: "/custom/main.mjs" };
+
+for (const [server, create] of [
+  ["cloud-delegate", createCloudDelegateDescriptor],
+  ["host-inspect", createHostInspectDescriptor],
+  ["miro", createMiroDescriptor],
+  ["sql-server", () => createSqlServerDescriptor(sql)],
+]) {
+  it(`starts ${server} from this checkout by default`, () => {
+    const manifestUrl = new URL(`../servers/${server}/package.json`, import.meta.url);
+    const { bin } = JSON.parse(readFileSync(manifestUrl, "utf8"));
+    const { transport } = create();
+    assert.equal(transport.command, process.execPath);
+    assert.equal(transport.args[0], fileURLToPath(new URL(bin[`${server}-mcp`], manifestUrl)));
+  });
+}
 
 for (const [name, create, options] of [
   ["cloud-delegate custom command", createCloudDelegateDescriptor, command],

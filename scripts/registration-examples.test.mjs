@@ -12,11 +12,11 @@ for (const [path, server, harnesses] of [
     ["claude-code", "claude-code", "codex", "antigravity", "json"],
   ],
   ["servers/cloud-delegate/README.md", "cloud-delegate", ["antigravity", "claude-code", "codex"]],
+  ["servers/host-inspect/README.md", "host-inspect", ["antigravity"]],
 ]) {
   it(`dry-runs the ${server} registration examples in ${path}`, async () => {
     const markdown = await readFile(new URL(`../${path}`, import.meta.url), "utf8");
-    const launcher =
-      path === "README.md" ? "node packages/harness-registrar/dist/bin.js" : "mcp-register";
+    const launcher = "node packages/harness-registrar/dist/bin.js";
     const examples = markdown
       .replaceAll(/\\\r?\n[ \t]*/g, "")
       .split("\n")
@@ -44,7 +44,7 @@ for (const [path, server, harnesses] of [
       const plan = stdout.join("");
       const harness = harnesses[index];
       assert.ok(plan.startsWith(`# Plan (${harness}: ${server})`));
-      assert.ok(plan.includes(`@melodic-software/${server}-mcp`));
+      assert.ok(plan.includes(`servers/${server}/dist/index.js`));
       if (harness === "claude-code") {
         assert.match(plan, /\$ claude mcp add/);
         assert.match(plan, /WARNING: .*attested via --emits-user-interaction-meta/);

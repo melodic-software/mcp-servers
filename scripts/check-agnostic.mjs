@@ -85,6 +85,12 @@ export const BANNED_PATTERNS = Object.freeze([
     message: "hardcodes a WSL /mnt/<drive>/ mount path",
     ignoreHttpUrls: true,
   }),
+  Object.freeze({
+    rule: "unpublished-package-launch",
+    regex: /(?:\bnpx\b|["']-y["']).*@melodic-software\//g,
+    message:
+      "fetches an unpublished package from npm, where a stranger could claim its name; start the built file",
+  }),
 ]);
 
 const BUILTIN_RULE_IDS = Object.freeze(BANNED_PATTERNS.map((pattern) => pattern.rule));

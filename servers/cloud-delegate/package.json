@@ -1,6 +1,7 @@
 {
   "name": "@melodic-software/cloud-delegate-mcp",
   "version": "0.1.0",
+  "private": true,
   "description": "Vendor-agnostic CLI and MCP server for delegating non-interactive discovery, research, scans, and implementation to cloud GitHub Actions workflows with bounded waits and unified artifact retrieval.",
   "license": "MIT",
   "type": "module",

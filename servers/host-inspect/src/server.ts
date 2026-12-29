@@ -35,6 +35,7 @@ export const SERVER_NAME = "host-inspect-mcp";
 export const SERVER_VERSION = "0.1.0";
 
 export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
+export const DEFAULT_ENTRY_PATH = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
 const SERVER_INSTRUCTIONS =
   "Read-only, pull-on-demand host inspection across local, SSH, and WSL-interop targets: " +
@@ -378,8 +379,8 @@ export function createHostInspectDescriptor(
 
   return createStdioDescriptor({
     name: options.name ?? "host-inspect",
-    command: options.command ?? "npx",
-    args: options.args ?? ["-y", "@melodic-software/host-inspect-mcp"],
+    command: options.command ?? process.execPath,
+    args: options.args ?? [DEFAULT_ENTRY_PATH],
     ...(options.env === undefined ? {} : { env: options.env }),
     description:
       "Read-only, pull-on-demand host health, redacted process, Git workspace, and host hygiene inspection across local, SSH, and WSL-interop targets.",

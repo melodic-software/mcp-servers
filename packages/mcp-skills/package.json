@@ -1,6 +1,7 @@
 {
   "name": "@melodic-software/mcp-skills",
   "version": "0.1.0",
+  "private": true,
   "description": "Zero-dependency SEP-2640 (io.modelcontextprotocol/skills Beta + skill:// resources) skill catalog loader with an optional @modelcontextprotocol/sdk adapter.",
   "license": "MIT",
   "type": "module",

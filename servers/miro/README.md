@@ -9,7 +9,9 @@ sticky notes, frames, connectors, and tags, with bundled SEP-2640 skills
 - Node.js `>=24.0.0`
 - A Miro REST API token from
   <https://miro.com/app/settings/user-profile/apps>
-- For registration, the `mcp-register` CLI from `@melodic-software/harness-registrar` on your `PATH`
+- For registration, a built checkout: the packages are not on npm. Run
+  `npm install && npm run build`, and the commands below, from the repository
+  root
 
 ## Authentication
 
@@ -28,14 +30,14 @@ command with any secret-injecting CLI using `mcp-register --wrapper <cmd...>`.
 The wrapper is prepended as an argv list with no shell interpolation:
 
 ```bash
-mcp-register register \
+node packages/harness-registrar/dist/bin.js register \
   --harness claude-code \
   --scope user \
   --name miro \
   --requires-interactive-approval \
   --emits-user-interaction-meta \
   --wrapper "<secret-wrapper> --env MIRO_API_TOKEN=<secret-ref> --" \
-  -- npx -y @melodic-software/miro-mcp
+  -- node "$PWD/servers/miro/dist/index.js"
 ```
 
 Replace `<secret-wrapper>` and its flags with whichever secret manager CLI you
@@ -61,14 +63,14 @@ verifying that every protected tool emits the metadata. Registration on
 Delegates to native `claude mcp add`:
 
 ```bash
-mcp-register register \
+node packages/harness-registrar/dist/bin.js register \
   --harness claude-code \
   --scope user \
   --name miro \
   --requires-interactive-approval \
   --emits-user-interaction-meta \
   --env MIRO_API_TOKEN=your-token \
-  -- npx -y @melodic-software/miro-mcp
+  -- node "$PWD/servers/miro/dist/index.js"
 ```
 
 ### Codex
@@ -77,13 +79,13 @@ Delegates to native `codex mcp add` (requires explicit ADR 0003 opt-in because
 Codex is not verified to enforce per-call interactive write approval):
 
 ```bash
-mcp-register register \
+node packages/harness-registrar/dist/bin.js register \
   --harness codex \
   --name miro \
   --requires-interactive-approval \
   --unsafe-allow-unverified-write \
   --env MIRO_API_TOKEN=your-token \
-  -- npx -y @melodic-software/miro-mcp
+  -- node "$PWD/servers/miro/dist/index.js"
 ```
 
 ### Antigravity
@@ -93,14 +95,14 @@ Defaults to `--mode plugin`, generating a toggleable local plugin folder
 explicit ADR 0003 opt-in):
 
 ```bash
-mcp-register register \
+node packages/harness-registrar/dist/bin.js register \
   --harness antigravity \
   --mode plugin \
   --name miro \
   --requires-interactive-approval \
   --unsafe-allow-unverified-write \
   --env MIRO_API_TOKEN=your-token \
-  -- npx -y @melodic-software/miro-mcp
+  -- node "$PWD/servers/miro/dist/index.js"
 ```
 
 Pass `--mode global` instead if you explicitly want to merge into the global
@@ -112,13 +114,13 @@ Emits standard `mcpServers` JSON to stdout for any MCP-compatible client
 (requires explicit ADR 0003 opt-in):
 
 ```bash
-mcp-register register \
+node packages/harness-registrar/dist/bin.js register \
   --harness json \
   --name miro \
   --requires-interactive-approval \
   --unsafe-allow-unverified-write \
   --env MIRO_API_TOKEN=your-token \
-  -- npx -y @melodic-software/miro-mcp
+  -- node "$PWD/servers/miro/dist/index.js"
 ```
 
 ## Tools

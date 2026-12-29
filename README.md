@@ -80,7 +80,7 @@ npm install
 npm run check
 ```
 
-Example dry-run registrations from a local checkout (or via the `mcp-register` bin once `@melodic-software/harness-registrar` is installed). Use `--wrapper` with a secret-injecting launcher rather than `--env` so real tokens never appear in shell history, `--dry-run` output, or plaintext harness configs:
+The packages are not on npm; each server runs from a built checkout. Example dry-run registrations, from the repository root after `npm run build`. Use `--wrapper` with a secret-injecting launcher rather than `--env` so real tokens never appear in shell history, `--dry-run` output, or plaintext harness configs:
 
 ```bash
 # Register miro-mcp for Claude Code with a secret-injecting wrapper (dry-run)
@@ -92,7 +92,7 @@ node packages/harness-registrar/dist/bin.js register \
   --emits-user-interaction-meta \
   --wrapper "<secret-launcher> --env MIRO_API_TOKEN=<secret-ref> --" \
   --dry-run \
-  -- npx -y @melodic-software/miro-mcp
+  -- node "$PWD/servers/miro/dist/index.js"
 
 # Register miro-mcp for Antigravity as a toggleable local plugin (dry-run;
 # Miro exposes remote write/delete tools, so non-Claude harnesses require explicit ADR 0003 opt-in)
@@ -104,7 +104,7 @@ node packages/harness-registrar/dist/bin.js register \
   --unsafe-allow-unverified-write \
   --wrapper "<secret-launcher> --env MIRO_API_TOKEN=<secret-ref> --" \
   --dry-run \
-  -- npx -y @melodic-software/miro-mcp
+  -- node "$PWD/servers/miro/dist/index.js"
 
 # Register read-only sql-server-mcp for Antigravity in plugin mode (dry-run)
 node servers/sql-server/skills/setup/scripts/register.mjs register \

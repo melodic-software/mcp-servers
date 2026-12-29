@@ -168,14 +168,13 @@ describe("mcp-register CLI", () => {
 
   it("fails closed on unverified harnesses for raw CLI commands unless --read-only or --unsafe-allow-unverified-write is set", async () => {
     for (const rawArgs of [
-      ["--name", "miro", "--", "npx", "-y", "@melodic-software/miro-mcp"],
+      ["--name", "miro", "--", "node", "/srv/miro/index.js"],
       [
         "--name",
         "cloud-delegate",
         "--",
-        "npx",
-        "-y",
-        "@melodic-software/cloud-delegate-mcp",
+        "node",
+        "/srv/cloud-delegate/index.js",
         "--allow-dispatch",
       ],
     ]) {
