@@ -3,6 +3,10 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/_ci.yml':
+        - 'actions/checkout@v7'
+        - 'actions/setup-node@v7'
+        - 'melodic-software/ci-workflows@main'
     '.github/workflows/maintenance-scan-codeql.yml': []
     '.github/workflows/on-ad-hoc-agent.yml': []
     '.github/workflows/on-command-label.yml': []
@@ -17,8 +21,6 @@ workflows:
     '.github/workflows/pr-check-contract.yml':
         - 'melodic-software/ci-workflows@main'
     '.github/workflows/pr-require-checks.yml':
-        - 'actions/checkout@v7'
-        - 'actions/setup-node@v7'
         - 'melodic-software/ci-workflows@main'
 dependencies:
     'actions/checkout@v7':
@@ -38,7 +40,7 @@ dependencies:
         repo_id: 189476904
     'melodic-software/ci-workflows@main':
         ref: 'main'
-        commit: 'sha1-c3853f46755ade877c901c9cffb7b00c8e0529cb'
+        commit: 'sha1-eb3c14c465a28632bb6cd340326fc1ea58e43238'
         owner_id: 58273638
         repo_id: 1277198087
         uses:
