@@ -254,6 +254,20 @@ describe("the output redactor: encoded forms of a registered value", () => {
   }
 });
 
+function itRedacts(cases, titleOf) {
+  for (const [text, expected] of cases) {
+    it(titleOf(text), () => {
+      assert.equal(createRedactor().redact(text), expected);
+    });
+  }
+}
+
+const itKeeps = (texts, titleOf) =>
+  itRedacts(
+    texts.map((text) => [text, text]),
+    titleOf,
+  );
+
 describe("the output redactor: password pairs", () => {
   const pairs = [
     [
@@ -286,28 +300,28 @@ describe("the output redactor: password pairs", () => {
     );
   });
 
-  for (const text of [
-    "the passwordHint=blue column and mypwd=1 are not credentials",
-    "compassword=x and Compassword: y stay",
-    "reset your password today",
-    '{"passwordHint":"blue","mypwd":"1"}',
-  ]) {
-    it(`REDACT-PAIR leaves ordinary text with a password word untouched: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), text);
-    });
-  }
-
-  for (const [text, expected] of [
+  itKeeps(
     [
-      '{"text":"Reset your password: open the link we sent; it expires in 1 day"}',
-      '{"text":"Reset your password: [redacted] the link we sent; it expires in 1 day"}',
+      "the passwordHint=blue column and mypwd=1 are not credentials",
+      "compassword=x and Compassword: y stay",
+      "reset your password today",
+      '{"passwordHint":"blue","mypwd":"1"}',
     ],
-    ["Your password : must have 8 characters", "Your password : [redacted] have 8 characters"],
-  ]) {
-    it(`REDACT-PAIR errs toward redaction, taking the word after a mid-line password colon in prose: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+    (text) =>
+      `REDACT-PAIR leaves ordinary text with a password word untouched: ${JSON.stringify(text)}`,
+  );
+
+  itRedacts(
+    [
+      [
+        '{"text":"Reset your password: open the link we sent; it expires in 1 day"}',
+        '{"text":"Reset your password: [redacted] the link we sent; it expires in 1 day"}',
+      ],
+      ["Your password : must have 8 characters", "Your password : [redacted] have 8 characters"],
+    ],
+    (text) =>
+      `REDACT-PAIR errs toward redaction, taking the word after a mid-line password colon in prose: ${JSON.stringify(text)}`,
+  );
 
   it("REDACT-PAIR still removes a pair whose key follows an underscore", () => {
     assert.equal(
@@ -316,123 +330,123 @@ describe("the output redactor: password pairs", () => {
     );
   });
 
-  for (const [text, expected] of [
-    ["dbPassword=hunter-x;next", "dbPassword=[redacted];next"],
-    ["AdminPwd=hunter-x;next", "AdminPwd=[redacted];next"],
-    ["NewPassword=hunter-x", "NewPassword=[redacted]"],
-    ["db-password=hunter-x;next", "db-password=[redacted];next"],
-    ["SA_PASSWORD = hunter-x", "SA_PASSWORD = [redacted]"],
-    ["set DBPassword=hunter-x and go", "set DBPassword=[redacted]"],
-    ["run --password=hunter-x", "run --password=[redacted]"],
-    ["run --db-password=hunter-x", "run --db-password=[redacted]"],
-    ["run -pwd=hunter-x", "run -pwd=[redacted]"],
-    ["_password=hunter-x", "_password=[redacted]"],
-    ["SA_PASSWORD=hunter-x", "SA_PASSWORD=[redacted]"],
-    ["x.passphrase=hunter-x", "x.passphrase=[redacted]"],
-    ["/pwd=hunter-x", "/pwd=[redacted]"],
-    ["dbPWD=hunter-x", "dbPWD=[redacted]"],
-  ]) {
-    it(`REDACT-PAIR removes a prefixed or camelCase key's pair: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
-
-  for (const [text, expected] of [
-    ["login failed password: hunter-x", "login failed password: [redacted]"],
-    ["login failed; Password:hunter-x; retry", "login failed; Password:[redacted]; retry"],
-    ["Server=alpha;Password:hunter-x", "Server=alpha;Password:[redacted]"],
-    ["note\tdbPassword: hunter-x\nnext", "note\tdbPassword: [redacted]\nnext"],
-    ['{"text":"failed with password: hunter-x"}', '{"text":"failed with password: [redacted]"}'],
-    ["login failed password: hunter2 for user sa", "login failed password: [redacted] for user sa"],
-    ["retry with NewPassword: hunter2 now", "retry with NewPassword: [redacted] now"],
-    ["retry with --db-password: hunter2 now", "retry with --db-password: [redacted] now"],
-  ]) {
-    it(`REDACT-PAIR removes the next run after a mid-line password colon: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
-
-  for (const [text, expected] of [
+  itRedacts(
     [
-      "reset your password: open the link we sent",
-      "reset your password: [redacted] the link we sent",
+      ["dbPassword=hunter-x;next", "dbPassword=[redacted];next"],
+      ["AdminPwd=hunter-x;next", "AdminPwd=[redacted];next"],
+      ["NewPassword=hunter-x", "NewPassword=[redacted]"],
+      ["db-password=hunter-x;next", "db-password=[redacted];next"],
+      ["SA_PASSWORD = hunter-x", "SA_PASSWORD = [redacted]"],
+      ["set DBPassword=hunter-x and go", "set DBPassword=[redacted]"],
+      ["run --password=hunter-x", "run --password=[redacted]"],
+      ["run --db-password=hunter-x", "run --db-password=[redacted]"],
+      ["run -pwd=hunter-x", "run -pwd=[redacted]"],
+      ["_password=hunter-x", "_password=[redacted]"],
+      ["SA_PASSWORD=hunter-x", "SA_PASSWORD=[redacted]"],
+      ["x.passphrase=hunter-x", "x.passphrase=[redacted]"],
+      ["/pwd=hunter-x", "/pwd=[redacted]"],
+      ["dbPWD=hunter-x", "dbPWD=[redacted]"],
     ],
+    (text) => `REDACT-PAIR removes a prefixed or camelCase key's pair: ${JSON.stringify(text)}`,
+  );
+
+  itRedacts(
     [
-      "the admin password: is set by the operator",
-      "the admin password: [redacted] set by the operator",
+      ["login failed password: hunter-x", "login failed password: [redacted]"],
+      ["login failed; Password:hunter-x; retry", "login failed; Password:[redacted]; retry"],
+      ["Server=alpha;Password:hunter-x", "Server=alpha;Password:[redacted]"],
+      ["note\tdbPassword: hunter-x\nnext", "note\tdbPassword: [redacted]\nnext"],
+      ['{"text":"failed with password: hunter-x"}', '{"text":"failed with password: [redacted]"}'],
+      [
+        "login failed password: hunter2 for user sa",
+        "login failed password: [redacted] for user sa",
+      ],
+      ["retry with NewPassword: hunter2 now", "retry with NewPassword: [redacted] now"],
+      ["retry with --db-password: hunter2 now", "retry with --db-password: [redacted] now"],
     ],
-  ]) {
-    it(`REDACT-PAIR redacts a mid-line colon pair's next word even when more words follow: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+    (text) =>
+      `REDACT-PAIR removes the next run after a mid-line password colon: ${JSON.stringify(text)}`,
+  );
 
-  for (const [text, expected] of [
-    ["password: hunter2 for user sa", "password: [redacted]"],
-    ["NewPassword: hunter2 x", "NewPassword: [redacted]"],
-    ["  SA_PASSWORD: two words\nnext", "  SA_PASSWORD: [redacted]\nnext"],
-    ["--db-password: two words; next", "--db-password: [redacted]; next"],
-  ]) {
-    it(`REDACT-PAIR removes a line-opening colon pair's whole value: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+  itRedacts(
+    [
+      [
+        "reset your password: open the link we sent",
+        "reset your password: [redacted] the link we sent",
+      ],
+      [
+        "the admin password: is set by the operator",
+        "the admin password: [redacted] set by the operator",
+      ],
+    ],
+    (text) =>
+      `REDACT-PAIR redacts a mid-line colon pair's next word even when more words follow: ${JSON.stringify(text)}`,
+  );
 
-  for (const [text, expected] of [
-    ['{"dbPassword":"hunter-x"}', '{"dbPassword":"[redacted]"}'],
-    ['{"db_password":"hunter-x"}', '{"db_password":"[redacted]"}'],
-    ['{"Password":"hunter-x"}', '{"Password":"[redacted]"}'],
-    ['{"user":"sa","AdminPwd" : "a b"}', '{"user":"sa","AdminPwd" : "[redacted]"}'],
-    ['{"--password":"hunter-x"}', '{"--password":"[redacted]"}'],
-  ]) {
-    it(`REDACT-PAIR removes a JSON member whose key ends in a password key: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+  itRedacts(
+    [
+      ["password: hunter2 for user sa", "password: [redacted]"],
+      ["NewPassword: hunter2 x", "NewPassword: [redacted]"],
+      ["  SA_PASSWORD: two words\nnext", "  SA_PASSWORD: [redacted]\nnext"],
+      ["--db-password: two words; next", "--db-password: [redacted]; next"],
+    ],
+    (text) =>
+      `REDACT-PAIR removes a line-opening colon pair's whole value: ${JSON.stringify(text)}`,
+  );
 
-  for (const text of [
-    "see https://example.test/docs and mssql://alpha:1433/app",
-    "ssh://git@host:22/path@x",
-    "https://host:1433/path@x",
-  ]) {
-    it(`REDACT-PAIR leaves a URL with no userinfo password untouched: ${text}`, () => {
-      assert.equal(createRedactor().redact(text), text);
-    });
-  }
+  itRedacts(
+    [
+      ['{"dbPassword":"hunter-x"}', '{"dbPassword":"[redacted]"}'],
+      ['{"db_password":"hunter-x"}', '{"db_password":"[redacted]"}'],
+      ['{"Password":"hunter-x"}', '{"Password":"[redacted]"}'],
+      ['{"user":"sa","AdminPwd" : "a b"}', '{"user":"sa","AdminPwd" : "[redacted]"}'],
+      ['{"--password":"hunter-x"}', '{"--password":"[redacted]"}'],
+    ],
+    (text) =>
+      `REDACT-PAIR removes a JSON member whose key ends in a password key: ${JSON.stringify(text)}`,
+  );
 
-  for (const [text, expected] of [
-    ["PGPASSWORD=hunter-x psql", "PGPASSWORD=[redacted]"],
-    ["set DBPASSWORD=hunter-x;next", "set DBPASSWORD=[redacted];next"],
-    ["SAPASSWORD=hunter-x", "SAPASSWORD=[redacted]"],
-    ["ADMINPWD=hunter-x", "ADMINPWD=[redacted]"],
-    ["note PGPASSWORD: hunter-x now", "note PGPASSWORD: [redacted] now"],
-  ]) {
-    it(`REDACT-PAIR removes an all-capitals prefixed key's pair: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+  itKeeps(
+    [
+      "see https://example.test/docs and mssql://alpha:1433/app",
+      "ssh://git@host:22/path@x",
+      "https://host:1433/path@x",
+    ],
+    (text) => `REDACT-PAIR leaves a URL with no userinfo password untouched: ${text}`,
+  );
+
+  itRedacts(
+    [
+      ["PGPASSWORD=hunter-x psql", "PGPASSWORD=[redacted]"],
+      ["set DBPASSWORD=hunter-x;next", "set DBPASSWORD=[redacted];next"],
+      ["SAPASSWORD=hunter-x", "SAPASSWORD=[redacted]"],
+      ["ADMINPWD=hunter-x", "ADMINPWD=[redacted]"],
+      ["note PGPASSWORD: hunter-x now", "note PGPASSWORD: [redacted] now"],
+    ],
+    (text) => `REDACT-PAIR removes an all-capitals prefixed key's pair: ${JSON.stringify(text)}`,
+  );
 
   it("REDACT-PAIR keeps lower-case run-together words as controls for the all-capitals branch", () => {
     const text = "mypwd=1 and compassword=x and MyPwdHint=y stay";
     assert.equal(createRedactor().redact(text), text);
   });
 
-  for (const [text, expected] of [
-    ['login failed password: "a b c" for sa', 'login failed password: "[redacted]" for sa'],
-    ["login failed password: 'a b c' for sa", "login failed password: '[redacted]' for sa"],
+  itRedacts(
     [
-      '{"text":"login failed password: \\"a b\\" for sa"}',
-      '{"text":"login failed password: \\"[redacted]\\" for sa"}',
+      ['login failed password: "a b c" for sa', 'login failed password: "[redacted]" for sa'],
+      ["login failed password: 'a b c' for sa", "login failed password: '[redacted]' for sa"],
+      [
+        '{"text":"login failed password: \\"a b\\" for sa"}',
+        '{"text":"login failed password: \\"[redacted]\\" for sa"}',
+      ],
+      [
+        '{"text":"login failed password: \\"x\\""}',
+        '{"text":"login failed password: \\"[redacted]\\""}',
+      ],
     ],
-    [
-      '{"text":"login failed password: \\"x\\""}',
-      '{"text":"login failed password: \\"[redacted]\\""}',
-    ],
-  ]) {
-    it(`REDACT-PAIR removes a whole quoted value after a mid-line password colon: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+    (text) =>
+      `REDACT-PAIR removes a whole quoted value after a mid-line password colon: ${JSON.stringify(text)}`,
+  );
 
   for (const value of [
     { text: "enter password: ", next: "y" },
@@ -445,21 +459,24 @@ describe("the output redactor: password pairs", () => {
     });
   }
 
-  for (const [text, expected] of [
-    ['"password": hunter-x', '"password": "[redacted]"'],
-    ["{'password': 'hunter-x'}", "{'password': '[redacted]'}"],
-    ['{"password":12345678}', '{"password":"[redacted]"}'],
+  itRedacts(
     [
-      '{"user":"sa","dbPassword" : 12345678, "n":1}',
-      '{"user":"sa","dbPassword" : "[redacted]", "n":1}',
+      ['"password": hunter-x', '"password": "[redacted]"'],
+      ["{'password': 'hunter-x'}", "{'password': '[redacted]'}"],
+      ['{"password":12345678}', '{"password":"[redacted]"}'],
+      [
+        '{"user":"sa","dbPassword" : 12345678, "n":1}',
+        '{"user":"sa","dbPassword" : "[redacted]", "n":1}',
+      ],
+      ['stderr: {\\"password\\":\\"hunter-x\\"}', 'stderr: {\\"password\\":\\"[redacted]\\"}'],
+      [
+        'stderr: {\\"dbPassword\\": \\"hunter-x\\"}',
+        'stderr: {\\"dbPassword\\": \\"[redacted]\\"}',
+      ],
     ],
-    ['stderr: {\\"password\\":\\"hunter-x\\"}', 'stderr: {\\"password\\":\\"[redacted]\\"}'],
-    ['stderr: {\\"dbPassword\\": \\"hunter-x\\"}', 'stderr: {\\"dbPassword\\": \\"[redacted]\\"}'],
-  ]) {
-    it(`REDACT-PAIR removes a value where a quote sits between the key and its colon: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+    (text) =>
+      `REDACT-PAIR removes a value where a quote sits between the key and its colon: ${JSON.stringify(text)}`,
+  );
 
   it("REDACT-PAIR keeps a password reference object and leaves the redacted JSON parseable", () => {
     const value = {
@@ -475,17 +492,17 @@ describe("the output redactor: password pairs", () => {
     });
   });
 
-  for (const [text, expected] of [
-    ["connect mssql://sa:p@ss@host/db failed", "connect mssql://sa:[redacted]@host/db failed"],
-    ["mssql://sa:a@b@c@host:1433", "mssql://sa:[redacted]@host:1433"],
-    ["mssql://sa@corp:hunter-x@host/db", "mssql://sa@corp:[redacted]@host/db"],
-    ["conn_mssql://sa:hunter-x@host/db", "conn_mssql://sa:[redacted]@host/db"],
-    [`${"s".repeat(40)}://sa:hunter-x@host/db`, `${"s".repeat(40)}://sa:[redacted]@host/db`],
-  ]) {
-    it(`REDACT-PAIR removes URL userinfo up to the last @ before the host: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+  itRedacts(
+    [
+      ["connect mssql://sa:p@ss@host/db failed", "connect mssql://sa:[redacted]@host/db failed"],
+      ["mssql://sa:a@b@c@host:1433", "mssql://sa:[redacted]@host:1433"],
+      ["mssql://sa@corp:hunter-x@host/db", "mssql://sa@corp:[redacted]@host/db"],
+      ["conn_mssql://sa:hunter-x@host/db", "conn_mssql://sa:[redacted]@host/db"],
+      [`${"s".repeat(40)}://sa:hunter-x@host/db`, `${"s".repeat(40)}://sa:[redacted]@host/db`],
+    ],
+    (text) =>
+      `REDACT-PAIR removes URL userinfo up to the last @ before the host: ${JSON.stringify(text)}`,
+  );
 
   for (const text of ["mssql://sa:a/b@host", "mssql://sa:p ss@host/db"]) {
     it(`REDACT-PAIR misses a URL password with an unescaped / or blank: ${text}`, () => {
@@ -501,54 +518,54 @@ describe("the output redactor: password pairs", () => {
     );
   });
 
-  for (const [text, expected] of [
-    ["run --password hunter-x --host h", "run --password [redacted] --host h"],
-    ["run --db-password hunter-x", "run --db-password [redacted]"],
-    ["run -pwd hunter-x", "run -pwd [redacted]"],
-    ['run --password "a b" --host h', 'run --password "[redacted]" --host h'],
-  ]) {
-    it(`REDACT-PAIR removes the value after a space-separated password flag: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+  itRedacts(
+    [
+      ["run --password hunter-x --host h", "run --password [redacted] --host h"],
+      ["run --db-password hunter-x", "run --db-password [redacted]"],
+      ["run -pwd hunter-x", "run -pwd [redacted]"],
+      ['run --password "a b" --host h', 'run --password "[redacted]" --host h'],
+    ],
+    (text) =>
+      `REDACT-PAIR removes the value after a space-separated password flag: ${JSON.stringify(text)}`,
+  );
 
-  for (const text of [
-    "run --no-password --host h",
-    "run --password-file /run/secrets/db",
-    "run --password",
-    "run --bypass cache",
-  ]) {
-    it(`REDACT-PAIR leaves a password flag with no value, or another flag, untouched: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), text);
-    });
-  }
+  itKeeps(
+    [
+      "run --no-password --host h",
+      "run --password-file /run/secrets/db",
+      "run --password",
+      "run --bypass cache",
+    ],
+    (text) =>
+      `REDACT-PAIR leaves a password flag with no value, or another flag, untouched: ${JSON.stringify(text)}`,
+  );
 
-  for (const [text, expected] of [
-    ["sqlcmd -S db -U sa -P hunter-x -d app", "sqlcmd -S db -U sa -P [redacted] -d app"],
-    ["C:\\Tools\\SQLCMD.EXE -S db -Phunter-x", "C:\\Tools\\SQLCMD.EXE -S db -P[redacted]"],
-    ["bcp out f -P hunter-x", "bcp out f -P [redacted]"],
-    ["osql -S db -P hunter-x", "osql -S db -P [redacted]"],
-    ["mysql -u root -phunter-x app", "mysql -u root -p[redacted] app"],
-    ["/usr/bin/mariadb-dump -phunter-x", "/usr/bin/mariadb-dump -p[redacted]"],
-  ]) {
-    it(`REDACT-PAIR removes a known client's short password flag value: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), expected);
-    });
-  }
+  itRedacts(
+    [
+      ["sqlcmd -S db -U sa -P hunter-x -d app", "sqlcmd -S db -U sa -P [redacted] -d app"],
+      ["C:\\Tools\\SQLCMD.EXE -S db -Phunter-x", "C:\\Tools\\SQLCMD.EXE -S db -P[redacted]"],
+      ["bcp out f -P hunter-x", "bcp out f -P [redacted]"],
+      ["osql -S db -P hunter-x", "osql -S db -P [redacted]"],
+      ["mysql -u root -phunter-x app", "mysql -u root -p[redacted] app"],
+      ["/usr/bin/mariadb-dump -phunter-x", "/usr/bin/mariadb-dump -p[redacted]"],
+    ],
+    (text) =>
+      `REDACT-PAIR removes a known client's short password flag value: ${JSON.stringify(text)}`,
+  );
 
-  for (const text of [
-    "tool -P 1433 -p 1",
-    "tool -Pfoo",
-    "sqlcmd -S db -P -d app",
-    "sqlcmd -S db -p 1",
-    "mysql -p app",
-    "mysql -P 3306",
-    "sqlcmd -S db\nnext -P 1433",
-  ]) {
-    it(`REDACT-PAIR leaves a short flag alone without its client on the line, or in another shape: ${JSON.stringify(text)}`, () => {
-      assert.equal(createRedactor().redact(text), text);
-    });
-  }
+  itKeeps(
+    [
+      "tool -P 1433 -p 1",
+      "tool -Pfoo",
+      "sqlcmd -S db -P -d app",
+      "sqlcmd -S db -p 1",
+      "mysql -p app",
+      "mysql -P 3306",
+      "sqlcmd -S db\nnext -P 1433",
+    ],
+    (text) =>
+      `REDACT-PAIR leaves a short flag alone without its client on the line, or in another shape: ${JSON.stringify(text)}`,
+  );
 
   for (const unit of [
     "pwd={;",

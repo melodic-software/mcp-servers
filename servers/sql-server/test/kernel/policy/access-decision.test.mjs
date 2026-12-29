@@ -6,6 +6,7 @@ import { decide } from "#src/kernel/policy/access-decision.mjs";
 import { ToolInputError } from "#src/kernel/policy/refusals.mjs";
 import { createToolRegistry } from "#src/kernel/policy/tool-registry.mjs";
 
+import { combinations } from "../../support/combinations.mjs";
 import { READER, WRITER } from "../../support/logins.mjs";
 
 const ENVIRONMENT_CLASSES = {
@@ -73,6 +74,34 @@ function expected({ statementClass, size, environment, database, binding, writeB
     : { environment: "alpha", database: binding.defaultDatabase };
 }
 
+const INPUTS = combinations({
+  readMode: READ_MODES,
+  local: LOCAL,
+  writeConfigured: WRITE_CONFIGURED,
+  writeFlag: WRITE_FLAG,
+  size: ALLOW_LIST_SIZES,
+  statementClass: STATEMENT_CLASSES,
+  environment: Object.values(ENVIRONMENT_ARGUMENT),
+  database: Object.values(DATABASE_ARGUMENT),
+});
+
+function mismatchesOf(shape, input) {
+  const { size, statementClass, environment, database } = input;
+  const binding = bind(shape, input);
+  const environments = new Map([["alpha", binding], ...(size === 2 ? [["beta", BETA]] : [])]);
+  const args = { environment, database };
+  const mismatches = [];
+  const got = JSON.stringify(outcome({ environments }, statementClass, args));
+  const writeBound = input.writeFlag && input.writeConfigured;
+  const want = JSON.stringify(expected({ ...input, binding, writeBound }));
+  if (got !== want) mismatches.push(`${JSON.stringify(input)}: ${got} not ${want}`);
+  const failed = outcome({ failure: "no config", environments }, statementClass, args);
+  if (failed !== "config-invalid") {
+    mismatches.push(`a config failure gave ${JSON.stringify(failed)}`);
+  }
+  return mismatches;
+}
+
 function outcome(state, statementClass, args) {
   try {
     return decide(state, statementClass, args);
@@ -86,53 +115,11 @@ describe("the policy decision over every class of its inputs", () => {
   let cases = 0;
   for (const [shapeName, shape] of Object.entries(ENVIRONMENT_CLASSES)) {
     it(`an environment with ${shapeName}`, () => {
-      const mismatches = [];
-      for (const readMode of READ_MODES) {
-        for (const local of LOCAL) {
-          for (const writeConfigured of WRITE_CONFIGURED) {
-            for (const writeFlag of WRITE_FLAG) {
-              const binding = bind(shape, { readMode, local, writeConfigured, writeFlag });
-              const writeBound = writeFlag && writeConfigured;
-              for (const size of ALLOW_LIST_SIZES) {
-                const environments = new Map([
-                  ["alpha", binding],
-                  ...(size === 2 ? [["beta", BETA]] : []),
-                ]);
-                for (const statementClass of STATEMENT_CLASSES) {
-                  for (const environment of Object.values(ENVIRONMENT_ARGUMENT)) {
-                    for (const database of Object.values(DATABASE_ARGUMENT)) {
-                      cases += 1;
-                      const args = { environment, database };
-                      const got = outcome({ environments }, statementClass, args);
-                      const want = expected({
-                        statementClass,
-                        size,
-                        environment,
-                        database,
-                        binding,
-                        writeBound,
-                      });
-                      if (JSON.stringify(got) !== JSON.stringify(want)) {
-                        mismatches.push(
-                          `${JSON.stringify({ readMode, local, writeConfigured, writeFlag, size, statementClass, ...args })}: ${JSON.stringify(got)} not ${JSON.stringify(want)}`,
-                        );
-                      }
-                      const failed = outcome(
-                        { failure: "no config", environments },
-                        statementClass,
-                        args,
-                      );
-                      if (failed !== "config-invalid")
-                        mismatches.push(`a config failure gave ${JSON.stringify(failed)}`);
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-      assert.deepEqual(mismatches, []);
+      cases += INPUTS.length;
+      assert.deepEqual(
+        INPUTS.flatMap((input) => mismatchesOf(shape, input)),
+        [],
+      );
     });
   }
 

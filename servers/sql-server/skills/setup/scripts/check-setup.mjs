@@ -297,59 +297,76 @@ async function auditRows(config) {
   }
 }
 
+function bindingRows(name, binding) {
+  const port = binding.port === undefined ? "" : `:${binding.port}`;
+  const rows = [
+    {
+      status: "PASS",
+      item: `environment ${name}`,
+      detail: `${binding.server}${port}, databases ${binding.databases.join(", ")}, ${binding.readMode}`,
+    },
+  ];
+  if (binding.readMode === "filtered-admin" && !binding.local) {
+    rows.push({
+      status: "WARN",
+      item: `environment ${name}`,
+      detail:
+        "filtered-admin on a remote server: the reject list, not the login, keeps reads read-only",
+    });
+  }
+  return rows;
+}
+
+const expectText = (expect) =>
+  expect
+    ? Object.entries(expect)
+        .map(([key, value]) => `${key} ${value}`)
+        .join(", ")
+    : "not set";
+
+function writeRows(name, { write, scripts, expect }) {
+  if (write === undefined && scripts === undefined) return [];
+  const mode = write?.mode ?? "(not set: legacy write block)";
+  return [
+    {
+      status: "INFO",
+      item: `write ${name}`,
+      detail: `write.mode ${mode}, scripts.mode ${scripts?.mode ?? "off"}, expect ${expectText(expect)}`,
+    },
+  ];
+}
+
+const projectRootRows = (name, roots) =>
+  roots.flatMap((root, index) =>
+    Object.is(resolveProjectRoot(root)?.real, false)
+      ? [
+          {
+            status: "WARN",
+            item: `allowedProjectRoots ${name}`,
+            detail: `root ${index + 1}, ${root}, does not resolve now; the server compares it by its text until it does`,
+          },
+        ]
+      : [],
+  );
+
 function environmentRows(config, names, env) {
-  const rows = [];
-  for (const name of names) {
+  return names.flatMap((name) => {
     let binding;
     try {
       binding = bindRegistration(config, name);
     } catch (error) {
       if (!(error instanceof ConfigError)) throw error;
-      rows.push({ status: "FAIL", item: `environment ${name}`, detail: error.message });
-      continue;
+      return [{ status: "FAIL", item: `environment ${name}`, detail: error.message }];
     }
     const entry = config.environments[name];
-    const port = binding.port === undefined ? "" : `:${binding.port}`;
-    rows.push({
-      status: "PASS",
-      item: `environment ${name}`,
-      detail: `${binding.server}${port}, databases ${binding.databases.join(", ")}, ${binding.readMode}`,
-    });
-    if (binding.readMode === "filtered-admin" && !binding.local) {
-      rows.push({
-        status: "WARN",
-        item: `environment ${name}`,
-        detail:
-          "filtered-admin on a remote server: the reject list, not the login, keeps reads read-only",
-      });
-    }
-    if (entry.write !== undefined || entry.scripts !== undefined) {
-      const mode = entry.write?.mode ?? "(not set: legacy write block)";
-      rows.push({
-        status: "INFO",
-        item: `write ${name}`,
-        detail: `write.mode ${mode}, scripts.mode ${entry.scripts?.mode ?? "off"}, expect ${
-          entry.expect
-            ? Object.entries(entry.expect)
-                .map(([key, value]) => `${key} ${value}`)
-                .join(", ")
-            : "not set"
-        }`,
-      });
-    }
-    (entry.allowedProjectRoots ?? config.allowedProjectRoots ?? []).forEach((root, index) => {
-      if (Object.is(resolveProjectRoot(root)?.real, false)) {
-        rows.push({
-          status: "WARN",
-          item: `allowedProjectRoots ${name}`,
-          detail: `root ${index + 1}, ${root}, does not resolve now; the server compares it by its text until it does`,
-        });
-      }
-    });
-    rows.push(...secretRows(name, "read", entry.auth, env));
-    if (entry.write?.auth) rows.push(...secretRows(name, "write", entry.write.auth, env));
-  }
-  return rows;
+    return [
+      ...bindingRows(name, binding),
+      ...writeRows(name, entry),
+      ...projectRootRows(name, entry.allowedProjectRoots ?? config.allowedProjectRoots ?? []),
+      ...secretRows(name, "read", entry.auth, env),
+      ...(entry.write?.auth ? secretRows(name, "write", entry.write.auth, env) : []),
+    ];
+  });
 }
 
 async function checkSetup({
@@ -466,6 +483,29 @@ async function registrationStatusLine({ adapter, name, configPath, projectDir, e
   }
 }
 
+function parsedLines(file) {
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    })
+    .filter((record) => record !== null);
+}
+
+function countRecords(home, pattern, keyOf) {
+  const counts = {};
+  const files = existsSync(home) ? readdirSync(home).filter((name) => pattern.test(name)) : [];
+  for (const record of files.flatMap((name) => parsedLines(join(home, name)))) {
+    const key = keyOf(record);
+    if (key !== undefined) counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
 async function statusLines({
   configPath,
   stateDir,
@@ -508,23 +548,10 @@ async function statusLines({
     platform,
   });
   if (regLine !== undefined) lines.push(regLine);
-  const count = (home, pattern, key) => {
-    const counts = {};
-    for (const file of existsSync(home) ? readdirSync(home).filter((n) => pattern.test(n)) : []) {
-      for (const line of readFileSync(join(home, file), "utf8").split("\n")) {
-        try {
-          const record = JSON.parse(line);
-          const value = key(record);
-          if (value !== undefined) counts[value] = (counts[value] ?? 0) + 1;
-        } catch {}
-      }
-    }
-    return counts;
-  };
   if (typeof config?.audit?.dir === "string") {
     lines.push({
       kind: "audit-outcomes",
-      counts: count(join(config.audit.dir, AUDIT_HOME), /^audit-.+\.jsonl$/, (r) =>
+      counts: countRecords(join(config.audit.dir, AUDIT_HOME), /^audit-.+\.jsonl$/, (r) =>
         r.type === "outcome" ? r.outcome : undefined,
       ),
     });
@@ -532,7 +559,7 @@ async function statusLines({
   if (typeof config?.stats?.dir === "string") {
     lines.push({
       kind: "stats",
-      counts: count(join(config.stats.dir, STATS_HOME), /^stats-.+\.jsonl$/, (r) =>
+      counts: countRecords(join(config.stats.dir, STATS_HOME), /^stats-.+\.jsonl$/, (r) =>
         typeof r.tool === "string" ? `${r.tool} ${r.outcome}` : undefined,
       ),
     });
@@ -786,6 +813,52 @@ async function environmentChange(ctx, action) {
   return offerRegistration({ ...ctx, environments }, next);
 }
 
+function usageProblem(action, rest, values) {
+  if (!Object.hasOwn(ACTION, action)) {
+    return action === undefined ? "an action is required" : `unknown action ${action}`;
+  }
+  const stray = rest[NAMED_ACTIONS.has(action) ? 1 : 0];
+  if (stray !== undefined) {
+    return `unexpected argument ${stray}; quote a --wrapper command that holds spaces`;
+  }
+  if (!values.config) return "--config is required";
+  return values["state-dir"] === "" ? "--state-dir is empty" : undefined;
+}
+
+function setupContext(values, positionals, { env, platform, projectDir, out, deps }) {
+  return {
+    configPath: values.config,
+    environments: values.environment,
+    stateDir: values["state-dir"] ?? resolveStateDir({ env, platform }),
+    explicitProjectDir: values["project-dir"],
+    name: values.name ?? "sql-server",
+    harness: values.harness ?? "claude-code",
+    scope: values.scope,
+    mode: values.mode,
+    wrapper: values.wrapper,
+    harnessConfigPath: values["config-path"],
+    pluginDir: values["plugin-dir"],
+    disabled: Boolean(values.disabled),
+    unsafeAllowUnverifiedWrite: Boolean(values["unsafe-allow-unverified-write"]),
+    entry: values.entry,
+    proposed: values.proposed,
+    outcome: values.outcome,
+    write: values.write,
+    approvalOptOut: Boolean(values["no-approval"]),
+    yes: Boolean(values.yes),
+    connect: Boolean(values.connect),
+    effective: Boolean(values.effective),
+    strict: Boolean(values.strict),
+    positionals,
+    env,
+    platform,
+    projectDir: projectDir ?? projectDirOf(values["project-dir"]),
+    out,
+    deps,
+    run: deps.run,
+  };
+}
+
 export async function runSetup(argv, io = {}) {
   const out = io.out ?? ((line) => process.stdout.write(`${line}\n`));
   const err = io.err ?? ((line) => process.stderr.write(`${line}\n`));
@@ -807,57 +880,18 @@ export async function runSetup(argv, io = {}) {
     out(USAGE);
     return 0;
   }
-  if (!Object.hasOwn(ACTION, action)) {
-    err(`${action === undefined ? "an action is required" : `unknown action ${action}`}\n${USAGE}`);
+  const problem = usageProblem(action, rest, values);
+  if (problem !== undefined) {
+    err(`${problem}\n${USAGE}`);
     return 2;
   }
-  const stray = rest[NAMED_ACTIONS.has(action) ? 1 : 0];
-  if (stray !== undefined) {
-    err(`unexpected argument ${stray}; quote a --wrapper command that holds spaces\n${USAGE}`);
-    return 2;
-  }
-  if (!values.config) {
-    err(`--config is required\n${USAGE}`);
-    return 2;
-  }
-  const env = io.env ?? process.env;
-  const platform = io.platform ?? process.platform;
-  if (values["state-dir"] === "") {
-    err(`--state-dir is empty\n${USAGE}`);
-    return 2;
-  }
-  const stateDir = values["state-dir"] ?? resolveStateDir({ env, platform });
-  const ctx = {
-    configPath: values.config,
-    environments: values.environment,
-    stateDir,
-    explicitProjectDir: values["project-dir"],
-    name: values.name ?? "sql-server",
-    harness: values.harness ?? "claude-code",
-    scope: values.scope,
-    mode: values.mode,
-    wrapper: values.wrapper,
-    harnessConfigPath: values["config-path"],
-    pluginDir: values["plugin-dir"],
-    disabled: Boolean(values.disabled),
-    unsafeAllowUnverifiedWrite: Boolean(values["unsafe-allow-unverified-write"]),
-    entry: values.entry,
-    proposed: values.proposed,
-    outcome: values.outcome,
-    write: values.write,
-    approvalOptOut: Boolean(values["no-approval"]),
-    yes: Boolean(values.yes),
-    connect: Boolean(values.connect),
-    effective: Boolean(values.effective),
-    strict: Boolean(values.strict),
-    positionals: rest,
-    env,
-    platform,
-    projectDir: io.projectDir ?? projectDirOf(values["project-dir"]),
+  const ctx = setupContext(values, rest, {
+    env: io.env ?? process.env,
+    platform: io.platform ?? process.platform,
+    projectDir: io.projectDir,
     out,
     deps: { run: spawnRunner(), registrar: createRegistrar(), connectRows, ...io.deps },
-  };
-  ctx.run = ctx.deps.run;
+  });
   try {
     return await ACTION[action](ctx);
   } catch (error) {
