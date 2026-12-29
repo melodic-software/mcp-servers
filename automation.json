@@ -16,7 +16,6 @@
     "affectedTestCommand": "npm run build && npm run typecheck && npm test && npm run check:agnostic",
     "prePrCommand": "bash scripts/pre-pr-check.sh",
     "runChecks": {
-      "biomeMode": "auto",
       "commentLintMaxFindings": 0,
       "tsc": {
         "enabled": false,
@@ -24,12 +23,7 @@
       }
     },
     "staticAnalysis": {
-      "mode": "enforcing",
-      "tools": {
-        "biome": {
-          "mode": "auto"
-        }
-      }
+      "mode": "enforcing"
     },
     "ratchets": {
       "mode": "enforcing",
