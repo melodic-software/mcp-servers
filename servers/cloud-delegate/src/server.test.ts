@@ -502,7 +502,7 @@ describe("createCloudDelegateDescriptor", () => {
     );
     assert.equal(
       createCloudDelegateDescriptor({
-        args: ["-y", "@melodic-software/cloud-delegate-mcp", "--allow-delete"],
+        args: ["/custom/index.js", "--allow-delete"],
       }).capabilities?.requiresInteractiveApproval,
       true,
     );

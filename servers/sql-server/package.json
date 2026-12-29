@@ -1,6 +1,7 @@
 {
   "name": "@melodic-software/sql-server-mcp",
   "version": "0.18.0",
+  "private": true,
   "description": "Vendor-agnostic SQL Server and Azure SQL Database MCP server with read-only principal boundaries, gated writes, SEP-2640 skills, and multi-harness registration.",
   "license": "MIT",
   "type": "module",

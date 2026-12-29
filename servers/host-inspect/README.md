@@ -102,13 +102,13 @@ host-inspect-cli workspaces [--format preflight-v1|json] [--target <name>] \
 
 `createHostInspectDescriptor` sets `requiresInteractiveApproval: false` for the bundled read-only launch. Custom `command` or `args` leave both `requiresInteractiveApproval` and `emitsUserInteractionMeta` undeclared unless you attest them explicitly. Verify the custom launch is read-only before claiming the exemption.
 
-Register as a toggleable plugin (recommended for Antigravity) or stdio server via `@melodic-software/harness-registrar`:
+Register as a toggleable plugin (recommended for Antigravity) or stdio server via `@melodic-software/harness-registrar`. The packages are not on npm. Run `npm install && npm run build` first, and the commands below from the repository root.
 
 ```bash
-mcp-register register \
+node packages/harness-registrar/dist/bin.js register \
   --harness antigravity \
   --mode plugin \
   --name host-inspect \
   --read-only \
-  -- npx -y @melodic-software/host-inspect-mcp
+  -- node "$PWD/servers/host-inspect/dist/index.js"
 ```

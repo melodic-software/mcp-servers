@@ -113,6 +113,16 @@ describe("check-agnostic scanner", () => {
       `const p = '${posixPath("mnt", "c", "work", "project")}';`,
       "path-wsl-mount",
     ],
+    [
+      "npx command for an unpublished package",
+      "  -- npx -y @melodic-software/demo-mcp",
+      "unpublished-package-launch",
+    ],
+    [
+      "npx arguments for an unpublished package",
+      'args: ["-y", "@melodic-software/demo-mcp"],',
+      "unpublished-package-launch",
+    ],
   ];
 
   for (const [label, line, expectedRule] of bannedSamples) {

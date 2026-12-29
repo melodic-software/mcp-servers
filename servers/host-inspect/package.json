@@ -1,6 +1,7 @@
 {
   "name": "@melodic-software/host-inspect-mcp",
   "version": "0.1.0",
+  "private": true,
   "description": "Vendor-agnostic, pull-on-demand read-only MCP server for inspecting local and SSH-reachable host health, redacted processes, and Git workspaces with zero idle remote overhead.",
   "license": "MIT",
   "type": "module",

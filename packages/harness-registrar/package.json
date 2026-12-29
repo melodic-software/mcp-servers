@@ -1,6 +1,7 @@
 {
   "name": "@melodic-software/harness-registrar",
   "version": "0.1.0",
+  "private": true,
   "description": "Vendor-agnostic multi-harness MCP server registrar (Claude Code, Codex, Antigravity global/plugin, generic JSON) with wrapper composition and cross-harness write safety.",
   "license": "MIT",
   "type": "module",

@@ -217,8 +217,6 @@ describe("createMiroDescriptor", () => {
     const descriptor = createMiroDescriptor();
     assert.equal(descriptor.name, "miro");
     assert.ok(descriptor.transport.kind === "stdio");
-    assert.equal(descriptor.transport.command, "npx");
-    assert.deepEqual(descriptor.transport.args, ["-y", "@melodic-software/miro-mcp"]);
     assert.equal(descriptor.capabilities?.eagerContextWarning, true);
     assert.equal(descriptor.capabilities?.requiresInteractiveApproval, true);
     assert.equal(descriptor.capabilities?.emitsUserInteractionMeta, true);

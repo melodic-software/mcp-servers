@@ -21,6 +21,7 @@ export const SERVER_NAME = "miro-mcp";
 export const SERVER_VERSION = "0.3.0";
 
 export const DEFAULT_SKILLS_DIR = fileURLToPath(new URL("../skills", import.meta.url));
+export const DEFAULT_ENTRY_PATH = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
 const SERVER_INSTRUCTIONS =
   "Reads and edits Miro boards: boards, sticky notes, frames, tags, connectors, " +
@@ -102,8 +103,8 @@ export function createMiroDescriptor(options: CreateMiroDescriptorOptions = {}):
   }
   return createStdioDescriptor({
     ...common,
-    command: options.command ?? "npx",
-    args: options.args ?? ["-y", "@melodic-software/miro-mcp"],
+    command: options.command ?? process.execPath,
+    args: options.args ?? [DEFAULT_ENTRY_PATH],
     ...(options.env === undefined ? {} : { env: options.env }),
   });
 }
