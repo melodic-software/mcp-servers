@@ -22,5 +22,5 @@ Repository-specific review policy for `melodic-software/mcp-servers` (public MIT
 
 ## Break-glass
 
-- Red-`main` recovery reverts and urgent credential-leak, write-safety, or path-traversal fixes labeled `break-glass` may bypass non-security ceremony once local build, lint, test, and `check:agnostic` checks pass.
+- Red-`main` recovery reverts and urgent credential-leak, write-safety, or path-traversal fixes labeled `break-glass` may bypass non-security ceremony once local build, typecheck, lint, test, and `check:agnostic` checks pass.
 - Break-glass never relaxes `check:agnostic`, ADR 0003 cross-harness write guards, secret-redaction checks, or `docs/review/policy.md` self-edit review.
