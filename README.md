@@ -1,5 +1,8 @@
 # mcp-servers
 
+> [!IMPORTANT]
+> This repository has moved to [melodic-software/tools](https://github.com/melodic-software/tools) and is archived. The servers are now in [`servers/`](https://github.com/melodic-software/tools/tree/main/servers) and the shared packages in [`packages/`](https://github.com/melodic-software/tools/tree/main/packages). Development and issues continue there. The code here is no longer updated; it stays online for its history.
+
 Vendor-agnostic first-party Model Context Protocol (MCP) servers, a shared SEP-2640 skills loader, and multi-harness registration adapters.
 
 Repository terms are defined in the [glossary](GLOSSARY.md).
